@@ -39,13 +39,16 @@ class AuthAwareDataSourceFactory(
     fun forCloudAccount(provider: String, account: String) = AuthAwareDataSourceFactory(context, userAgent, provider, account)
 
     private val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(userAgent)
+        // 固定 userAgent 会在连接时覆盖网盘自己的请求头，改用可被单次请求覆盖的默认值。
+        .setDefaultRequestProperties(mapOf("User-Agent" to userAgent))
         .setConnectTimeoutMs(15_000)
         .setReadTimeoutMs(20_000)
         .setAllowCrossProtocolRedirects(true)
 
     override fun createDataSource(): DataSource {
-        httpFactory.setUserAgent(if (CloudPlayHeaders.activeProvider in setOf("quark", "uc")) quarkPlaybackAuth(CloudPlayHeaders.activeProvider).userAgent else userAgent)
+        httpFactory.setDefaultRequestProperties(
+            mapOf("User-Agent" to if (CloudPlayHeaders.activeProvider in setOf("quark", "uc")) quarkPlaybackAuth(CloudPlayHeaders.activeProvider).userAgent else userAgent),
+        )
         return ParallelRangeDataSource(
             DataSource.Factory {
                 AuthAwareDataSource(
@@ -92,7 +95,9 @@ private class AuthAwareDataSource(
 
     override fun open(dataSpec: DataSpec): Long = if (cloudProvider != null && cloudAccount != null) {
         com.fluxplayer.app.core.common.CloudAccountIdentity.runAs(cloudProvider, cloudAccount) { openOwned(dataSpec) }
-    } else openOwned(dataSpec)
+    } else {
+        openOwned(dataSpec)
+    }
 
     private fun openOwned(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
@@ -236,7 +241,6 @@ private class AuthAwareDataSource(
                 Log.d(TAG, "applyHttpAuth: Applying Pan123 auth - setting headers")
                 http.setRequestProperty("Referer", Pan123AuthProvider.referer)
                 http.setRequestProperty("User-Agent", Pan123AuthProvider.userAgent)
-                http.setRequestProperty("X-MF-PAN-RANGE", "1")
                 Log.d(TAG, "applyHttpAuth: Pan123 headers SET - Referer=${Pan123AuthProvider.referer}, User-Agent=${Pan123AuthProvider.userAgent}")
                 Log.d(TAG, "========== applyHttpAuth END (pan123) ==========")
                 return
@@ -291,7 +295,6 @@ private class AuthAwareDataSource(
                 Log.d(TAG, "applyHttpAuth: FALLBACK - referer=${Pan123AuthProvider.referer}, ua=${Pan123AuthProvider.userAgent}")
                 http.setRequestProperty("Referer", Pan123AuthProvider.referer)
                 http.setRequestProperty("User-Agent", Pan123AuthProvider.userAgent)
-                http.setRequestProperty("X-MF-PAN-RANGE", "1")
                 Log.d(TAG, "applyHttpAuth: FALLBACK - Pan123 headers SET")
             } else if (playbackProvider == "cloud189" && C189AuthProvider.isActive) {
                 http.setRequestProperty("Cookie", "COOKIE_LOGIN_USER=${C189AuthProvider.accessToken}")

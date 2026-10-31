@@ -19,8 +19,8 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         applicationId = "com.fluxplayer.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 63
-        versionName = "0.17.0"
+        versionCode = 64
+        versionName = "0.17.1"
     }
 
     buildFeatures {

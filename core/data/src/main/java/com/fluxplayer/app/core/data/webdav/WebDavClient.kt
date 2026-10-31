@@ -5,6 +5,7 @@ import android.util.Log
 import com.fluxplayer.app.core.model.WebDavResource
 import java.io.StringReader
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -71,19 +72,21 @@ class WebDavClient(
                 .method("PROPFIND", PROPFIND_BODY.toRequestBody(MEDIA_TYPE_XML))
                 .build()
 
-            client.newCall(request).execute().use { response ->
+            client.newCall(request).readCancellable { response ->
 
                 if (!response.isSuccessful) {
                     Log.w(TAG, "PROPFIND failed: HTTP ${response.code} for $url")
-                    return@withContext Result.failure(
+                    return@readCancellable Result.failure(
                         WebDavException("HTTP ${response.code}: ${response.message}"),
                     )
                 }
 
-                val body = response.body?.string() ?: return@withContext Result.success(emptyList())
+                val body = response.body?.string() ?: return@readCancellable Result.success(emptyList())
                 val resources = parsePropfindResponse(body, normalizedBase, path)
                 Result.success(resources)
             }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
             Log.e(TAG, "listDirectory failed for path=$path", e)
             Result.failure(e)

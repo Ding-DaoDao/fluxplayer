@@ -69,15 +69,18 @@ class DanmakuTrackAllocator {
             displayMode <= 0 -> 0
             displayMode >= 9 -> {
                 val availableHeight = viewHeight - topPadding - bottomMargin
-                (availableHeight / trackHeight).toInt().coerceAtLeast(1)
+                (availableHeight / trackHeight).toInt().coerceIn(1, trackItemWidth.size)
             }
             else -> displayMode
         }
 
-        Log.d(TAG, "reconfigure: $trackCount tracks x ${trackHeight.toInt()}px " +
+        Log.d(
+            TAG,
+            "reconfigure: $trackCount tracks x ${trackHeight.toInt()}px " +
                 "(raw=${rawTrackHeight.toInt()}+spacing=$trackSpacingPx), " +
                 "view=${viewWidth.toInt()}x${viewHeight.toInt()} " +
-                "displayMode=$displayMode")
+                "displayMode=$displayMode",
+        )
     }
 
     /**
@@ -97,6 +100,7 @@ class DanmakuTrackAllocator {
         speedPxPerSec: Float,
         currentTimeMs: Long,
         pendingDanmaku: Danmaku? = null,
+        canOccupy: (Int) -> Boolean = { true },
     ): Int {
         if (trackCount == 0) return -1
 
@@ -105,6 +109,8 @@ class DanmakuTrackAllocator {
         // 尝试找一个空闲轨道或已有弹幕右边缘 + 新弹幕 + minGap 不超出屏幕的轨道
         for (i in 0 until trackCount) {
             val track = (i + nextTrackOffset) % trackCount
+            // 确认弹幕能够显示后才修改轨道，避免去重丢弃后留下空占位。
+            if (!canOccupy(track)) continue
 
             if (trackItemWidth[track] < 0f) {
                 // 轨道空闲

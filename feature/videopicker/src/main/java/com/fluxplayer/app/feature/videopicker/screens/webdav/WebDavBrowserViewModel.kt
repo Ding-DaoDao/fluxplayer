@@ -74,7 +74,6 @@ class WebDavBrowserViewModel @Inject constructor(
 
     // endregion
 
-
     companion object {
         private const val TAG = "WebDavBrowserVM"
         private const val PROVIDER_LABEL = "webdav"
@@ -83,7 +82,7 @@ class WebDavBrowserViewModel @Inject constructor(
     // region ==================== 状态 ====================
 
     private val _navigationStack = MutableStateFlow(
-        listOf(WebDavDirectoryState(path = "/", label = "根目录"))
+        listOf(WebDavDirectoryState(path = "/", label = "根目录")),
     )
     val navigationStack: StateFlow<List<WebDavDirectoryState>> = _navigationStack.asStateFlow()
 
@@ -92,8 +91,8 @@ class WebDavBrowserViewModel @Inject constructor(
         CommonStateSnapshot(
             breadcrumbs = listOf(WebDavBreadcrumb("根目录", "/")),
             orderBy = "name",
-            orderDirection = "ASC"
-        )
+            orderDirection = "ASC",
+        ),
     )
     val stateFlow: StateFlow<CommonStateSnapshot<WebDavBreadcrumb>> = _stateFlow.asStateFlow()
 
@@ -111,6 +110,8 @@ class WebDavBrowserViewModel @Inject constructor(
 
     /** 内存目录缓存 —— 已访问目录的列表，返回上级时直接恢复，不走网络 */
     private val directoryCache = mutableMapOf<String, List<WebDavResource>>()
+    private val directoryRequests = DirectoryRequestTracker()
+    private var directoryLoadJob: Job? = null
 
     /** 下载进度状态 */
     data class DownloadProgressData(
@@ -118,7 +119,7 @@ class WebDavBrowserViewModel @Inject constructor(
         val progress: Float = 0f,
         val downloadedBytes: Long = 0,
         val totalBytes: Long = 0,
-        val completedFilePath: String? = null
+        val completedFilePath: String? = null,
     )
     private val _downloadProgress = MutableStateFlow<DownloadProgressData?>(null)
     val downloadProgress: StateFlow<DownloadProgressData?> = _downloadProgress.asStateFlow()
@@ -190,7 +191,14 @@ class WebDavBrowserViewModel @Inject constructor(
                 }
                 val newSelected = _extraState.value.selectedServer
                 if (newSelected != null && newSelected != prevSelected) {
+                    cancelDirectoryLoad()
+                    directoryCache.clear()
+                    _navigationStack.value = listOf(WebDavDirectoryState(path = "/", label = "根目录"))
+                    syncBreadcrumbs()
                     loadDirectory("/")
+                } else if (newSelected == null) {
+                    cancelDirectoryLoad()
+                    directoryCache.clear()
                 }
             }
         }
@@ -217,21 +225,23 @@ class WebDavBrowserViewModel @Inject constructor(
             path
         }
 
-        // 标记当前栈顶为 loading
-        updateStackTop(path) { it.copy(isLoading = true, error = null) }
+        cancelDirectoryLoad()
+        val ticket = directoryRequests.begin(server.id, normalizedPath)
+        // 标记归一化后的目录，确保与返回结果的路径一致。
+        updateStackTop(normalizedPath) { it.copy(isLoading = true, error = null) }
 
         val loadingPath = normalizedPath
 
-        viewModelScope.launch {
+        directoryLoadJob = viewModelScope.launch {
             val result = webDavRepository.listDirectory(
                 baseUrl = server.normalizedUrl,
                 path = loadingPath,
                 authHeader = server.basicAuthHeader,
             )
 
-            // 路径已变化（用户导航到其他目录），忽略结果
+            // 同一路径刷新、切换服务器及返回旧目录，都不能接收先前请求的结果。
             val currentTop = _navigationStack.value.lastOrNull()
-            if (currentTop == null || currentTop.path != loadingPath) return@launch
+            if (!directoryRequests.isCurrent(ticket, _extraState.value.selectedServer?.id, currentTop?.path)) return@launch
 
             result.fold(
                 onSuccess = { resources ->
@@ -248,8 +258,8 @@ class WebDavBrowserViewModel @Inject constructor(
                             PROVIDER_LABEL, file.path,
                             CloudPlaylistCache.FileMetadata(
                                 fileName = file.name,
-                                parentPath = "${loadingPath}|$breadcrumbPath",
-                            )
+                                parentPath = "$loadingPath|$breadcrumbPath",
+                            ),
                         )
                     }
 
@@ -265,9 +275,17 @@ class WebDavBrowserViewModel @Inject constructor(
                             it.copy(isLoading = false, error = error.message ?: "加载失败")
                         }
                     }
-                }
+                },
             )
         }
+    }
+
+    private fun cancelDirectoryLoad() {
+        directoryRequests.invalidate()
+        directoryLoadJob?.cancel()
+        directoryLoadJob = null
+        // 取消后恢复可加载状态，返回未完成的目录时允许重新请求。
+        _navigationStack.update { stack -> stack.map { if (it.isLoading) it.copy(isLoading = false) else it } }
     }
 
     /** 更新栈中指定路径的条目（通常为栈顶） */
@@ -303,6 +321,7 @@ class WebDavBrowserViewModel @Inject constructor(
             isLoading = cached == null,
         )
 
+        cancelDirectoryLoad()
         _navigationStack.update { it + newEntry }
         syncBreadcrumbs()
 
@@ -315,6 +334,7 @@ class WebDavBrowserViewModel @Inject constructor(
         val stack = _navigationStack.value
         if (stack.size <= 1) return
 
+        cancelDirectoryLoad()
         _navigationStack.update { it.dropLast(1) }
         syncBreadcrumbs()
         ensureTopLoaded()
@@ -325,6 +345,7 @@ class WebDavBrowserViewModel @Inject constructor(
         if (index < 0 || index >= stack.size) return
         if (index == stack.lastIndex) return
 
+        cancelDirectoryLoad()
         _navigationStack.update { it.take(index + 1) }
         syncBreadcrumbs()
         ensureTopLoaded()
@@ -470,7 +491,7 @@ class WebDavBrowserViewModel @Inject constructor(
                 },
                 onFailure = { e ->
                     notifier.error("创建失败: ${e.message}")
-                }
+                },
             )
         }
     }
@@ -498,7 +519,7 @@ class WebDavBrowserViewModel @Inject constructor(
                 },
                 onFailure = { e ->
                     notifier.error("重命名失败: ${e.message}")
-                }
+                },
             )
         }
     }
@@ -522,7 +543,7 @@ class WebDavBrowserViewModel @Inject constructor(
                 },
                 onFailure = { e ->
                     notifier.error("删除失败: ${e.message}")
-                }
+                },
             )
         }
     }
@@ -578,7 +599,7 @@ class WebDavBrowserViewModel @Inject constructor(
                         it.copy(pickerFolders = emptyList(), pickerIsLoading = false)
                     }
                     notifier.error("加载文件夹失败: ${e.message}")
-                }
+                },
             )
         }
     }
@@ -602,7 +623,7 @@ class WebDavBrowserViewModel @Inject constructor(
                 onFailure = { e ->
                     notifier.error("创建失败: ${e.message}")
                     _stateFlow.update { it.copy(pickerIsLoading = false) }
-                }
+                },
             )
         }
     }
@@ -631,7 +652,7 @@ class WebDavBrowserViewModel @Inject constructor(
                 },
                 onFailure = { e ->
                     notifier.error("移动失败: ${e.message}")
-                }
+                },
             )
         }
     }

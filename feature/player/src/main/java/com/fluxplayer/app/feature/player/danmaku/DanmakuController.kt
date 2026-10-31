@@ -71,12 +71,15 @@ class DanmakuController(
      */
     fun loadDanmaku(player: Player, list: List<Danmaku>) {
         suppressTransitions = false
-        Log.d(TAG, "loadDanmaku: list.size=${list.size} danmakuLoaded=$danmakuLoaded " +
-                "currentList=${this.danmakuList.size} sameRef=${this.danmakuList === list}")
+        Log.d(
+            TAG,
+            "loadDanmaku: list.size=${list.size} danmakuLoaded=$danmakuLoaded " +
+                "currentList=${this.danmakuList.size} sameRef=${this.danmakuList === list}",
+        )
 
         // 1) 更新 Player 监听
         if (this.player !== player) {
-            Log.d(TAG, "loadDanmaku: player changed ${this.player} -> ${player}")
+            Log.d(TAG, "loadDanmaku: player changed ${this.player} -> $player")
             this.player?.removeListener(this)
             listenerRegistered = false
             this.player = player
@@ -105,6 +108,7 @@ class DanmakuController(
         val pos = player.currentPosition
         Log.d(TAG, "loadDanmaku: seekTo pos=$pos isPlaying=${player.isPlaying}")
         danmakuView.seekTo(pos)
+        if (player.isPlaying) danmakuView.resumePlayback() else danmakuView.pausePlayback()
         if (player.isPlaying) {
             startPolling()
         }
@@ -149,8 +153,11 @@ class DanmakuController(
     override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
         if (released || suppressTransitions) return
         val currentIndex = player?.currentMediaItemIndex ?: -1
-        Log.d(TAG, "onMediaItemTransition: reason=$reason, " +
-                "prev=$previousMediaItemIndex -> current=$currentIndex — clearing danmaku")
+        Log.d(
+            TAG,
+            "onMediaItemTransition: reason=$reason, " +
+                "prev=$previousMediaItemIndex -> current=$currentIndex — clearing danmaku",
+        )
 
         // 去重：同一媒体项不重复清理
         if (currentIndex == previousMediaItemIndex && previousMediaItemIndex >= 0) {

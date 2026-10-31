@@ -184,7 +184,7 @@ fun TingshuSourceContent(
             }
         }
         val listState = rememberLazyListState()
-        // 排序只是展示层重排：切规则不重新请求书源，翻页追加的数据也会一起参与排序
+        // 展示层立即重排；网盘请求同步排序规则，翻页追加的数据也一起参与排序
         val visibleBooks = remember(state.books, state.sortMode) {
             state.books.sortedForDisplay(state.sortMode)
         }
@@ -411,8 +411,8 @@ private fun SourceSortButton(current: BookSortMode, onSelect: (BookSortMode) -> 
  * 展示层排序，纯本地重排、不重新请求书源。
  *
  * DEFAULT 保持源返回顺序——jar 源可以在自己的配置里排好序，这里不去覆盖它。
- * 其余规则只依赖 App 能拿到的字段：jdr 源把 sortSize/sortTime 塞在 jdrExtras 里，
- * jar 源的 Book 没有这两个字段，取不到时按 0 参与排序（等于保持原序）。
+ * 其余规则读取 jdrExtras 中的 sortSize/sortTime，JDR 与新版网盘 Jar 均可提供。
+ * 老版源未提供元数据时按 0 参与排序，保持相同值的原始顺序。
  *
  * 注意：网盘里的"书"通常是文件夹，接口给的 size 多为 0，
  * 所以「大小」这两项实际只对散落的单音频书有效——网盘网页版对文件夹也只显示 "-"。
@@ -428,7 +428,7 @@ private fun List<Book>.sortedForDisplay(mode: BookSortMode): List<Book> = when (
 }
 
 /**
- * 从 jdrExtras 里取排序元数据；jar 源没有这个字段，返回 0。
+ * 从 jdrExtras 里取排序元数据；源未提供时返回 0。
  *
  * JS 侧 `Number(...)` 序列化出来可能是 `1.7e12` 这种科学计数法或带小数点，
  * 所以先按整数读，失败再按浮点读，两个都不行才算 0。

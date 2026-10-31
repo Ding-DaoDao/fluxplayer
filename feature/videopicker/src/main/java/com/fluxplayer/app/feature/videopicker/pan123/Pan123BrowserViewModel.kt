@@ -1,7 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.pan123
 
-import kotlinx.coroutines.asContextElement
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -17,6 +15,7 @@ import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.GlobalCookieJar
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.pan123.Pan123ApiClient
 import com.fluxplayer.app.core.data.pan123.Pan123AuthProvider
 import com.fluxplayer.app.core.data.pan123.Pan123FileItem
@@ -34,6 +33,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -98,6 +98,7 @@ class Pan123BrowserViewModel @Inject constructor(
     private var loadMoreJob: kotlinx.coroutines.Job? = null
     private var loadingMore: Boolean = false
     private val directoryCache = mutableMapOf<String, List<WebDavResource>>()
+
     /** 目录 → (下一页游标, 是否还有下一页)。游标为 null 表示已读完。 */
     private val directoryPaginationCache = mutableMapOf<String, Pair<String?, Boolean>>()
 
@@ -122,7 +123,9 @@ class Pan123BrowserViewModel @Inject constructor(
 
     private var accountRevisions = com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.value
 
-    init { observeHistory() }
+    init {
+        observeHistory()
+    }
 
     private fun observeHistory() {
         viewModelScope.launch {
@@ -173,12 +176,6 @@ class Pan123BrowserViewModel @Inject constructor(
                 return
             }
             apiClient.setToken("Bearer $token")
-            // 预热 getconfig（写入静态缓存，后续播放无需再请求）
-            viewModelScope.launch {
-                try {
-                    apiClient.loadConfig()
-                } catch (_: Exception) {}
-            }
             Pan123AuthProvider.authorization = "Bearer $token"
             Pan123AuthProvider.isActive = true
             CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
@@ -267,18 +264,25 @@ class Pan123BrowserViewModel @Inject constructor(
             result.fold(
                 onSuccess = { identity ->
                     runCatching {
-                        check(com.fluxplayer.app.core.data.security.CloudSessionFence.commit("pan123", revision) {
-                            val value = trimmed.removePrefix("Bearer ")
-                            check(prefs.edit().remove("passport").remove("password").remove("previous_token")
-                                .putSecret(PREF_NAME, "token", value).putSecret(PREF_NAME, "user_id", identity.uid.toString())
-                                .putBoolean("auto_login_blocked", false).putLong("refresh_token_expire_time", com.fluxplayer.app.core.data.security.CloudTokenExpiry.fromToken(value) / 1000).commit()) { "保存登录信息失败" }
-                            apiClient = candidate
-                            Pan123AuthProvider.authorization = trimmed
-                            Pan123AuthProvider.isActive = true
-                            CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
-                            CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
-                        }) { "网盘账号已变化，请重新登录" }
-                    }.onSuccess { updateUiState { it.copy(isLoggedIn = true) }; loadDirectory("0") }
+                        check(
+                            com.fluxplayer.app.core.data.security.CloudSessionFence.commit("pan123", revision) {
+                                val value = trimmed.removePrefix("Bearer ")
+                                check(
+                                    prefs.edit().remove("passport").remove("password").remove("previous_token")
+                                        .putSecret(PREF_NAME, "token", value).putSecret(PREF_NAME, "user_id", identity.uid.toString())
+                                        .putBoolean("auto_login_blocked", false).putLong("refresh_token_expire_time", com.fluxplayer.app.core.data.security.CloudTokenExpiry.fromToken(value) / 1000).commit(),
+                                ) { "保存登录信息失败" }
+                                apiClient = candidate
+                                Pan123AuthProvider.authorization = trimmed
+                                Pan123AuthProvider.isActive = true
+                                CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
+                                CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
+                            },
+                        ) { "网盘账号已变化，请重新登录" }
+                    }.onSuccess {
+                        updateUiState { it.copy(isLoggedIn = true) }
+                        loadDirectory("0")
+                    }
                         .onFailure { error -> updateUiState { it.copy(isLoading = false, error = error.message) } }
                 },
                 onFailure = { error -> updateUiState { it.copy(isLoading = false, initializing = false, error = error.message) } },
@@ -733,7 +737,16 @@ class Pan123BrowserViewModel @Inject constructor(
     // region ==================== 视频播放 ====================
 
     suspend fun resolveVideoUri(item: WebDavResource): android.net.Uri? {
-        return cloudUriResolver.resolve(CloudUriScheme.buildCloudUri("pan123", item.path))
+        return try {
+            cloudUriResolver.resolve(CloudUriScheme.buildCloudUri("pan123", item.path)).also {
+                if (it == null) notifier.error("未获取到 123 云盘播放地址，请刷新目录后重试")
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            notifier.error("123 云盘播放失败：${error.message ?: "请稍后重试"}")
+            null
+        }
     }
 
     suspend fun resolveImageUrl(item: WebDavResource): Pair<String, Map<String, String>>? {
@@ -758,7 +771,6 @@ class Pan123BrowserViewModel @Inject constructor(
         downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("pan123" to downloadOwner))) {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {
-
                 // 链式取下载链接：getFileDownloadInfo（完整请求体）→ 列表自带 downloadUrl
                 val downloadUrl: String
                 val infoResult = downloadClient.getFileDownloadInfo(fileItem)
@@ -1317,6 +1329,7 @@ class Pan123BrowserViewModel @Inject constructor(
         }
     }
 
-    init { observeAccountChanges() }
-
+    init {
+        observeAccountChanges()
+    }
 }

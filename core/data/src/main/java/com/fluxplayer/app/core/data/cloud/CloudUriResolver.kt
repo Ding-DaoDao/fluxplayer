@@ -13,6 +13,7 @@ import com.fluxplayer.app.core.data.aliyun.AliyunApiClient
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
 import com.fluxplayer.app.core.data.cloud189.C189ApiClient
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
+import com.fluxplayer.app.core.data.pan123.PAN123_REFERER
 import com.fluxplayer.app.core.data.pan123.Pan123ApiClient
 import com.fluxplayer.app.core.data.pan123.Pan123AuthProvider
 import com.fluxplayer.app.core.data.quark.QuarkApiClient
@@ -26,8 +27,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 
 @Singleton
@@ -204,52 +203,9 @@ class CloudUriResolver @Inject constructor(
     }
 
     private suspend fun refreshPan123QualityUrlsOwned(fileId: String): List<VideoQualityCache.QualityOption>? {
-        val prefs = context.cloudPreferences("pan123", Context.MODE_PRIVATE)
-        val token = prefs.getSecret("pan123", "token").orEmpty()
-        if (token.isBlank()) {
-            Log.w(TAG, "refreshPan123QualityUrls: token is blank")
-            return null
-        }
-
-        val metadata = CloudPlaylistCache.getFileMetadata("pan123", fileId)
-        if (metadata == null) {
-            Log.w(TAG, "refreshPan123QualityUrls: fileMetadata is null for $fileId")
-            return null
-        }
-
-        val client = Pan123ApiClient().apply { configureSession(context) }
-        client.setToken("Bearer $token")
-        val cfg = client.loadConfig().getOrNull()
-        if (cfg == null) {
-            Log.w(TAG, "refreshPan123QualityUrls: loadConfig failed")
-            return null
-        }
-
-        val item = com.fluxplayer.app.core.data.pan123.Pan123FileItem(
-            fileId = fileId,
-            fileName = metadata.fileName,
-            type = 0,
-            size = metadata.size ?: return null,
-            etag = metadata.etag ?: return null,
-            s3keyFlag = metadata.s3keyFlag ?: "",
-            downloadUrl = metadata.downloadUrl ?: "",
-            createAt = "",
-            trashedAt = "",
-            starredStatus = 0,
-        )
-
-        val playResult = client.getVideoPlayInfo(item).getOrNull()
-        if (playResult == null || playResult.urls.isEmpty()) {
-            Log.w(TAG, "refreshPan123QualityUrls: getVideoPlayInfo failed or empty")
-            return null
-        }
-
-        val options = playResult.urls.zip(playResult.names).map { (u, n) ->
-            VideoQualityCache.QualityOption(label = n, url = u)
-        }
-        videoQualityCache.cacheQualityOptions("pan123", fileId, fileId, options)
-        Log.d(TAG, "refreshPan123QualityUrls: refreshed ${options.size} quality options")
-        return options
+        val url = resolvePan123(fileId) ?: return null
+        CloudPlaylistCache.putResolvedUrl("pan123", fileId, url)
+        return listOf(VideoQualityCache.QualityOption(label = "原画", url = url.substringBefore('#')))
     }
 
     suspend fun resolveUrl(provider: String, fileId: String): String? {
@@ -264,6 +220,7 @@ class CloudUriResolver @Inject constructor(
                 else -> null
             }
         } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException || provider == "pan123") throw e
             Log.e(TAG, "resolveUrl failed: provider=$provider fileId=$fileId error=${e.message}", e)
             null
         }
@@ -281,11 +238,11 @@ class CloudUriResolver @Inject constructor(
         Log.d(TAG, "resolvePan123: token exists=${token.isNotBlank()}")
 
         val client = Pan123ApiClient().apply { configureSession(context) }
-        client.setToken("Bearer $token")
+        client.setToken("Bearer ${token.removePrefix("Bearer ")}")
 
         // 注册 pan123 播放认证，播放器数据源自动注入
         selectPlaybackProvider("pan123")
-        Pan123AuthProvider.authorization = "Bearer $token"
+        Pan123AuthProvider.authorization = "Bearer ${token.removePrefix("Bearer ")}"
         Pan123AuthProvider.isActive = true
 
         // 注册所有 123 云盘 CDN 域名后缀（关键修复！）
@@ -319,79 +276,17 @@ class CloudUriResolver @Inject constructor(
                 starredStatus = 0,
             )
 
-            // Step 1 & Step 2 并行：resolveDownloadUrlViaHead + getVideoPlayInfo
-            // 两个网络请求同时发出，总耗时 = max(HEAD, getVideoPlayInfo)
-            Log.d(TAG, "resolvePan123: launching parallel HEAD + getVideoPlayInfo...")
-
-            val result = coroutineScope {
-                val headUrlDeferred = async { client.resolveDownloadUrlViaHead(item) }
-                val playResultDeferred = async { client.getVideoPlayInfo(item) }
-
-                // 先处理 HEAD 结果（副作用：注册 CDN headers，解析 Referer）
-                val headUrlResult = headUrlDeferred.await()
-                var headUrl: String? = null
-                if (headUrlResult.isSuccess) {
-                    headUrl = headUrlResult.getOrThrow()
-                    Log.d(TAG, "resolvePan123: resolveDownloadUrlViaHead SUCCESS url=${sanitizeUrl(headUrl)}")
-                    val dlHeaders = client.buildDownloadHeaders(headUrl)
-                    Pan123AuthProvider.referer = dlHeaders["Referer"] ?: Pan123AuthProvider.referer
-                    val host = try {
-                        java.net.URI(headUrl).host ?: ""
-                    } catch (_: Exception) {
-                        ""
-                    }
-                    if (host.isNotBlank()) {
-                        val suffix = host.substringAfter('.')
-                        if (suffix.isNotBlank()) CloudPlayHeaders.registerSuffix(".$suffix", dlHeaders)
-                    }
-                } else {
-                    Log.w(TAG, "resolvePan123: resolveDownloadUrlViaHead FAILED: ${headUrlResult.exceptionOrNull()?.message}")
-                }
-
-                // 再处理 getVideoPlayInfo 结果（优先播放路径）
-                Log.d(TAG, "resolvePan123: processing getVideoPlayInfo result...")
-                val playResult = playResultDeferred.await().getOrNull()
-                if (playResult != null && playResult.urls.isNotEmpty()) {
-                    Log.d(TAG, "resolvePan123: getVideoPlayInfo SUCCESS - urls size=${playResult.urls.size}")
-                    playResult.urls.forEachIndexed { index, url ->
-                        val isHls = url.contains(".m3u8") || url.contains("/hls/")
-                        Log.d(TAG, "  [$index] isHls=$isHls url=${sanitizeUrl(url)}")
-                    }
-                    if (playResult.urls.isNotEmpty()) {
-                        val allUrls = playResult.urls.toMutableList()
-                        val allNames = playResult.names.toMutableList()
-                        val options = allUrls.zip(allNames).map { (u, n) ->
-                            VideoQualityCache.QualityOption(label = n, url = u)
-                        }
-                        videoQualityCache.cacheQualityOptions("pan123", fileId, fileId, options)
-                    }
-                    val mp4Url = playResult.urls.find { !it.contains(".m3u8") && !it.contains("/hls/") }
-                    val hlsUrl = playResult.urls.find { it.contains(".m3u8") || it.contains("/hls/") }
-                    if (mp4Url != null && hlsUrl != null) {
-                        Pan123FallbackCache.put(fileId, hlsUrl)
-                    }
-                    val bestUrl = mp4Url ?: playResult.urls.first()
-                    Log.d(TAG, "resolvePan123: selected URL isMp4=${bestUrl == mp4Url} isHead=${bestUrl == headUrl} url=${sanitizeUrl(bestUrl)}")
-                    Log.d(TAG, "========== resolvePan123 END ==========")
-                    return@coroutineScope bestUrl
-                }
-
-                // getVideoPlayInfo 失败，getFileDownloadUrl 兜底
-                Log.w(TAG, "resolvePan123: getVideoPlayInfo failed, trying getFileDownloadUrl...")
-                val dlUrl = client.getFileDownloadUrl(item).getOrNull()
-                if (dlUrl != null) {
-                    Log.d(TAG, "resolvePan123: getFileDownloadUrl SUCCESS")
-                    Log.d(TAG, "========== resolvePan123 END (download fallback) ==========")
-                    return@coroutineScope dlUrl
-                }
-                Log.e(TAG, "resolvePan123: getFileDownloadUrl also FAILED!")
-                return@coroutineScope null
+            // wenxi 直接播放下载地址；原画播放不依赖已失效的旧转码配置服务。
+            val downloadInfo = client.getResolvedDownloadInfo(item).getOrThrow()
+            Pan123AuthProvider.referer = downloadInfo.headers["Referer"] ?: PAN123_REFERER
+            Pan123AuthProvider.userAgent = checkNotNull(downloadInfo.headers["User-Agent"])
+            java.net.URI(downloadInfo.url).host?.let { host ->
+                CloudPlayHeaders.registerFor("pan123", host, downloadInfo.headers)
             }
-
-            if (result != null) {
-                Log.d(TAG, "========== resolvePan123 END ==========")
-                return result + "#pan123Play=true#"
-            }
+            val options = listOf(VideoQualityCache.QualityOption(label = "原画", url = downloadInfo.url))
+            videoQualityCache.cacheQualityOptions("pan123", fileId, fileId, options)
+            Pan123FallbackCache.remove(fileId)
+            return downloadInfo.url + "#pan123Play=true#"
         } else {
             Log.e(TAG, "resolvePan123: fileMetadata is NULL for fileId=$fileId")
         }

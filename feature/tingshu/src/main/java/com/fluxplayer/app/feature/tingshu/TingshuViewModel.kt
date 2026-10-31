@@ -77,7 +77,7 @@ data class SourceBrowseState(
     val canGoBack: Boolean = false,
     /** 待启动的书源 WebView 登录页，UI 侧消费后调SourceLoginActivity 并清空 */
     val pendingLogin: PendingLogin? = null,
-    /** 列表排序方式（App 侧本地排序，切换即时生效，不需要重新请求） */
+    /** 列表排序方式（本地即时重排，网盘同时按所选规则重新请求） */
     val sortMode: BookSortMode = BookSortMode.DEFAULT,
     /** 网格 / 列表展示 */
     val viewMode: BookViewMode = BookViewMode.GRID,
@@ -92,12 +92,25 @@ data class PendingLogin(
 )
 
 internal val ListeningSource.isCloudLibrary: Boolean
-    get() = "browse" in capabilities || packageEntry in setOf("sources_by_pan123", "sources_by_quark", "sources_by_cloud189", "sources_by_yun139")
+    get() = "browse" in capabilities || packageEntry in CLOUD_JAR_ENTRIES
+
+private val CLOUD_JAR_ENTRIES = setOf("sources_by_aliyun", "sources_by_pan123", "sources_by_quark", "sources_by_cloud189", "sources_by_yun139")
+
+/** 默认沿用源配置；明确选择时通过调用上下文传递，翻页与刷新使用同一规则。 */
+internal fun BookSortMode.jarSortMode(): String? = when (this) {
+    BookSortMode.DEFAULT -> null
+    BookSortMode.NAME_ASC -> "名称 A-Z"
+    BookSortMode.NAME_DESC -> "名称 Z-A"
+    BookSortMode.NEWEST -> "最新优先"
+    BookSortMode.OLDEST -> "最早更新"
+    BookSortMode.LARGEST -> "大小 ↓"
+    BookSortMode.SMALLEST -> "大小 ↑"
+}
 
 class TingshuViewModel(application: Application) : AndroidViewModel(application) {
     val repository = TingshuRepository.get(application)
 
-    /** 列表展示偏好（网格/列表、排序规则）：跨会话记住，换源也保持。 */
+    /** 排序按书源分别保存，网格/列表仍作为全局展示偏好。 */
     private val listPreferences = application.getSharedPreferences(PREF_SOURCE_LIST, Context.MODE_PRIVATE)
 
     private val mutableState = MutableStateFlow(freshState())
@@ -118,12 +131,12 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         source = source,
         title = title,
         loading = loading,
-        sortMode = storedSortMode(),
+        sortMode = storedSortMode(source?.id),
         viewMode = storedViewMode(),
     )
 
-    private fun storedSortMode(): BookSortMode =
-        listPreferences.getString(KEY_SORT_MODE, null)
+    private fun storedSortMode(sourceId: String?): BookSortMode =
+        sourceId?.let { listPreferences.getString("$KEY_SORT_MODE.$it", null) }
             ?.let { name -> BookSortMode.values().firstOrNull { it.name == name } }
             ?: BookSortMode.DEFAULT
 
@@ -144,7 +157,7 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         operation {
             if ("browse" in source.capabilities) {
                 // 带着已保存的排序进源，第一次拉取就由服务端排好，翻页顺序也就对着
-                val mode = storedSortMode()
+                val mode = storedSortMode(source.id)
                 val initialDirectory = if (mode == BookSortMode.DEFAULT) null else encodeSortId(mode, null)
                 val page = repository.browseJdr(source.id, initialDirectory)
                 mutableState.update { it.copy(books = page.books, folders = page.folders, shortcuts = page.shortcuts, directoryId = page.directoryId, browseNextPage = page.nextPage, page = 1) }
@@ -156,7 +169,7 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
             // 多入口的源则把入口留成顶部分类条，同时立刻显示第一类的内容。
             if (tabs.isNotEmpty()) {
                 val selected = tabs.first()
-                val category = repository.category(source.id, selected.url)
+                val category = loadCategory(source, selected.url)
                 mutableState.update {
                     it.copy(
                         books = category.list,
@@ -207,15 +220,25 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
      * 服务端排序的意义是**翻页也带同一条规则**，只有这样才能保证跨页顺序正确。
      */
     fun setSortMode(mode: BookSortMode) {
-        listPreferences.edit().putString(KEY_SORT_MODE, mode.name).apply()
         val current = mutableState.value
+        val source = current.source ?: return
+        listPreferences.edit().putString("$KEY_SORT_MODE.${source.id}", mode.name).apply()
         mutableState.update { it.copy(sortMode = mode) }
 
-        val source = current.source ?: return
         // 搜索结果是 search() 一次性拿回来的，没有 directoryId 通道可以带排序参数；
         // 这时候重新 browse 会把搜索结果换成目录列表，所以只做本地重排。
         if (current.searchKeyword != null) return
-        if ("browse" !in source.capabilities || current.books.isEmpty()) return
+        if ("browse" !in source.capabilities) {
+            if (source.packageEntry !in CLOUD_JAR_ENTRIES || current.currentCategoryUrl.isBlank()) return
+            mutableState.update { it.copy(refreshing = true, error = null) }
+            operation {
+                val category = loadCategory(source, current.currentCategoryUrl)
+                mutableState.update {
+                    it.copy(books = category.list, page = category.currentPage, totalPages = category.totalPage, nextUrl = category.nextUrl)
+                }
+            }
+            return
+        }
 
         val directory = encodeSortId(mode, current.directoryId)
         loadJob?.cancel()
@@ -267,11 +290,17 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         return "sort:$spec~$realDirectory"
     }
 
+    private suspend fun loadCategory(source: ListeningSource, url: String) = repository.category(
+        source.id,
+        url,
+        state.value.sortMode.jarSortMode().takeIf { source.packageEntry in CLOUD_JAR_ENTRIES },
+    )
+
     fun category(url: String, title: String, append: Boolean = false) {
         val source = state.value.source ?: return
         val previous = state.value
         operation {
-            val category = repository.category(source.id, url)
+            val category = loadCategory(source, url)
             if (!append) history.add(previous.copy(loading = false, error = null))
             mutableState.update {
                 it.copy(
@@ -297,7 +326,7 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         val source = state.value.source ?: return
         if (state.value.currentCategoryUrl == url && state.value.books.isNotEmpty()) return
         operation {
-            val category = repository.category(source.id, url)
+            val category = loadCategory(source, url)
             mutableState.update {
                 it.copy(
                     books = category.list,
@@ -391,7 +420,7 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
                 mutableState.update { it.copy(menus = menus) }
                 return@operation
             }
-            val category = repository.category(source.id, target)
+            val category = loadCategory(source, target)
             val tabTitle = menus.flatMap { it.tabs }.firstOrNull { it.url == target }?.title.orEmpty()
             mutableState.update {
                 it.copy(

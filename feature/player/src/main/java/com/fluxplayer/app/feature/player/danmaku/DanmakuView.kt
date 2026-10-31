@@ -5,8 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
-import android.os.Handler
-import android.os.Looper
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
@@ -69,7 +67,6 @@ class DanmakuView @JvmOverloads constructor(
 
     /** 目标帧率（0=自动跟随屏幕） */
     var targetFps: Int = 0
-    private var lastFrameIntervalNs: Long = 0L
     private var nextFrameTimeNs: Long = 0L
 
     /** 轨道间距（px，已乘 density） */
@@ -81,6 +78,7 @@ class DanmakuView @JvmOverloads constructor(
     /** 是否暂停 */
     @Volatile
     var isPaused: Boolean = false
+        private set
 
     // ── 数据 ──────────────────────────────────────────────
     private var allDanmaku: List<Danmaku> = emptyList()
@@ -88,6 +86,7 @@ class DanmakuView @JvmOverloads constructor(
     private val activeDanmaku = mutableListOf<ActiveDanmaku>()
     private var currentTimeMs: Long = 0L
     private var lastFrameTimeNs: Long = 0L
+
     @Volatile
     private var isRunning: Boolean = false
     private var isSurfaceValid: Boolean = false
@@ -106,8 +105,6 @@ class DanmakuView @JvmOverloads constructor(
     /** Surface 是否已执行过首次清屏（用于空转跳过时的脏帧保护） */
     private var surfaceCleared = false
 
-    private val mainHandler = Handler(Looper.getMainLooper())
-
     // ── 初始化 ─────────────────────────────────────────────
     init {
         holder.addCallback(this)
@@ -122,6 +119,7 @@ class DanmakuView @JvmOverloads constructor(
         nextEmitIndex = 0
         activeDanmaku.clear()
         trackAllocator.clear()
+        requestRender()
         Log.d(TAG, "setDanmakuList: ${list.size} items, first=${list.firstOrNull()?.let { "${it.timeMs}ms '${it.text.take(20)}'" }}")
     }
 
@@ -142,25 +140,34 @@ class DanmakuView @JvmOverloads constructor(
             if (allDanmaku[mid].timeMs < timeMs) lo = mid + 1 else hi = mid
         }
         nextEmitIndex = lo
+        requestRender()
         Log.d(TAG, "seekTo: $timeMs ms, nextEmit=$nextEmitIndex/${allDanmaku.size}")
     }
 
     fun pausePlayback() {
         isPaused = true
+        stopRenderLoop()
+        if (isSurfaceValid) drawFrame()
     }
 
     fun resumePlayback() {
         isPaused = false
+        startRenderLoop()
     }
 
     fun sendDanmakuNow(danmaku: Danmaku) {
+        if (activeDanmaku.size >= maxActiveDanmaku) return
         val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
         val viewW = width.toFloat()
 
         if (danmaku.mode != Danmaku.MODE_SCROLL) return
 
         val track = trackAllocator.allocateScrollTrack(
-            textWidth, viewW, scrollSpeedPxPerSec, currentTimeMs, pendingDanmaku = danmaku,
+            textWidth,
+            viewW,
+            scrollSpeedPxPerSec,
+            currentTimeMs,
+            pendingDanmaku = danmaku,
         )
         if (track < 0) return
         val active = ActiveDanmaku(
@@ -172,6 +179,7 @@ class DanmakuView @JvmOverloads constructor(
             mode = Danmaku.MODE_SCROLL,
         ).also { it.x = viewW }
         activeDanmaku.add(active)
+        requestRender()
     }
 
     // ── SurfaceHolder.Callback ────────────────────────────
@@ -207,7 +215,6 @@ class DanmakuView @JvmOverloads constructor(
         }
         if (targetFps > 0) {
             val intervalNs = 1_000_000_000L / targetFps
-            lastFrameIntervalNs = intervalNs
             nextFrameTimeNs = frameTimeNanos + intervalNs
         }
 
@@ -228,7 +235,9 @@ class DanmakuView @JvmOverloads constructor(
             Log.e(TAG, "doFrame error", e)
         }
 
-        if (isRunning) {
+        if (isPaused) {
+            stopRenderLoop()
+        } else if (isRunning) {
             Choreographer.getInstance().postFrameCallback(this)
         }
     }
@@ -274,6 +283,7 @@ class DanmakuView @JvmOverloads constructor(
 
     private companion object {
         const val MAX_SCROLL_EMIT_PER_FRAME = 5
+        const val MAX_SCAN_PER_FRAME = 128
         const val MAX_DRAIN_PER_FRAME = 3
         const val DEFAULT_FRAME_DELTA_MS = 16f
         const val MIN_FRAME_DELTA_MS = 1f
@@ -282,7 +292,6 @@ class DanmakuView @JvmOverloads constructor(
         const val MAX_EMIT_AGE_MS = 30_000L
         const val DENSITY_HASH_MASK = 0xFFFF
         const val DENSITY_HASH_NORMALIZER = 65535f
-        const val DEDUP_WINDOW_MS = 100L
         const val TRACK_TEXT_VERTICAL_OFFSET = 0.2f
         const val SHADOW_RADIUS = 3f
         const val SHADOW_DX = 1.5f
@@ -301,8 +310,11 @@ class DanmakuView @JvmOverloads constructor(
     private fun emitNewDanmaku() {
         if (nextEmitIndex >= allDanmaku.size) {
             if (allDanmaku.isNotEmpty() && frameCount % EXHAUST_LOG_FRAME_MOD == 0) {
-                Log.w(TAG, "emitNewDanmaku: exhausted nextEmit=$nextEmitIndex " +
-                        "total=${allDanmaku.size} time=${currentTimeMs}ms")
+                Log.w(
+                    TAG,
+                    "emitNewDanmaku: exhausted nextEmit=$nextEmitIndex " +
+                        "total=${allDanmaku.size} time=${currentTimeMs}ms",
+                )
             }
             return
         }
@@ -312,11 +324,16 @@ class DanmakuView @JvmOverloads constructor(
         val adjustedTimeMs = currentTimeMs + timeOffsetMs
 
         scrollEmittedThisFrame = 0
+        var scanned = 0
 
-        while (nextEmitIndex < allDanmaku.size) {
+        // 达到预算时保留当前位置，下一帧继续，避免密集弹幕独占主线程。
+        while (nextEmitIndex < allDanmaku.size && scanned < MAX_SCAN_PER_FRAME &&
+            scrollEmittedThisFrame < MAX_SCROLL_EMIT_PER_FRAME && activeDanmaku.size < maxActiveDanmaku
+        ) {
             val danmaku = allDanmaku[nextEmitIndex]
             if (danmaku.timeMs > adjustedTimeMs + EMIT_AHEAD_WINDOW_MS) break
             nextEmitIndex++
+            scanned++
 
             // 非滚动弹幕跳过
             if (danmaku.mode != Danmaku.MODE_SCROLL) continue
@@ -341,23 +358,19 @@ class DanmakuView @JvmOverloads constructor(
                 val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
 
                 val scrollTrack = trackAllocator.allocateScrollTrack(
-                    textWidth, viewW,
+                    textWidth,
+                    viewW,
                     scrollSpeedPxPerSec,
                     adjustedTimeMs,
                     pendingDanmaku = danmaku,
+                    canOccupy = { track ->
+                        activeDanmaku.none {
+                            it.trackIndex == track && kotlin.math.abs(it.startTimeMs - danmaku.timeMs) < 100L
+                        }
+                    },
                 )
                 if (scrollTrack < 0) continue
 
-                // 同轨道同一时间点只显示一条弹幕
-                val dup = activeDanmaku.any {
-                    it.trackIndex == scrollTrack &&
-                    kotlin.math.abs(it.startTimeMs - danmaku.timeMs) < DEDUP_WINDOW_MS
-                }
-                if (dup) continue
-
-                // 容量和帧上限检查
-                if (activeDanmaku.size >= maxActiveDanmaku) continue
-                if (scrollEmittedThisFrame >= MAX_SCROLL_EMIT_PER_FRAME) continue
                 scrollEmittedThisFrame++
 
                 val active = ActiveDanmaku(
@@ -425,7 +438,9 @@ class DanmakuView @JvmOverloads constructor(
             Log.e(TAG, "drawFrame error", e)
         } finally {
             if (canvas != null) {
-                try { holder.unlockCanvasAndPost(canvas) } catch (_: Exception) { }
+                try {
+                    holder.unlockCanvasAndPost(canvas)
+                } catch (_: Exception) { }
             }
         }
     }
@@ -465,23 +480,36 @@ class DanmakuView @JvmOverloads constructor(
     // ── 生命周期 ──────────────────────────────────────────
 
     private fun startRenderLoop() {
-        if (isRunning) return
+        if (isRunning || !isSurfaceValid) return
         isRunning = true
         lastFrameTimeNs = 0L
+        nextFrameTimeNs = 0L
         Choreographer.getInstance().postFrameCallback(this)
         Log.d(TAG, "Render loop started (allDanmaku=${allDanmaku.size} items)")
     }
 
     private fun logRenderStats() {
         if (frameCount % STATS_LOG_FRAME_MOD == 0) { // ~每5秒
-            Log.d(TAG, "Render stats: frame=$frameCount active=${activeDanmaku.size} " +
-                    "nextEmit=$nextEmitIndex/${allDanmaku.size} currentTime=${currentTimeMs}ms")
+            Log.d(
+                TAG,
+                "Render stats: frame=$frameCount active=${activeDanmaku.size} " +
+                    "nextEmit=$nextEmitIndex/${allDanmaku.size} currentTime=${currentTimeMs}ms",
+            )
         }
     }
 
     private fun stopRenderLoop() {
         isRunning = false
+        Choreographer.getInstance().removeFrameCallback(this)
+        lastFrameTimeNs = 0L
+        nextFrameTimeNs = 0L
         Log.d(TAG, "Render loop stopped")
+    }
+
+    /** 静止画面变化时仅补画一帧，播放中沿用已有循环。 */
+    private fun requestRender() {
+        surfaceCleared = false
+        startRenderLoop()
     }
 
     fun reconfigure() {
@@ -491,5 +519,6 @@ class DanmakuView @JvmOverloads constructor(
         trackAllocator.bottomMargin = bottomMargin
         trackAllocator.trackSpacingPx = trackSpacingPx
         trackAllocator.reconfigure(viewW, viewH, baseFontSizePx, displayMode)
+        requestRender()
     }
 }

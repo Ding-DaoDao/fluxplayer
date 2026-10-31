@@ -13,14 +13,13 @@ import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.data.security.CloudTokenExpiry
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
+import com.fluxplayer.app.core.data.webdav.readCancellable
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -37,6 +36,7 @@ class Pan123ApiClient(
         private const val CONFIG_URL = "https://apigate.123795.com/getconfig-api/v1/getconfig?platform=android&version=313&channel=1003&env="
         private const val WEB_API_BASE = "https://yun.123pan.cn/b/api"
         private const val API_BASE = "https://api.123278.com/api"
+        private const val LOGIN_URL = "https://user.123pan.cn/api/user/sign_in"
 
         // 静态 config 缓存，所有实例共享，10 分钟过期
         @Volatile private var cachedConfig: JSONObject? = null
@@ -199,7 +199,12 @@ class Pan123ApiClient(
         val passport = prefs.getSecret("pan123", "passport").orEmpty()
         val password = prefs.getSecret("pan123", "password").orEmpty()
         if (passport.isBlank() || password.isBlank()) return@withLock false
-        val result = Pan123ApiClient(client).loginVerified(passport, password, prefs.getSecret("pan123", "user_id").orEmpty()).getOrElse { error ->
+        // 自动续登沿用该账号持久化的设备标识，候选令牌仍独立验证。
+        val candidate = Pan123ApiClient(client).also {
+            it.sessionPreferences = prefs
+            it.accountId = accountId
+        }
+        val result = candidate.loginVerified(passport, password, prefs.getSecret("pan123", "user_id").orEmpty()).getOrElse { error ->
             if (error is kotlinx.coroutines.CancellationException) throw error
             // 自动登录失败后暂停重试，由用户重新登录恢复，防止反复提交旧密码。
             CloudSessionFence.commit("pan123", revision) {
@@ -284,7 +289,7 @@ class Pan123ApiClient(
         val headers = LinkedHashMap<String, String>()
         authToken?.takeIf { it.isNotBlank() }?.let { headers["authorization"] = "Bearer ${it.removePrefix("Bearer ")}" }
         headers["content-type"] = "application/json; charset=UTF-8"
-        headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
+        headers["User-Agent"] = PAN123_WEB_USER_AGENT
         headers["Accept"] = "application/json, text/plain, */*"
         headers["platform"] = "web"
         headers["app-version"] = "3"
@@ -340,13 +345,11 @@ class Pan123ApiClient(
 
     // region ==================== 登录 ====================
 
-    /**
-     * 使用手机号+密码登录 123 云盘（Android APP API）
-     */
+    /** 手动导入的令牌独立校验，不能借用旧账号密码修复候选会话。 */
     suspend fun verifyImportedToken(token: String): Result<Pan123UserInfo> = runCatching {
         val revision = CloudSessionFence.current("pan123")
         setTokenDirectly(token)
-        val identity = getUserInfo().getOrThrow()
+        val identity = getUserInfo(allowSessionRefresh = false).getOrThrow()
         CloudSessionFence.checkCurrent("pan123", revision)
         check(identity.uid > 0) { "123 未返回有效账号标识，请重新登录" }
         identity
@@ -355,7 +358,7 @@ class Pan123ApiClient(
     suspend fun loginVerified(passport: String, password: String, expectedUserId: String = ""): Result<LoginResult> = runCatching {
         val revision = CloudSessionFence.current("pan123")
         val result = login(passport, password).getOrThrow()
-        val identity = getUserInfo().getOrThrow()
+        val identity = getUserInfo(allowSessionRefresh = false).getOrThrow()
         CloudSessionFence.checkCurrent("pan123", revision)
         check(identity.uid > 0) { "123 未返回有效账号标识，请重新登录" }
         val userId = identity.uid.toString()
@@ -364,31 +367,32 @@ class Pan123ApiClient(
     }
 
     suspend fun login(passport: String, password: String): Result<LoginResult> = runCatching {
+        require(passport.trim().isNotEmpty() && password.isNotEmpty()) { "请输入 123 账号和密码" }
+        require(passport.trim().length <= 254 && password.length <= 256) { "账号或密码过长" }
+        checkAccount()
         val loginRevision = CloudSessionFence.current("pan123")
-        loadConfig().getOrThrow()
-        val endpoint = apiEndpoint("login")
         val body = JSONObject().apply {
-            put("passport", passport)
+            put("passport", passport.trim())
             put("password", password)
-            put("type", 1)
+            put("remember", false)
         }
-        val json = apiPost(endpoint, body)
-
-        val message = json.optString("message", "")
-        if (message != "success") {
-            val errMsg = json.optString("message", "登录失败")
-            throw IllegalStateException(errMsg)
-        }
-        val data = json.optJSONObject("data")
-            ?: throw IllegalStateException("登录响应无data字段")
-        val token = data.optString("token", "")
-        if (token.isBlank()) {
-            throw IllegalStateException("登录响应中未找到token")
-        }
-        val refreshTokenExpireTime = data.optLong("refresh_token_expire_time", 0)
-        check(CloudSessionFence.commit("pan123", loginRevision) { authToken = "Bearer $token" }) { "登录状态已改变，请重试" }
-        LoginResult(token, refreshTokenExpireTime)
-    }
+        val request = Request.Builder().url(LOGIN_URL)
+            .post(body.toString().toRequestBody(jsonMediaType))
+            .header("platform", "web")
+            .header("app-version", "132")
+            .header("loginuuid", sessionPreferences?.getString("login_uuid", null) ?: uuid)
+            .header("Origin", "https://user.123pan.cn")
+            .header("Referer", "https://user.123pan.cn/")
+            .header("User-Agent", PAN123_WEB_USER_AGENT)
+            .build()
+        // 密码请求不跟随重定向，也不使用可能回显凭据的通用异常正文。
+        val result = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            .newCall(request).readCancellable { response ->
+                parsePan123LoginResponse(response.code, response.body?.string().orEmpty())
+            }
+        check(CloudSessionFence.commit("pan123", loginRevision) { authToken = "Bearer ${result.token}" }) { "登录状态已改变，请重试" }
+        result
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
     // endregion
 
@@ -479,38 +483,8 @@ class Pan123ApiClient(
         }
     }
 
-    suspend fun getFileDownloadUrl(item: Pan123FileItem): Result<String> = runCatching {
-        Log.d(TAG, "========== getFileDownloadUrl START ==========")
-        Log.d(TAG, "getFileDownloadUrl: fileId=${item.fileId}, fileName=${item.fileName}")
-
-        loadConfig().getOrThrow()
-        val endpoint = apiEndpoint("fileDownloadInfo")
-        Log.d(TAG, "getFileDownloadUrl: endpoint=$endpoint")
-
-        val body = JSONObject().apply {
-            put("driveId", 0)
-            put("fileId", item.fileId)
-            put("etag", item.etag)
-            put("size", item.size)
-            put("s3keyFlag", item.s3keyFlag)
-            put("type", item.type)
-        }
-        Log.d(TAG, "getFileDownloadUrl: request body=$body")
-
-        val json = apiPost(endpoint, body)
-        Log.d(TAG, "getFileDownloadUrl: response code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-
-        val url = json.optJSONObject("data")?.optString("DownloadUrl", "") ?: ""
-        Log.d(TAG, "getFileDownloadUrl: downloadUrl=${sanitizeUrl(url)}")
-
-        if (url.isBlank()) {
-            Log.e(TAG, "getFileDownloadUrl: URL is BLANK! code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-            throw IllegalStateException("未获取到下载链接")
-        }
-
-        Log.d(TAG, "========== getFileDownloadUrl END ==========")
-        url
-    }
+    suspend fun getFileDownloadUrl(item: Pan123FileItem): Result<String> =
+        getFileDownloadInfo(item).map { it.url }
 
     /**
      * 获取视频播放信息 — 使用 apiPost（POST 请求，与海阔视界 main.js 一致）
@@ -585,84 +559,39 @@ class Pan123ApiClient(
         VideoPlayResult(urls, names)
     }
 
-    /**
-     * 获取文件下载信息（含 headers）— 与反编译代码一致
-     */
+    /** 下载与目录浏览复用 Web 会话和签名，不再依赖旧版 Android 配置接口。 */
     suspend fun getFileDownloadInfo(item: Pan123FileItem): Result<DownloadInfo> = runCatching {
-        Log.d(TAG, "========== getFileDownloadInfo START ==========")
-        Log.d(TAG, "getFileDownloadInfo: fileId=${item.fileId}, fileName=${item.fileName}, etag=${item.etag}")
-
-        loadConfig().getOrThrow()
-        val endpoint = apiEndpoint("fileDownloadInfo")
-        Log.d(TAG, "getFileDownloadInfo: endpoint=$endpoint")
-
         val body = JSONObject().apply {
             put("driveId", 0)
             put("etag", item.etag)
-            put("fileId", item.fileId)
+            put("fileId", item.fileId.toLong())
             put("s3keyFlag", item.s3keyFlag)
-            put("FileName", item.fileName)
-            put("Size", item.size)
+            put("fileName", item.fileName)
+            put("size", item.size)
             put("type", item.type)
         }
-        Log.d(TAG, "getFileDownloadInfo: request body=$body")
-
-        val json = apiPost(endpoint, body)
-        Log.d(TAG, "getFileDownloadInfo: response code=${json.optInt("code", -1)}, message=${json.optString("message", "")}, dataLen=${json.optJSONObject("data")?.toString()?.length ?: 0}")
-
-        val data = json.getJSONObject("data")
-        val downloadUrl = data.optString("DownloadUrl", "")
-        Log.d(TAG, "getFileDownloadInfo: downloadUrl=${sanitizeUrl(downloadUrl)}")
-
-        if (downloadUrl.isBlank()) {
-            Log.e(TAG, "getFileDownloadInfo: DownloadUrl is BLANK! code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-            throw IllegalStateException("未获取到下载链接: code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-        }
-
-        Log.d(TAG, "========== getFileDownloadInfo END ==========")
+        // 与 wenxi 一致：下载使用 /api 路径，但继续携带 Web 会话签名。
+        val json = webRequest("https://yun.123pan.cn/api/file/download_info", body)
+        check(json.optInt("code", -1) in setOf(0, 200)) { json.optString("message").ifBlank { "123 下载信息获取失败" } }
+        val data = json.optJSONObject("data") ?: error("123 未返回下载信息")
+        val url = data.optString("DownloadUrl").ifBlank { data.optString("downloadUrl") }
+        check(url.isNotBlank() && url != "null") { "123 未返回下载地址" }
         DownloadInfo(
-            url = downloadUrl,
+            url = url,
             fileName = data.optString("fileName", item.fileName),
             size = data.optLong("size", item.size),
         )
-    }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
-    // region ==================== 下载直链解析（海阔视界 down() 1:1移植） ====================
-
-    /**
-     * 获取可靠下载直链 — 1:1 移植海阔视界 down() 函数
-     *
-     * 海阔视界逻辑:
-     *   1. POST fileDownloadInfo (Android API) → 中间 URL
-     *   2. HEAD 跟随重定向 → 最终 CDN 直链
-     *   3. 解析 ref 参数解密得到 Referer
-     *   4. 返回最终 CDN 直链（可直接播放）
-     */
-    suspend fun resolveDownloadUrlViaHead(item: Pan123FileItem): Result<String> = runCatching {
-        Log.d(TAG, "========== resolveDownloadUrlViaHead START: fileId=${item.fileId} ==========")
-
-        // Step 1: 获取中间下载 URL（Android API，已有方法）
+    /** 直链和请求头一起返回，避免解析时与播放时使用不同的来源。 */
+    suspend fun getResolvedDownloadInfo(item: Pan123FileItem): Result<DownloadInfo> = runCatching {
         val downloadInfo = getFileDownloadInfo(item).getOrThrow()
-        val intermediateUrl = downloadInfo.url
-        Log.d(TAG, "resolveDownloadUrlViaHead: intermediateUrl=${sanitizeUrl(intermediateUrl)}")
+        val finalUrl = resolveFinalDownloadUrl(downloadInfo.url)
+        downloadInfo.copy(url = finalUrl, headers = buildDownloadHeaders(finalUrl))
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
-        // Step 2: HEAD 跟随重定向 → 最终 CDN URL（海阔视界: fetch(url, {onlyHeaders:true}).url）
-        val finalUrl = withContext(Dispatchers.IO) {
-            val headRequest = Request.Builder()
-                .url(intermediateUrl)
-                .head()
-                .build()
-            client.newCall(headRequest).execute().use { it.request.url.toString() }
-        }
-        Log.d(TAG, "resolveDownloadUrlViaHead: finalUrl=${sanitizeUrl(finalUrl)}")
-
-        if (finalUrl == intermediateUrl) {
-            Log.w(TAG, "resolveDownloadUrlViaHead: no redirect, using intermediate URL")
-        }
-
-        Log.d(TAG, "========== resolveDownloadUrlViaHead END ==========")
-        finalUrl
-    }
+    /** 保留旧调用接口，内部兼容多种下载中转方式。 */
+    suspend fun resolveDownloadUrlViaHead(item: Pan123FileItem): Result<String> = getResolvedDownloadInfo(item).map { it.url }
 
     // endregion
 
@@ -764,17 +693,17 @@ class Pan123ApiClient(
 
     // region ==================== 用户信息 ====================
 
-    suspend fun getUserInfo(): Result<Pan123UserInfo> = runCatching {
-        loadConfig().getOrThrow()
-        val endpoint = apiEndpoint("getUserInfo")
-        Log.d(TAG, "getUserInfo resolved endpoint: $endpoint")
-        val json = apiGet(endpoint)
-        val data = json.optJSONObject("data") ?: throw IllegalStateException("No user data")
+    suspend fun getUserInfo(allowSessionRefresh: Boolean = true): Result<Pan123UserInfo> = runCatching {
+        val json = webRequest("$WEB_API_BASE/user/info", retry = allowSessionRefresh)
+        check(json.optInt("code", -1) in setOf(0, 200)) { "123 用户信息获取失败，请重新登录" }
+        val data = json.optJSONObject("data") ?: throw IllegalStateException("123 用户信息响应不完整")
         val vipInfos = data.optJSONArray("UserVipDetailInfos")
         val firstVip = if (vipInfos != null && vipInfos.length() > 0) vipInfos.getJSONObject(0) else null
         Pan123UserInfo(
             nickname = data.optString("Nickname", ""),
-            uid = data.optLong("UID", 0),
+            uid = listOf("UID", "Uid", "uid", "UserId", "userId").firstNotNullOfOrNull { key ->
+                data.optLong(key, 0).takeIf { it > 0 }
+            } ?: 0,
             spaceUsed = data.optLong("SpaceUsed", 0),
             spacePermanent = data.optLong("SpacePermanent", 0),
             isVip = data.optBoolean("Vip", false),
@@ -782,56 +711,19 @@ class Pan123ApiClient(
             vipDesc = firstVip?.optString("VipDesc", "") ?: "",
             vipTimeDesc = firstVip?.optString("TimeDesc", "") ?: "",
         )
-    }
+    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
     // endregion
 
     // region ==================== 下载辅助 ====================
 
-    /**
-     * 通过HEAD请求跟随重定向，获取最终CDN下载URL
-     * @param intermediateUrl fileDownloadInfo返回的中转URL
-     * @return 最终CDN URL
-     */
-    suspend fun resolveFinalDownloadUrl(intermediateUrl: String): String {
-        return withContext(Dispatchers.IO) {
-            val request = Request.Builder().url(intermediateUrl).head().build()
-            val response = client.newCall(request).execute()
-            response.use { it.request.url.toString() }
-        }
-    }
+    /** 将下载中转地址解析成可供播放器或下载器读取的最终地址。 */
+    suspend fun resolveFinalDownloadUrl(intermediateUrl: String): String =
+        Pan123DownloadResolver(client).resolve(intermediateUrl)
 
-    /**
-     * 构建123云盘下载专用Headers
-     * 从最终CDN URL提取ref参数，AES解密得到Referer值
-     */
-    fun buildDownloadHeaders(finalUrl: String): Map<String, String> {
-        Log.d(TAG, "buildDownloadHeaders: START, finalUrl=${finalUrl.take(200)}...")
-        val ref = parseRefFromUrl(finalUrl)
-        Log.d(TAG, "buildDownloadHeaders: parsed ref=$ref")
-
-        val referer = if (ref != null) {
-            try {
-                val decrypted = decryptRef(ref)
-                Log.d(TAG, "buildDownloadHeaders: decrypted referer=$decrypted")
-                decrypted
-            } catch (e: Exception) {
-                Log.e(TAG, "buildDownloadHeaders: decryptRef failed: ${e.message}, using fallback")
-                "https://yun.123pan.cn/"
-            }
-        } else {
-            Log.w(TAG, "buildDownloadHeaders: No ref parameter found in URL, using default referer")
-            "https://yun.123pan.cn/"
-        }
-
-        val headers = mapOf(
-            "Referer" to referer,
-            "X-MF-PAN-RANGE" to "1",
-            "User-Agent" to Pan123AuthProvider.userAgent,
-        )
-        Log.d(TAG, "buildDownloadHeaders: FINAL headers=$headers")
-        return headers
-    }
+    /** 与 wenxi 保持一致，不再解密 ref 或注入旧版客户端专属请求头。 */
+    @Suppress("UNUSED_PARAMETER")
+    fun buildDownloadHeaders(finalUrl: String): Map<String, String> = pan123PlaybackHeaders()
 
     // endregion
 

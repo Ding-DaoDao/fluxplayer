@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import android.util.Log
 import coil3.ImageLoader
-import dagger.hilt.android.qualifiers.ApplicationContext
 import com.fluxplayer.app.core.common.Dispatcher
 import com.fluxplayer.app.core.common.NextDispatchers
 import com.fluxplayer.app.core.common.di.ApplicationScope
@@ -12,6 +11,7 @@ import com.fluxplayer.app.core.database.dao.MediumDao
 import com.fluxplayer.app.core.database.entities.AudioStreamInfoEntity
 import com.fluxplayer.app.core.database.entities.SubtitleStreamInfoEntity
 import com.fluxplayer.app.core.database.entities.VideoStreamInfoEntity
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.anilbeesetti.nextlib.mediainfo.AudioStream
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
 import io.github.anilbeesetti.nextlib.mediainfo.SubtitleStream
@@ -19,10 +19,6 @@ import io.github.anilbeesetti.nextlib.mediainfo.VideoStream
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 
 class LocalMediaInfoSynchronizer @Inject constructor(
     private val mediumDao: MediumDao,
@@ -32,30 +28,11 @@ class LocalMediaInfoSynchronizer @Inject constructor(
     @Dispatcher(NextDispatchers.Default) private val dispatcher: CoroutineDispatcher,
 ) : MediaInfoSynchronizer {
 
-    private val activeSyncJobs = mutableMapOf<String, Job>()
-    private val mutex = Mutex()
+    private val syncTasks = MediaSyncTasks(applicationScope, dispatcher)
 
     override fun sync(uri: Uri) {
-        applicationScope.launch(dispatcher) {
-            val uriString = uri.toString()
-
-            mutex.withLock {
-                activeSyncJobs[uriString]
-            }?.join()
-
-            val job = applicationScope.launch(dispatcher) {
-                try {
-                    performSync(uri)
-                } finally {
-                    mutex.withLock {
-                        activeSyncJobs.remove(uriString)
-                    }
-                }
-            }
-
-            mutex.withLock {
-                activeSyncJobs[uriString] = job
-            }
+        syncTasks.launch(uri.toString()) {
+            performSync(uri)
         }
     }
 

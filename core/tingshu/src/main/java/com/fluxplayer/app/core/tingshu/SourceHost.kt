@@ -21,6 +21,18 @@ object SourceHost {
     val currentBook = ThreadLocal<Book?>()
     val extractedUrl = ThreadLocal<String?>()
     private val capturedMessages = ThreadLocal<MutableList<String>?>()
+    private val preferenceOverrides = ThreadLocal<Map<String, String>?>()
+
+    /** 仅在本次书源调用内覆盖排序配置，不改写用户保存的配置。 */
+    internal fun <T> withPreferences(values: Map<String, String>, block: () -> T): T {
+        val previous = preferenceOverrides.get()
+        preferenceOverrides.set(values)
+        try {
+            return block()
+        } finally {
+            if (previous == null) preferenceOverrides.remove() else preferenceOverrides.set(previous)
+        }
+    }
 
     internal fun <T> captureMessages(block: (MutableList<String>) -> T): T {
         val previous = capturedMessages.get()
@@ -52,7 +64,8 @@ object SourceHost {
     }
 
     fun getString(key: String, default: String?): String? =
-        context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).getString(key, default)
+        preferenceOverrides.get()?.get(key)
+            ?: context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).getString(key, default)
 
     fun putString(key: String, value: String?) {
         context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).edit().putString(key, value).commit()

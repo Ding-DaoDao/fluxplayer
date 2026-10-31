@@ -8,7 +8,7 @@ object Pan123AuthProvider {
 
         @Volatile var isActive: Boolean = false
 
-        @Volatile var userAgent: String = "123pan/v3.1.3(Android_10;Xiaomi)"
+        @Volatile var userAgent: String = PAN123_WEB_USER_AGENT
 
         @Volatile var osVersion: String = android.os.Build.VERSION.RELEASE ?: "10"
 
@@ -72,7 +72,6 @@ object Pan123AuthProvider {
             mapOf(
                 "Referer" to referer,
                 "User-Agent" to userAgent,
-                "X-MF-PAN-RANGE" to "1",
             )
         } else {
             emptyMap()

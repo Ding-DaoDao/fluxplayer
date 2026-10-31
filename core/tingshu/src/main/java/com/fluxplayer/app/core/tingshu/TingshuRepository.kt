@@ -167,9 +167,12 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun category(sourceId: String, url: String): Category = withContext(dispatcher) {
-        SourceHost.captureMessages { messages ->
-            source(sourceId).getCategoryList(url).also { if (it.list.isEmpty() && messages.isNotEmpty()) error(messages.last()) }
+    suspend fun category(sourceId: String, url: String, sortMode: String? = null): Category = withContext(dispatcher) {
+        val overrides = sortMode?.let { mapOf("$sourceId.sortMode" to it) }.orEmpty()
+        SourceHost.withPreferences(overrides) {
+            SourceHost.captureMessages { messages ->
+                source(sourceId).getCategoryList(url).also { if (it.list.isEmpty() && messages.isNotEmpty()) error(messages.last()) }
+            }
         }
     }
 
