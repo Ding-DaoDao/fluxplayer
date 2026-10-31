@@ -1,0 +1,267 @@
+package PACKAGE_NAME
+
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+class NetdiskCoverLoaderTest {
+    @get:Rule
+    val temporary = TemporaryFolder()
+    private val stored = ConcurrentHashMap<String, String>()
+    private val account = AtomicReference("account-a")
+    private val clock = AtomicLong(1000L)
+    private val queryCount = AtomicInteger()
+    private val downloadCount = AtomicInteger()
+    private val loaders = mutableListOf<NetdiskCoverLoader>()
+    private val callers = Executors.newFixedThreadPool(8)
+
+    private fun loader(
+        query: (String) -> String = { "https://images.example/$it" },
+        download: ((String, String) -> String?)? = null,
+    ): NetdiskCoverLoader = NetdiskCoverLoader(
+        sourceId = "source",
+        scope = { account.get() },
+        read = { stored[it] },
+        write = { key, value -> if (value == null) stored.remove(key) else stored.put(key, value); Unit },
+        query = { queryCount.incrementAndGet(); query(it) },
+        download = { key, url ->
+            downloadCount.incrementAndGet()
+            if (download != null) download(key, url) else {
+                val file = File(temporary.root, key)
+                file.writeBytes(byteArrayOf(1, 2, 3))
+                "file://${file.absolutePath}"
+            }
+        },
+        remoteTtl = 60_000L,
+        now = { clock.get() },
+        queries = Executors.newSingleThreadExecutor(),
+        downloads = Executors.newSingleThreadExecutor(),
+    ).also { loaders.add(it) }
+
+    @After
+    fun close() {
+        loaders.forEach { it.close() }
+        callers.shutdownNow()
+    }
+
+    @Test
+    fun concurrentCardsAndDetailsShareOneQueryAndDownload() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loader = loader(query = {
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            "https://images.example/cover"
+        })
+        val first = callers.submit<String> { loader.resolve("book") }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val others = (1..5).map { callers.submit<String> { loader.resolve("book") } }
+        release.countDown()
+        val result = first.get(5, TimeUnit.SECONDS)
+        others.forEach { assertEquals(result, it.get(5, TimeUnit.SECONDS)) }
+        assertEquals(1, queryCount.get())
+        assertEquals(1, downloadCount.get())
+    }
+
+    @Test
+    fun blockedImageTransferDoesNotOccupyQueryWorker() {
+        val firstDownload = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val secondQuery = CountDownLatch(1)
+        val loader = loader(
+            query = { if (it == "second") secondQuery.countDown(); "https://images.example/$it" },
+            download = { _, _ -> firstDownload.countDown(); check(release.await(5, TimeUnit.SECONDS)); null },
+        )
+        val first = callers.submit<String> { loader.resolve("first") }
+        assertTrue(firstDownload.await(5, TimeUnit.SECONDS))
+        val second = callers.submit<String> { loader.resolve("second") }
+        try {
+            assertTrue(secondQuery.await(5, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+        }
+        first.get(5, TimeUnit.SECONDS)
+        second.get(5, TimeUnit.SECONDS)
+    }
+
+    @Test
+    fun queryFailureCanRetryWithoutCreatingNegativeCache() {
+        val loader = loader(query = {
+            if (queryCount.get() == 1) error("临时网络失败")
+            "https://images.example/cover"
+        })
+        try {
+            loader.resolve("book")
+            throw AssertionError("应传递查询失败")
+        } catch (expected: IllegalStateException) {
+            assertTrue(stored.isEmpty())
+        }
+        assertTrue(loader.resolve("book").startsWith("file://"))
+        assertEquals(2, queryCount.get())
+    }
+
+    @Test
+    fun confirmedMissingCoverExpiresInMemoryAndAfterRestart() {
+        val loader = loader(query = { "" })
+        assertEquals("", loader.resolve("book"))
+        assertEquals("", loader.resolve("book"))
+        assertEquals("", loader(query = { "" }).resolve("book"))
+        assertEquals(1, queryCount.get())
+        assertEquals(0, downloadCount.get())
+        clock.addAndGet(6 * 3600_000L + 1)
+        assertEquals("", loader.resolve("book"))
+        assertEquals(2, queryCount.get())
+    }
+
+    @Test
+    fun deletedLocalFileIsFetchedAgainInsteadOfReturningBrokenPath() {
+        val loader = loader()
+        val path = loader.resolve("book")
+        assertTrue(File(path.removePrefix("file://")).delete())
+        assertTrue(loader.resolve("book").startsWith("file://"))
+        assertEquals(2, queryCount.get())
+        assertEquals(2, downloadCount.get())
+    }
+
+    @Test
+    fun localFileSurvivesRestartWithoutAnotherRequest() {
+        val result = loader().resolve("book")
+        clock.addAndGet(365 * 24 * 3600_000L)
+        assertEquals(result, loader().resolve("book"))
+        assertEquals(1, queryCount.get())
+        assertEquals(1, downloadCount.get())
+    }
+
+    @Test
+    fun failedDownloadReusesFreshAddressAndRefreshesExpiredAddress() {
+        val loader = loader(download = { _, _ -> null })
+        assertEquals("https://images.example/book", loader.resolve("book"))
+        loader.resolve("book")
+        assertEquals(1, queryCount.get())
+        clock.addAndGet(60_001L)
+        loader.resolve("book")
+        assertEquals(2, queryCount.get())
+        assertEquals(3, downloadCount.get())
+    }
+
+    @Test
+    fun accountSwitchRejectsOldWorkAndSeparatesFiles() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loader = loader(query = {
+            started.countDown()
+            check(release.await(5, TimeUnit.SECONDS))
+            "https://images.example/cover"
+        })
+        val pending = callers.submit<String> { loader.resolve("book") }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        account.set("account-b")
+        release.countDown()
+        try {
+            pending.get(5, TimeUnit.SECONDS)
+            throw AssertionError("旧账号的任务必须失效")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is IllegalStateException)
+        }
+        assertTrue(stored.isEmpty())
+        val second = loader.resolve("book")
+        account.set("account-a")
+        assertNotEquals(second, loader.resolve("book"))
+    }
+
+    @Test
+    fun explicitRefreshInvalidatesPersistedResult() {
+        val loader = loader()
+        loader.resolve("book")
+        loader.resolve("book", refresh = true)
+        assertEquals(2, queryCount.get())
+        assertEquals(2, downloadCount.get())
+    }
+
+    @Test
+    fun seededThumbnailAvoidsDirectoryRequestAndDoesNotStartPrefetch() {
+        val loader = loader()
+        loader.seed("book", "https://images.example/thumbnail")
+        assertEquals(0, queryCount.get())
+        assertEquals(0, downloadCount.get())
+        assertTrue(loader.resolve("book").startsWith("file://"))
+        assertEquals(0, queryCount.get())
+        assertEquals(1, downloadCount.get())
+    }
+
+    @Test
+    fun invalidationPreventsOldJobFromRepopulatingCache() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val loader = loader(query = { started.countDown(); check(release.await(5, TimeUnit.SECONDS)); "https://images.example/cover" })
+        val pending = callers.submit<String> { loader.resolve("book") }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        loader.invalidate()
+        release.countDown()
+        try {
+            pending.get(5, TimeUnit.SECONDS)
+            throw AssertionError("旧任务不能回填")
+        } catch (expected: ExecutionException) {
+            assertTrue(expected.cause is IllegalStateException)
+        }
+        assertTrue(stored.isEmpty())
+        assertFalse(loader.cached("book") != null)
+    }
+
+    @Test
+    fun abandonedQueuedCardDoesNotSendAnotherDirectoryRequest() {
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val exited = CountDownLatch(1)
+        val loader = loader(query = {
+            if (it == "first") {
+                started.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+            }
+            "https://images.example/$it"
+        })
+        val first = callers.submit<String> { loader.resolve("first") }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val waiting = CountDownLatch(1)
+        val second = callers.submit<String> {
+            waiting.countDown()
+            try { loader.resolve("abandoned") } finally { exited.countDown() }
+        }
+        assertTrue(waiting.await(5, TimeUnit.SECONDS))
+        second.cancel(true)
+        assertTrue(exited.await(5, TimeUnit.SECONDS))
+        release.countDown()
+        first.get(5, TimeUnit.SECONDS)
+        loader.resolve("third")
+        assertEquals(2, queryCount.get())
+        assertEquals(2, downloadCount.get())
+    }
+
+    @Test
+    fun oldAccountReferenceDoesNotQueryNewAccountDirectory() {
+        val loader = loader()
+        val oldScope = loader.scopeId()
+        account.set("account-b")
+        try {
+            loader.resolve("book", expectedScope = oldScope)
+            throw AssertionError("旧账号的封面引用不能查询新账号")
+        } catch (expected: IllegalStateException) {
+            assertEquals(0, queryCount.get())
+            assertEquals(0, downloadCount.get())
+        }
+    }
+}

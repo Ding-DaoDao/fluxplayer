@@ -1,0 +1,37 @@
+--- a/src/main/kotlin/com/github/eprendre/sources_by_aliyun/Aliyun.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_aliyun/Aliyun.kt
+@@ -549,7 +549,7 @@
+ 
+     /**
+      * 下载封面图片到源缓存目录，返回 file:// 地址；失败返回 null（调用方回退远端直链）。
+-     * 阿里云缩略图带 Referer 才放行，这里和播放/封面请求保持同一套头。
++     * 下载地址把 Referer 纳入签名；封面请求必须使用 aliyundrive.com，不能替换为 alipan.com。
+      */
+     private fun downloadCover(fileId: String, url: String): String? {
+         return try {
+@@ -558,13 +558,13 @@
+                 connectTimeout = 8000
+                 readTimeout = 8000
+                 instanceFollowRedirects = true
+-                setRequestProperty("Referer", "https://www.alipan.com/")
++                setRequestProperty("Referer", "https://www.aliyundrive.com/")
+                 setRequestProperty("User-Agent", desktopUserAgent)
+             }
+             val code = conn.responseCode
+             if (code !in 200..299) {
+                 val body = runCatching { conn.errorStream?.bufferedReader()?.use { it.readText().take(240) } }.getOrNull()
+-                android.util.Log.w(TAG, "cover dl HTTP $code body=$body url=$url")
++                android.util.Log.w(TAG, "cover dl HTTP $code body=$body host=${URL(url).host}")
+                 conn.disconnect()
+                 return null
+             }
+@@ -692,7 +692,8 @@
+      */
+     override fun coverHeaders(coverUrl: String, headers: MutableMap<String, String>): Boolean {
+         if (!coverUrl.startsWith("http")) return false
+-        headers.putAll(AliyunApi.playHeaders())
++        // 下载地址将 Referer 纳入签名，必须与签发地址时使用的域名完全一致。
++        headers["Referer"] = "https://www.aliyundrive.com/"
+         headers["User-Agent"] = desktopUserAgent
+         android.util.Log.i(TAG, "coverHeaders apply url=${coverUrl.substringBefore('?').take(80)}")
+         return true

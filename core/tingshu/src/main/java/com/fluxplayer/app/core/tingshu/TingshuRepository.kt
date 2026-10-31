@@ -28,6 +28,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -73,6 +74,7 @@ data class ListeningResource(val url: String, val headers: Map<String, String>)
 /** 所有书源调用在同一后台线程执行，隔离旧接口的共享单例和同步请求。 */
 class TingshuRepository private constructor(private val context: Context) {
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
+    private val coverDispatcher = Executors.newFixedThreadPool(4).asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
     private val directory = File(context.filesDir, "tingshu/packages").apply { mkdirs() }
     private val bookDirectory = File(context.filesDir, "tingshu/books").apply { mkdirs() }
@@ -171,7 +173,17 @@ class TingshuRepository private constructor(private val context: Context) {
         val overrides = sortMode?.let { mapOf("$sourceId.sortMode" to it) }.orEmpty()
         SourceHost.withPreferences(overrides) {
             SourceHost.captureMessages { messages ->
-                source(sourceId).getCategoryList(url).also { if (it.list.isEmpty() && messages.isNotEmpty()) error(messages.last()) }
+                source(sourceId).getCategoryList(url).also { category ->
+                    if (category.list.isEmpty() && messages.isNotEmpty()) error(messages.last())
+                    // 网盘封面按可见卡片加载，稳定标识让首次加载和缓存命中共用同一图片缓存。
+                    if (_sources.value.any { it.id == sourceId && it.packageEntry in NETDISK_COVER_PACKAGES }) {
+                        category.list.forEach { book ->
+                            val fallback = book.coverUrl.takeIf { "?file=" in book.bookUrl || "&file=" in book.bookUrl }.orEmpty()
+                            val coverScope = runCatching { JSONObject(book.jdrExtras).optString("coverScope") }.getOrDefault("")
+                            book.coverUrl = JarCoverReference.create(book.bookUrl, fallback, coverScope)
+                        }
+                    }
+                }
             }
         }
     }
@@ -348,12 +360,35 @@ class TingshuRepository private constructor(private val context: Context) {
         result
     }
 
-    suspend fun resolveCover(sourceId: String, url: String, forceRefresh: Boolean = false): ListeningResource? = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) {
-            if (forceRefresh) jdr.invalidateCover(sourceId, url)
-            jdr.resolveCover(sourceId, url)
-        } else {
-            ListeningResource(url, coverHeaders(sourceId, url))
+    suspend fun resolveCover(sourceId: String, url: String, forceRefresh: Boolean = false): ListeningResource? {
+        val bookUrl = JarCoverReference.bookUrl(url)
+        if (bookUrl != null) {
+            val selected = withContext(dispatcher) {
+                check(_sources.value.any { it.id == sourceId && it.packageEntry in NETDISK_COVER_PACKAGES }) { "书源已停用或删除" }
+                source(sourceId)
+            }
+            // 已核对的五个网盘支持独立封面查询；下载不再占住列表、章节和播放解析的线程。
+            return withContext(coverDispatcher) {
+                val resolved = runInterruptible {
+                    SourceHost.withPreferences(mapOf("$sourceId.refreshCover" to forceRefresh.toString(), "$sourceId.coverScope" to JarCoverReference.scope(url).orEmpty())) {
+                        selected.getBookDetailInfo(bookUrl, false, false).coverUrl
+                    }
+                }.takeIf { it.isNotBlank() && JarCoverReference.bookUrl(it) == null }
+                    ?: JarCoverReference.fallback(url)
+                    ?: return@withContext null
+                val headers = mutableMapOf<String, String>()
+                (selected as? CoverUrlExtraHeaders)?.coverHeaders(resolved, headers)
+                withContext(dispatcher) { check(loaded[sourceId] === selected) { "书源已更新，请重试" } }
+                ListeningResource(resolved, headers)
+            }
+        }
+        return withContext(dispatcher) {
+            if (jdr.handles(sourceId)) {
+                if (forceRefresh) jdr.invalidateCover(sourceId, url)
+                jdr.resolveCover(sourceId, url)
+            } else {
+                ListeningResource(url, coverHeaders(sourceId, url))
+            }
         }
     }
 
@@ -769,6 +804,8 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     companion object {
+        private val NETDISK_COVER_PACKAGES = setOf("sources_by_aliyun", "sources_by_cloud189", "sources_by_quark", "sources_by_yun139", "sources_by_pan123")
+
         private const val MAX_JAR_SIZE = 20L * 1024 * 1024
 
         /** 集合包（.zip）本身的大小上限；包里每个 JAR 仍按 20 MB 单独校验 */

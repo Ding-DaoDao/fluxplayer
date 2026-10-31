@@ -1,2 +1,5 @@
 *.so filter=lfs diff=lfs merge=lfs -text
 
+# 补丁中的空白上下文行属于补丁格式，保留原始内容。
+*.patch -whitespace
+

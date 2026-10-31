@@ -1,0 +1,844 @@
+--- a/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123.kt
+@@ -374,8 +374,7 @@
+         credStore.clear()
+         Pan123Api.clearSession()
+         listCache.clear()
+-        coverCache.clear()
+-        cancelCoverPrefetch()
++        coverLoader.invalidate()
+         rootDirCache = null
+         rootDirCacheAt = 0L
+         val cfg = ExternalSourcePrefs.getString("${getSourceId()}.rootDir", null)?.trim().orEmpty()
+@@ -445,12 +444,11 @@
+     // ============ 搜索 ============
+ 
+     override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
+-        cancelCoverPrefetch()
+         ensureLogin()
+         val (files, _) = Pan123Api.listFiles("0", page, keywords, 0)
+         // 只展示文件夹和音频：图片/文档等不作为"书"出现
+         val filtered = sortFiles(files.filter { it.isDirectory || it.isAudio })
+-        preloadCovers(filtered, 800L) // 同步预取封面（最多等 0.8 秒）：首屏能出的封面先出，其余走后台/下次命中
++        seedCovers(filtered)
+         val list = filtered.map { toBook(it) }
+         // 接口不返回 total，靠满页(100)判断是否有下一页；无法确定总页数时按约定返回 page+1
+         val maxPage = if (files.size >= 100) page + 1 else page
+@@ -482,7 +480,6 @@
+             return Category(listOf(book), 1, 1, url, "")
+         }
+         ensureLogin()
+-        cancelCoverPrefetch()
+         val page = params["page"]?.toIntOrNull() ?: 1
+         val sub = (params["sub"]?.toIntOrNull() ?: 0).coerceAtLeast(0)
+         val dir = params["dir"] ?: "0"
+@@ -500,8 +497,8 @@
+         } else {
+             filtered.take(SUB_PAGE_SIZE) // 防御：sub 越界时回退到首屏（数据源变动等异常场景）
+         }
+-        // 首屏等一会儿封面（最多 0.8 秒），后续子页只等 0.3 秒：进源/翻页不被封面拖住
+-        preloadCovers(pageItems, if (sub == 0) 800L else 300L)
++        // 仅记录列表中的缩略图，可见卡片再按需查询和下载。
++        seedCovers(pageItems)
+         val list = pageItems.map { toBook(it) }
+         // 下一子页优先；子页用完再翻 123 API 下一页。
+         // 满页判断必须用原始页：音频可能分散在多页（整页可能只有几条音频），
+@@ -526,6 +523,7 @@
+         book.intro = if (f.isDirectory) "文件夹，包含音频资源" else "音频文件，大小 ${f.size / 1024}KB"
+         book.sourceId = getSourceId()
+         CloudSort.metadata(book, f.updateAt, f.size)
++            book.jdrExtras = org.json.JSONObject(book.jdrExtras).put("coverScope", coverLoader.scopeId()).toString()
+         return book
+     }
+ 
+@@ -533,7 +531,6 @@
+ 
+     override fun getBookDetailInfo(bookUrl: String, loadEpisodes: Boolean, loadFullPages: Boolean): BookDetail {
+         ensureLogin()
+-        cancelCoverPrefetch()
+         val params = parseParams(bookUrl)
+         val fileId = params["file"] ?: ""
+         if (fileId.isNotEmpty()) {
+@@ -566,246 +563,42 @@
+         return BookDetail(episodes, "共 ${episodes.size} 个音频文件", coverUrl = cover)
+     }
+ 
+-    /**
+-     * 解析文件夹封面：内存 → 磁盘 → 网络查询并持久化；查询到的封面优先下载到本地缓存目录，
+-     * 返回 file:// 路径（对齐夸克源做法：App 详情页加载本地文件秒出，不受 CDN 网络/302 影响）。
+-     * 下载失败回退 CDN 直链（App 异步加载仍可能成功）。
+-     * 供 getBookDetailInfo(loadEpisodes=false) 懒加载分支使用；
+-     * 该调用发生在 App 异步补封面路径上，不在列表同步加载路径，允许一次网络查询+下载。
+-     */
+-    private fun resolveCover(dirId: String): String {
+-        cachedCover(dirId)?.let { saved ->
+-            if (saved.startsWith("file://")) return saved
+-            // 磁盘里是 CDN 直链（列表预取写入）：升级为本地文件（BDI 路径允许下载）
+-            val local = downloadCover(dirId, saved)
+-            if (local != null) {
+-                coverCache[dirId] = local
+-                putCoverPref(dirId, local)
+-            }
+-            return local ?: saved
+-        }
+-        return try {
+-            val cover = queryCoverUrl(dirId)
+-            if (cover.isEmpty()) {
+-                coverCache[dirId] = ""
+-                putCoverPref(dirId, "")
+-                return "" // 网盘里没有封面图：写负缓存，6 小时内不再重查
+-            }
+-            val local = downloadCover(dirId, cover)
+-            if (local != null) {
+-                coverCache[dirId] = local
+-                putCoverPref(dirId, local)
+-                return local
+-            }
+-            // 下载失败：写 CDN 直链兜底（下次 BDI 预取会再尝试升级）
+-            coverCache[dirId] = cover
+-            putCoverPref(dirId, cover)
+-            cover
+-        } catch (e: Exception) {
+-            "" // 查询失败：不写缓存，下次进入重试
+-        }
+-    }
+ 
+     /** 章节条目（名字 + 播放地址），排序用，避免依赖 App 侧 Episode 内部字段 */
+     private data class EpItem(val name: String, val url: String)
+ 
+-    // ============ 封面识别（三层缓存：内存 → 磁盘 → 预取查询） ============
+-    // 性能原则：列表加载（同步路径）允许预取封面（并行下载 + 最多等 1.2 秒），
+-    // 因为 App 端无列表刷新回调，异步预取写好的缓存不会触发重绘（首次进源必占位）。
++    // ============ 按需封面查询与下载 ============
++
++    /** 可见卡片共用查询和下载结果；缓存按账号隔离，列表不再等待封面网络请求。 */
++    private val coverLoader = NetdiskCoverLoader(
++        sourceId = getSourceId(),
++        scope = { readSeed().hash },
++        read = { ExternalSourcePrefs.getString(it, null) },
++        write = { key, value -> ExternalSourcePrefs.putString(key, value) },
++        query = ::queryCoverUrl,
++        download = ::downloadCover,
++        remoteTtl = 24 * 3600_000L,
++        queries = Executors.newFixedThreadPool(2),
++    )
++
++    private fun cachedCover(fileId: String): String? = coverLoader.cached(fileId)
++
++    private fun resolveCover(dirId: String): String = coverLoader.resolve(
++        dirId,
++        ExternalSourcePrefs.getString("${getSourceId()}.refreshCover", "false").toBoolean(),
++        ExternalSourcePrefs.getString("${getSourceId()}.coverScope", null),
++    )
++
++    /** 复用列表已有缩略图；仅记录地址，不预取整页，不阻塞列表。 */
++    private fun seedCovers(files: List<Pan123File>) {
++        files.filter { it.isDirectory }.forEach { coverLoader.seed(it.fileId, it.thumbnailUrl) }
++    }
+ 
+     private const val TAG = "Pan123Debug"
+-
+-    /** 目录列表缓存 TTL：子分页翻页会重复请求同一目录列表（全量 ~500 项 JSON ~1.5s/次），命中缓存省一次请求 */
+-    private const val LIST_CACHE_TTL_MS = 5 * 60_000L
+-
+-    /** 目录列表内存缓存："dir|page|cat" → (文件列表, 时间戳)，TTL 内子分页复用同一份列表数据 */
+-    private val listCache = ConcurrentHashMap<String, Pair<List<Pan123File>, Long>>()
+-
+-    /** 目录列表读取（带 TTL 缓存，仅分类浏览路径；搜索路径不缓存） */
+-    private fun listFilesCached(dir: String, page: Int, cat: Int): List<Pan123File> {
+-        val key = "$dir|$page|$cat|${sortMode()}"
+-        val now = System.currentTimeMillis()
+-        listCache[key]?.let { (files, ts) ->
+-            if (now - ts < LIST_CACHE_TTL_MS) return files
+-        }
+-        if (listCache.size > 200) listCache.clear() // 防御性清理
+-        val sort = CloudSort(sortMode())
+-        val (files, _) = Pan123Api.listFiles(dir, page, "", cat, sort.field("file_name", "update_time", "size"), sort.direction)
+-        listCache[key] = files to now
+-        return files
+-    }
+-
+-    /** 内存缓存 fileId → coverUrl（"" 表示查过但没有封面，避免反复查） */
+-    private val coverCache = ConcurrentHashMap<String, String>()
+-
+-    /**
+-     * 封面查询池与下载池隔离：下载是慢速图片传输，绝不能占住查询线程。
+-     *
+-     * 查询池只留 2 个线程：123 的列表接口有 600ms 全局频控（Pan123Api.LIST_GATE_MS），
+-     * 12 个并发只会一起排队 —— 而且会把用户「打开某本书」触发的目录请求堵在频控队列后面，
+-     * 表现为进书很慢。配合 coverEpoch：翻页/进书时旧批次直接放弃，最多 2 个请求在排队。
+-     */
+-    private val queryPool = Executors.newFixedThreadPool(2)
+-    private val downloadPool = Executors.newFixedThreadPool(3)
+-
+-    /** 封面预取批次号：每次预取/用户请求自增，旧批次任务在发请求前发现过期就退出 */
+-    @Volatile
+-    private var coverEpoch = 0
+-
+-    /** 用户开始加载列表/详情时调用：让上一屏还没跑完的封面预取尽快退出，别占列表频控 */
+-    private fun cancelCoverPrefetch() {
+-        coverEpoch++
+-    }
+-
+-    /** 直链有效期：list/new 下发的图片 DownloadUrl 带 ~7 天时效签名，超期 App 加载必失败，必须重查 */
+-    private const val DIRECT_FRESH_MS = 24 * 3600_000L
+-
+-    /** 「查过没有封面」的负缓存 TTL：无封面的书不必每次进源都重查 */
+-    private const val COVER_MISS_TTL_MS = 6 * 3600_000L
+-
+-    private fun coverPrefsKey(fileId: String) = "${getSourceId()}.cover.$fileId"
+-
+-    /** prefs 写入统一带时间戳前缀（"ts|value"），供过期判断 */
+-    private fun putCoverPref(fileId: String, value: String) {
+-        ExternalSourcePrefs.putString(coverPrefsKey(fileId), "${System.currentTimeMillis()}|$value")
+-    }
+-
+-    /**
+-     * prefs 读取 + 新鲜度校验：直链超过 24h 视为过期（清除并返回 null 触发重查）；
+-     * file:// 本地文件永久有效但仍需存在性校验（cachedCover 里做）。旧格式直链（无时间戳）视为过期。
+-     */
+-    private fun readCoverPref(fileId: String): String? {
+-        val raw = ExternalSourcePrefs.getString(coverPrefsKey(fileId), null)?.takeIf { it.isNotEmpty() } ?: return null
+-        val sep = raw.indexOf('|')
+-        if (sep <= 0 || raw.substring(0, sep).toLongOrNull() == null) {
+-            // 旧格式迁移：file:// 仍有效，直链视为过期
+-            return if (raw.startsWith("file://")) raw else null
+-        }
+-        val value = raw.substring(sep + 1)
+-        if (!value.startsWith("file://")) {
+-            val ttl = if (value.isEmpty()) COVER_MISS_TTL_MS else DIRECT_FRESH_MS
+-            if (System.currentTimeMillis() - raw.substring(0, sep).toLong() > ttl) {
+-                ExternalSourcePrefs.putString(coverPrefsKey(fileId), "")
+-                return null
+-            }
+-        }
+-        return value
+-    }
+-
+-    /**
+-     * 同步路径只读缓存：内存 → 磁盘(SharedPreferences)，不命中返回 null。
+-     * 磁盘值可能是 file://（本地已下载）或 CDN 直链（24h 新鲜期内）；file:// 值需校验文件还在
+-     * （App 清缓存目录后失效，删除 key 下次重查）。零网络请求。
+-     */
+-    private fun cachedCover(fileId: String): String? {
+-        coverCache[fileId]?.let { return it }
+-        val saved = readCoverPref(fileId) ?: return null
+-        if (saved.startsWith("file://")) {
+-            val f = File(saved.removePrefix("file://"))
+-            if (!f.exists() || f.length() == 0L) {
+-                // 文件已失效：清掉缓存，下次重新查询下载
+-                ExternalSourcePrefs.putString(coverPrefsKey(fileId), "")
+-                return null
+-            }
+-        }
+-        coverCache[fileId] = saved
+-        return saved
+-    }
+-
+-    /**
+-     * 封面图片本地缓存目录（夸克源同款模式：getSourceCacheDir(sourceId, subDir)）。
+-     * App 按源隔离缓存目录，源内文件 App 可直接读取（file:// 封面依赖此目录）。
+-     */
+     private fun coverCacheDir(): File {
+         return getSourceCacheDir(getSourceId(), "pan123_cover").apply { mkdirs() }
+     }
+ 
+-    /**
+-     * 下载封面图片到本地缓存目录，返回 file:// URL。
+-     * 仅 BDI(false) 预取路径调用（允许一次网络请求）；失败返回 null，调用方回退 CDN 直链。
+-     */
+-    private fun downloadCover(fileId: String, url: String): String? {
+-        return try {
+-            val target = File(coverCacheDir(), fileId)
+-            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+-                connectTimeout = 8000
+-                readTimeout = 8000
+-                instanceFollowRedirects = true // CDN 会 302 到边缘节点（pd1.cjjd19.com），需跟随
+-                setRequestProperty("Referer", Pan123Api.refererFor(url))
+-                setRequestProperty("User-Agent", Pan123Api.UA)
+-            }
+-            conn.inputStream.use { input ->
+-                target.outputStream().use { out -> input.copyTo(out) }
+-            }
+-            val ok = target.exists() && target.length() > 0
+-            if (ok) "file://" + target.absolutePath else null
+-        } catch (e: Exception) {
+-            null // 下载失败：不写缓存，下次预取重试
+-        }
+-    }
+-
+-    /**
+-     * 预取封面直链：并行查询 + 同步等待（只等 URL 不等下载，最多等 [waitMs]）。
+-     *
+-     * App 端没有列表刷新回调，但图片加载器是异步逐个加载的 —— 因此把查到的 CDN 直链
+-     * 直接写进 coverCache（toBook 经 cachedCover 读到），列表快速返回后封面由 App
+-     * 一张张浮现。超时没轮到的批次号会被下一次预取/用户翻页作废，后台不再占频控。
+-     */
+-    private fun preloadCovers(files: List<Pan123File>, waitMs: Long) {
+-        val dirs = files.filter { it.isDirectory && it.thumbnailUrl.isEmpty() && cachedCover(it.fileId) == null }
+-        if (dirs.isEmpty()) return
+-        val t0 = System.currentTimeMillis()
+-        val epoch = ++coverEpoch
+-        val latch = CountDownLatch(dirs.size)
+-        for (d in dirs) {
+-            queryPool.submit {
+-                try {
+-                    if (epoch != coverEpoch) return@submit // 用户已翻页/进书：放弃这批封面
+-                    val qt0 = System.currentTimeMillis()
+-                    val cover = queryCoverUrl(d.fileId)
+-                    coverCache[d.fileId] = cover // 直链或 ""（查询即写，列表立即可用）
+-                    putCoverPref(d.fileId, cover) // 负缓存也要落盘：没封面的书下次不再重查
+-                    if (cover.isNotEmpty()) {
+-                        // 后台下载到本地缓存（不阻塞查询池）：成功覆盖 file://，下次秒回
+-                        downloadPool.submit {
+-                            downloadCover(d.fileId, cover)?.let { local ->
+-                                coverCache[d.fileId] = local
+-                                putCoverPref(d.fileId, local)
+-                            }
+-                        }
+-                    }
+-                    android.util.Log.d(TAG, "QRY ${d.fileName.take(16)} hit=${cover.isNotEmpty()} ${System.currentTimeMillis() - qt0}ms")
+-                } catch (e: Exception) {
+-                    android.util.Log.d(TAG, "QRY err ${d.fileName.take(16)}: ${e.message}")
+-                    // 查询失败：不写缓存，下次进入再试
+-                } finally {
+-                    latch.countDown()
+-                }
+-            }
+-        }
+-        // 只等 URL 查询；下载移交 App 图片加载器与后台任务
+-        latch.await(waitMs, TimeUnit.MILLISECONDS)
+-        android.util.Log.d(TAG, "PL n=${dirs.size} took=${System.currentTimeMillis() - t0}ms")
+-    }
+-
+-    /**
+-     * 网络查询封面（仅后台线程调用）：目录内找 cover/folder/poster/thumb.* 图片，返回 CDN 直链。
+-     * 关键：orderBy=size 升序 —— 封面图(几十~几百 KB)远小于音频(MB 级)，封面几乎必在返回列表最前，
+-     * 一本书一个请求即可命中（file_name 排序时数字开头的音频排在 Cover 前面，一半的书要翻到第 2 页，
+-     * 且 list/new 每个请求都拖回全量 ~500 项 JSON、耗时 ~1.5s，翻页开销极大）。
+-     * limit/fileCategory 参数实测被服务端无视，无需（也无法）用它们缩小响应。
+-     */
+-    private fun queryCoverUrl(dirId: String): String {
+-        val (files, _) = Pan123Api.listFiles(dirId, 1, "", 0, orderBy = "size")
+-        // 规范封面名优先；没有就用第一张图片兜底（列表已按 size 升序，第一张就是最小的图）
+-        val picked = files.firstOrNull { it.isCoverImage } ?: files.firstOrNull { it.isImage }
+-        return picked?.let { it.thumbnailUrl.ifEmpty { it.downloadUrl } }.orEmpty()
+-    }
+-
+-    /**
+-     * 自然排序比较器：数字段按数值比较（"10" > "2"），非数字段按字典序。
+-     * 用于章节按集数/文件名排序，避免 10 集排在 2 集前面。
+-     */
+     private fun compareNatural(a: String, b: String): Int {
+         var i = 0
+         var j = 0
+@@ -844,6 +637,53 @@
+         return (a.length - i) - (b.length - j)
+     }
+ 
++    /** 目录列表缓存 TTL：子分页翻页会重复请求同一目录列表（全量 ~500 项 JSON ~1.5s/次），命中缓存省一次请求 */
++    private const val LIST_CACHE_TTL_MS = 5 * 60_000L
++
++    /** 目录列表内存缓存："dir|page|cat" → (文件列表, 时间戳)，TTL 内子分页复用同一份列表数据 */
++    private val listCache = ConcurrentHashMap<String, Pair<List<Pan123File>, Long>>()
++
++    /** 目录列表读取（带 TTL 缓存，仅分类浏览路径；搜索路径不缓存） */
++    private fun listFilesCached(dir: String, page: Int, cat: Int): List<Pan123File> {
++        val key = "$dir|$page|$cat|${sortMode()}"
++        val now = System.currentTimeMillis()
++        listCache[key]?.let { (files, ts) ->
++            if (now - ts < LIST_CACHE_TTL_MS) return files
++        }
++        if (listCache.size > 200) listCache.clear() // 防御性清理
++        val sort = CloudSort(sortMode())
++        val (files, _) = Pan123Api.listFiles(dir, page, "", cat, sort.field("file_name", "update_time", "size"), sort.direction)
++        listCache[key] = files to now
++        return files
++    }
++
++    private fun queryCoverUrl(dirId: String): String {
++        val (files, _) = Pan123Api.listFiles(dirId, 1, "", 0, orderBy = "size")
++        // 规范封面名优先；没有就用第一张图片兜底（列表已按 size 升序，第一张就是最小的图）
++        val picked = files.firstOrNull { it.isCoverImage } ?: files.firstOrNull { it.isImage }
++        return picked?.let { it.thumbnailUrl.ifEmpty { it.downloadUrl } }.orEmpty()
++    }
++
++    private fun downloadCover(fileId: String, url: String): String? {
++        return try {
++            val target = File(coverCacheDir(), fileId)
++            val conn = (URL(url).openConnection() as HttpURLConnection).apply {
++                connectTimeout = 8000
++                readTimeout = 8000
++                instanceFollowRedirects = true // CDN 会 302 到边缘节点（pd1.cjjd19.com），需跟随
++                setRequestProperty("Referer", Pan123Api.refererFor(url))
++                setRequestProperty("User-Agent", Pan123Api.UA)
++            }
++            conn.inputStream.use { input ->
++                target.outputStream().use { out -> input.copyTo(out) }
++            }
++            val ok = target.exists() && target.length() > 0
++            if (ok) "file://" + target.absolutePath else null
++        } catch (e: Exception) {
++            null // 下载失败：不写缓存，下次预取重试
++        }
++    }
++
+     // ============ 播放 ============
+ 
+     override fun getAudioUrlExtractor(): AudioUrlExtractor {
+--- a/src/main/kotlin/com/github/eprendre/sources_by_pan123/NetdiskCoverLoader.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_pan123/NetdiskCoverLoader.kt
+@@ -0,0 +1,183 @@
++package com.github.eprendre.sources_by_pan123
++
++import java.io.File
++import java.security.MessageDigest
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.ExecutorService
++import java.util.concurrent.Executors
++
++/** 五个独立 JAR 各自打包一份；只为可见封面工作，查询和下载分池，同一本书共享任务。 */
++internal class NetdiskCoverLoader(
++    private val sourceId: String,
++    private val scope: () -> String,
++    private val read: (String) -> String?,
++    private val write: (String, String?) -> Unit,
++    private val query: (String) -> String,
++    private val download: (String, String) -> String?,
++    private val remoteTtl: Long = 30 * 60_000L,
++    private val now: () -> Long = System::currentTimeMillis,
++    private val queries: ExecutorService = pool(4),
++    private val downloads: ExecutorService = pool(3),
++) : AutoCloseable {
++    private data class Entry(val savedAt: Long, val url: String)
++    private class Pending(val revision: Long) {
++        val done = CountDownLatch(1)
++        var result: String = ""
++        var failure: Throwable? = null
++        var waiters = 1
++    }
++
++    private val lock = Any()
++    private val memory = linkedMapOf<String, Entry>()
++    private val pending = mutableMapOf<String, Pending>()
++    private var revision = 0L
++
++    /** 地址和文件都按账号隔离，自动续期不影响稳定的账号标识。 */
++    private fun key(bookId: String): String = "$sourceId.cover.v6.${hash(scope())}.${hash(bookId)}"
++
++    fun scopeId(): String = hash(scope())
++
++    private fun valid(entry: Entry): Boolean {
++        if (entry.url.startsWith("file://")) {
++            return File(entry.url.removePrefix("file://")).let { it.isFile && it.length() > 0 }
++        }
++        val age = now() - entry.savedAt
++        val ttl = if (entry.url.isEmpty()) 6 * 3600_000L else remoteTtl
++        return age >= 0 && age < ttl
++    }
++
++    private fun cachedLocked(key: String): String? {
++        memory[key]?.let {
++            if (valid(it)) return it.url
++            memory.remove(key)
++        }
++        val raw = read(key) ?: return null
++        if ('|' !in raw) return null
++        val savedAt = raw.substringBefore('|').toLongOrNull() ?: return null
++        val entry = Entry(savedAt, raw.substringAfter('|', ""))
++        if (!valid(entry)) {
++            write(key, null)
++            return null
++        }
++        remember(key, entry)
++        return entry.url
++    }
++
++    private fun remember(key: String, entry: Entry) {
++        memory[key] = entry
++        while (memory.size > 256) memory.remove(memory.keys.first())
++    }
++
++    fun cached(bookId: String): String? = synchronized(lock) { cachedLocked(key(bookId)) }
++
++    /** 列表已有缩略图时只记地址，不查目录、不下载，也不等待网络。 */
++    fun seed(bookId: String, url: String) {
++        if (!url.startsWith("http://") && !url.startsWith("https://")) return
++        synchronized(lock) {
++            val key = key(bookId)
++            if (cachedLocked(key) == null) remember(key, Entry(now(), url))
++        }
++    }
++
++    /** 返回前完成一次下载；所有调用者共用结果，正常路径只传输一次图片。 */
++    fun resolve(bookId: String, refresh: Boolean = false, expectedScope: String? = null): String {
++        check(expectedScope.isNullOrBlank() || expectedScope == scopeId()) { "封面所属账号已切换，请重新进入书源" }
++        val key = key(bookId)
++        val job = synchronized(lock) {
++            if (refresh) {
++                memory.remove(key)
++                write(key, null)
++            }
++            val cached = cachedLocked(key)
++            if (cached != null && (cached.isEmpty() || cached.startsWith("file://"))) return cached
++            pending[key]?.also { it.waiters++ } ?: Pending(revision).also { job ->
++                pending[key] = job
++                val expected = revision
++                try {
++                    queries.execute {
++                        try {
++                            checkCurrent(bookId, key, expected)
++                            check(synchronized(lock) { job.waiters > 0 }) { "封面卡片已离开可见区域" }
++                            val url = cached ?: query(bookId)
++                            checkCurrent(bookId, key, expected)
++                            if (url.isEmpty()) {
++                                complete(bookId, key, expected, job, "")
++                            } else {
++                                synchronized(lock) { remember(key, Entry(now(), url)) }
++                                // 查询线程立即释放；图片传输只占下载池。
++                                downloads.execute {
++                                    try {
++                                        checkCurrent(bookId, key, expected)
++                                        check(synchronized(lock) { job.waiters > 0 }) { "封面卡片已离开可见区域" }
++                                        val result = download(hash("$key|$expected"), url) ?: url
++                                        complete(bookId, key, expected, job, result)
++                                    } catch (error: Throwable) {
++                                        fail(key, job, error)
++                                    }
++                                }
++                            }
++                        } catch (error: Throwable) {
++                            // 请求失败不写成“没有封面”，下次仍可重试。
++                            fail(key, job, error)
++                        }
++                    }
++                } catch (error: Throwable) {
++                    fail(key, job, error)
++                }
++            }
++        }
++        try {
++            job.done.await()
++            job.failure?.let { throw it }
++            checkCurrent(bookId, key, job.revision)
++            return job.result
++        } finally {
++            synchronized(lock) { job.waiters-- }
++        }
++    }
++
++    private fun checkCurrent(bookId: String, key: String, expected: Long) {
++        check(synchronized(lock) { revision == expected } && key(bookId) == key) { "书源账号或封面配置已变化，请重试" }
++    }
++
++    private fun complete(bookId: String, key: String, expected: Long, job: Pending, value: String) {
++        synchronized(lock) {
++            checkCurrent(bookId, key, expected)
++            val entry = Entry(now(), value)
++            write(key, "${entry.savedAt}|$value")
++            remember(key, entry)
++            job.result = value
++            if (pending[key] === job) pending.remove(key)
++            job.done.countDown()
++        }
++    }
++
++    private fun fail(key: String, job: Pending, error: Throwable) {
++        synchronized(lock) {
++            job.failure = error
++            if (pending[key] === job) pending.remove(key)
++            job.done.countDown()
++        }
++    }
++
++    /** 运行中的旧任务允许结束下载，但禁止写回新账号的缓存。 */
++    fun invalidate() = synchronized(lock) {
++        revision++
++        memory.clear()
++        pending.clear()
++    }
++
++    override fun close() {
++        queries.shutdownNow()
++        downloads.shutdownNow()
++    }
++
++    companion object {
++        private fun pool(size: Int): ExecutorService = Executors.newFixedThreadPool(size) { task ->
++            Thread(task, "网盘封面").apply { isDaemon = true }
++        }
++
++        private fun hash(value: String): String = MessageDigest.getInstance("SHA-256")
++            .digest(value.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
++    }
++}
+--- a/src/test/kotlin/com/github/eprendre/sources_by_pan123/NetdiskCoverLoaderTest.kt
++++ b/src/test/kotlin/com/github/eprendre/sources_by_pan123/NetdiskCoverLoaderTest.kt
+@@ -0,0 +1,267 @@
++package com.github.eprendre.sources_by_pan123
++
++import java.io.File
++import java.util.concurrent.ConcurrentHashMap
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.ExecutionException
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicLong
++import java.util.concurrent.atomic.AtomicReference
++import org.junit.After
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotEquals
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++
++class NetdiskCoverLoaderTest {
++    @get:Rule
++    val temporary = TemporaryFolder()
++    private val stored = ConcurrentHashMap<String, String>()
++    private val account = AtomicReference("account-a")
++    private val clock = AtomicLong(1000L)
++    private val queryCount = AtomicInteger()
++    private val downloadCount = AtomicInteger()
++    private val loaders = mutableListOf<NetdiskCoverLoader>()
++    private val callers = Executors.newFixedThreadPool(8)
++
++    private fun loader(
++        query: (String) -> String = { "https://images.example/$it" },
++        download: ((String, String) -> String?)? = null,
++    ): NetdiskCoverLoader = NetdiskCoverLoader(
++        sourceId = "source",
++        scope = { account.get() },
++        read = { stored[it] },
++        write = { key, value -> if (value == null) stored.remove(key) else stored.put(key, value); Unit },
++        query = { queryCount.incrementAndGet(); query(it) },
++        download = { key, url ->
++            downloadCount.incrementAndGet()
++            if (download != null) download(key, url) else {
++                val file = File(temporary.root, key)
++                file.writeBytes(byteArrayOf(1, 2, 3))
++                "file://${file.absolutePath}"
++            }
++        },
++        remoteTtl = 60_000L,
++        now = { clock.get() },
++        queries = Executors.newSingleThreadExecutor(),
++        downloads = Executors.newSingleThreadExecutor(),
++    ).also { loaders.add(it) }
++
++    @After
++    fun close() {
++        loaders.forEach { it.close() }
++        callers.shutdownNow()
++    }
++
++    @Test
++    fun concurrentCardsAndDetailsShareOneQueryAndDownload() {
++        val started = CountDownLatch(1)
++        val release = CountDownLatch(1)
++        val loader = loader(query = {
++            started.countDown()
++            check(release.await(5, TimeUnit.SECONDS))
++            "https://images.example/cover"
++        })
++        val first = callers.submit<String> { loader.resolve("book") }
++        assertTrue(started.await(5, TimeUnit.SECONDS))
++        val others = (1..5).map { callers.submit<String> { loader.resolve("book") } }
++        release.countDown()
++        val result = first.get(5, TimeUnit.SECONDS)
++        others.forEach { assertEquals(result, it.get(5, TimeUnit.SECONDS)) }
++        assertEquals(1, queryCount.get())
++        assertEquals(1, downloadCount.get())
++    }
++
++    @Test
++    fun blockedImageTransferDoesNotOccupyQueryWorker() {
++        val firstDownload = CountDownLatch(1)
++        val release = CountDownLatch(1)
++        val secondQuery = CountDownLatch(1)
++        val loader = loader(
++            query = { if (it == "second") secondQuery.countDown(); "https://images.example/$it" },
++            download = { _, _ -> firstDownload.countDown(); check(release.await(5, TimeUnit.SECONDS)); null },
++        )
++        val first = callers.submit<String> { loader.resolve("first") }
++        assertTrue(firstDownload.await(5, TimeUnit.SECONDS))
++        val second = callers.submit<String> { loader.resolve("second") }
++        try {
++            assertTrue(secondQuery.await(5, TimeUnit.SECONDS))
++        } finally {
++            release.countDown()
++        }
++        first.get(5, TimeUnit.SECONDS)
++        second.get(5, TimeUnit.SECONDS)
++    }
++
++    @Test
++    fun queryFailureCanRetryWithoutCreatingNegativeCache() {
++        val loader = loader(query = {
++            if (queryCount.get() == 1) error("临时网络失败")
++            "https://images.example/cover"
++        })
++        try {
++            loader.resolve("book")
++            throw AssertionError("应传递查询失败")
++        } catch (expected: IllegalStateException) {
++            assertTrue(stored.isEmpty())
++        }
++        assertTrue(loader.resolve("book").startsWith("file://"))
++        assertEquals(2, queryCount.get())
++    }
++
++    @Test
++    fun confirmedMissingCoverExpiresInMemoryAndAfterRestart() {
++        val loader = loader(query = { "" })
++        assertEquals("", loader.resolve("book"))
++        assertEquals("", loader.resolve("book"))
++        assertEquals("", loader(query = { "" }).resolve("book"))
++        assertEquals(1, queryCount.get())
++        assertEquals(0, downloadCount.get())
++        clock.addAndGet(6 * 3600_000L + 1)
++        assertEquals("", loader.resolve("book"))
++        assertEquals(2, queryCount.get())
++    }
++
++    @Test
++    fun deletedLocalFileIsFetchedAgainInsteadOfReturningBrokenPath() {
++        val loader = loader()
++        val path = loader.resolve("book")
++        assertTrue(File(path.removePrefix("file://")).delete())
++        assertTrue(loader.resolve("book").startsWith("file://"))
++        assertEquals(2, queryCount.get())
++        assertEquals(2, downloadCount.get())
++    }
++
++    @Test
++    fun localFileSurvivesRestartWithoutAnotherRequest() {
++        val result = loader().resolve("book")
++        clock.addAndGet(365 * 24 * 3600_000L)
++        assertEquals(result, loader().resolve("book"))
++        assertEquals(1, queryCount.get())
++        assertEquals(1, downloadCount.get())
++    }
++
++    @Test
++    fun failedDownloadReusesFreshAddressAndRefreshesExpiredAddress() {
++        val loader = loader(download = { _, _ -> null })
++        assertEquals("https://images.example/book", loader.resolve("book"))
++        loader.resolve("book")
++        assertEquals(1, queryCount.get())
++        clock.addAndGet(60_001L)
++        loader.resolve("book")
++        assertEquals(2, queryCount.get())
++        assertEquals(3, downloadCount.get())
++    }
++
++    @Test
++    fun accountSwitchRejectsOldWorkAndSeparatesFiles() {
++        val started = CountDownLatch(1)
++        val release = CountDownLatch(1)
++        val loader = loader(query = {
++            started.countDown()
++            check(release.await(5, TimeUnit.SECONDS))
++            "https://images.example/cover"
++        })
++        val pending = callers.submit<String> { loader.resolve("book") }
++        assertTrue(started.await(5, TimeUnit.SECONDS))
++        account.set("account-b")
++        release.countDown()
++        try {
++            pending.get(5, TimeUnit.SECONDS)
++            throw AssertionError("旧账号的任务必须失效")
++        } catch (expected: ExecutionException) {
++            assertTrue(expected.cause is IllegalStateException)
++        }
++        assertTrue(stored.isEmpty())
++        val second = loader.resolve("book")
++        account.set("account-a")
++        assertNotEquals(second, loader.resolve("book"))
++    }
++
++    @Test
++    fun explicitRefreshInvalidatesPersistedResult() {
++        val loader = loader()
++        loader.resolve("book")
++        loader.resolve("book", refresh = true)
++        assertEquals(2, queryCount.get())
++        assertEquals(2, downloadCount.get())
++    }
++
++    @Test
++    fun seededThumbnailAvoidsDirectoryRequestAndDoesNotStartPrefetch() {
++        val loader = loader()
++        loader.seed("book", "https://images.example/thumbnail")
++        assertEquals(0, queryCount.get())
++        assertEquals(0, downloadCount.get())
++        assertTrue(loader.resolve("book").startsWith("file://"))
++        assertEquals(0, queryCount.get())
++        assertEquals(1, downloadCount.get())
++    }
++
++    @Test
++    fun invalidationPreventsOldJobFromRepopulatingCache() {
++        val started = CountDownLatch(1)
++        val release = CountDownLatch(1)
++        val loader = loader(query = { started.countDown(); check(release.await(5, TimeUnit.SECONDS)); "https://images.example/cover" })
++        val pending = callers.submit<String> { loader.resolve("book") }
++        assertTrue(started.await(5, TimeUnit.SECONDS))
++        loader.invalidate()
++        release.countDown()
++        try {
++            pending.get(5, TimeUnit.SECONDS)
++            throw AssertionError("旧任务不能回填")
++        } catch (expected: ExecutionException) {
++            assertTrue(expected.cause is IllegalStateException)
++        }
++        assertTrue(stored.isEmpty())
++        assertFalse(loader.cached("book") != null)
++    }
++
++    @Test
++    fun abandonedQueuedCardDoesNotSendAnotherDirectoryRequest() {
++        val started = CountDownLatch(1)
++        val release = CountDownLatch(1)
++        val exited = CountDownLatch(1)
++        val loader = loader(query = {
++            if (it == "first") {
++                started.countDown()
++                check(release.await(5, TimeUnit.SECONDS))
++            }
++            "https://images.example/$it"
++        })
++        val first = callers.submit<String> { loader.resolve("first") }
++        assertTrue(started.await(5, TimeUnit.SECONDS))
++        val waiting = CountDownLatch(1)
++        val second = callers.submit<String> {
++            waiting.countDown()
++            try { loader.resolve("abandoned") } finally { exited.countDown() }
++        }
++        assertTrue(waiting.await(5, TimeUnit.SECONDS))
++        second.cancel(true)
++        assertTrue(exited.await(5, TimeUnit.SECONDS))
++        release.countDown()
++        first.get(5, TimeUnit.SECONDS)
++        loader.resolve("third")
++        assertEquals(2, queryCount.get())
++        assertEquals(2, downloadCount.get())
++    }
++
++    @Test
++    fun oldAccountReferenceDoesNotQueryNewAccountDirectory() {
++        val loader = loader()
++        val oldScope = loader.scopeId()
++        account.set("account-b")
++        try {
++            loader.resolve("book", expectedScope = oldScope)
++            throw AssertionError("旧账号的封面引用不能查询新账号")
++        } catch (expected: IllegalStateException) {
++            assertEquals(0, queryCount.get())
++            assertEquals(0, downloadCount.get())
++        }
++    }
++}
