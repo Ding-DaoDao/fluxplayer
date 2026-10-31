@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.onCloudMediaClick
@@ -36,14 +35,12 @@ fun QuarkBrowserTabContent(
     onPlayVideo: (Uri, String?) -> Unit,
     onPlayVideos: (List<Uri>, Uri, Boolean) -> Unit,
     onLogoutReady: (() -> Unit) -> Unit = {},
-    driveType: String = "quark",
     onSettingsClick: () -> Unit = {},
     navigateToDirParam: Pair<String, String>? = null,
     onNavigateToDirConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
-    viewModel: QuarkBrowserViewModel = hiltViewModel(),
+    viewModel: QuarkLikeBrowserViewModel,
 ) {
-    LaunchedEffect(Unit) { viewModel.setDriveType(driveType) }
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -107,7 +104,7 @@ fun QuarkBrowserTabContent(
                         allItems = state.items,
                         mediaFilter = { it.isAudio },
                         resolveUrl = { viewModel.resolveVideoUri(item) },
-                        buildPlaylistUri = { CloudUriScheme.buildCloudUri(if (state.driveType == "uc") "uc" else "quark", it.path, cloudFolderPath) },
+                        buildPlaylistUri = { CloudUriScheme.buildCloudUri(viewModel.provider, it.path, cloudFolderPath) },
                         onPlayVideos = onPlayVideos,
                         scope = scope,
                     )
@@ -116,7 +113,7 @@ fun QuarkBrowserTabContent(
                         item = item,
                         allItems = state.items,
                         resolveUrl = { viewModel.resolveVideoUri(item) },
-                        buildPlaylistUri = { CloudUriScheme.buildCloudUri(if (state.driveType == "uc") "uc" else "quark", it.path, cloudFolderPath) },
+                        buildPlaylistUri = { CloudUriScheme.buildCloudUri(viewModel.provider, it.path, cloudFolderPath) },
                         onPlayVideos = onPlayVideos,
                         scope = scope,
                     )
@@ -178,20 +175,20 @@ fun QuarkBrowserTabContent(
             breadcrumbLabel = { it.label },
             loginContent = {
                 QuarkLoginScreen(
-                    driveType = state.driveType,
-                    onLoginWithCookie = { cookie, dt -> viewModel.loginWithCookie(cookie, dt) },
-                    loginUrl = if (driveType == "uc") "https://drive.uc.cn/" else "https://pan.quark.cn/",
-                    cookieDomains = if (driveType == "uc") listOf("drive.uc.cn", "pc-api.uc.cn") else listOf("pan.quark.cn", "drive-pc.quark.cn"),
+                    provider = viewModel.provider,
+                    onLoginWithCookie = { cookie -> viewModel.loginWithCookie(cookie) },
+                    loginUrl = if (viewModel.isUc) "https://drive.uc.cn/" else "https://pan.quark.cn/",
+                    cookieDomains = if (viewModel.isUc) listOf("drive.uc.cn", "pc-api.uc.cn") else listOf("pan.quark.cn", "drive-pc.quark.cn"),
                 )
             },
             onCreateFolder = { showCreateFolderDialog = true },
-            providerName = if (driveType == "uc") "UC网盘" else "夸克网盘",
+            providerName = if (viewModel.isUc) "UC网盘" else "夸克网盘",
             onSettingsClick = onSettingsClick,
             onExitClick = { viewModel.logout() },
             playedUriSet = state.playedUriSet,
-            cloudProviderKey = if (state.driveType == "uc") "uc" else "quark",
+            cloudProviderKey = viewModel.provider,
             notificationEvents = viewModel.messageEvents,
-            providerFeatures = remember(viewModel.apiClient, state.driveType) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient, state.driveType) },
+            providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient, viewModel.provider) },
             isCurrentDirectoryComplete = !state.hasMore,
             currentFolderId = state.currentFileId,
             onPlayExtraFile = onPlayVideo,
@@ -269,13 +266,13 @@ fun QuarkBrowserTabContent(
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun QuarkLoginScreen(
-    driveType: String,
-    onLoginWithCookie: (String, String) -> Unit,
+    provider: String,
+    onLoginWithCookie: (String) -> Unit,
     loginUrl: String = "https://pan.quark.cn/",
     cookieDomains: List<String> = listOf("pan.quark.cn", "drive-pc.quark.cn"),
     modifier: Modifier = Modifier,
 ) {
-    val providerName = if (driveType == "uc") "UC网盘" else "夸克网盘"
+    val providerName = if (provider == "uc") "UC网盘" else "夸克网盘"
     var statusText by remember { mutableStateOf("") }
     var isLoading by remember { mutableStateOf(true) }
     var loginTriggered by remember { mutableStateOf(false) }
@@ -335,7 +332,7 @@ fun QuarkLoginScreen(
                             if (allCookies.isNotBlank() && allCookies.contains("__uid=")) {
                                 loginTriggered = true
                                 statusText = "登录成功，正在获取凭证..."
-                                onLoginWithCookie(allCookies, driveType)
+                                onLoginWithCookie(allCookies)
                             }
                         }
                     }

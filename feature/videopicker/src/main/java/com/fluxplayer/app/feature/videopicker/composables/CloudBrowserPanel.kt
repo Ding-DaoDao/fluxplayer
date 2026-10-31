@@ -131,6 +131,12 @@ fun <T> CloudBrowserPanel(
     onPlayExtraFile: (android.net.Uri, String?) -> Unit = { _, _ -> },
     isCurrentDirectoryComplete: Boolean = false,
     onAccountChanged: (() -> Unit)? = null,
+    /** 外部捡到的分享链接（如剪贴板）：直接打开通用「打开分享链接」弹窗。 */
+    importRequest: String? = null,
+    importRequestPassword: String? = null,
+    onImportRequestHandled: () -> Unit = {},
+    /** 每次自增即把当前列表滚回顶部（本地重排后需要，例如切换排序）。 */
+    scrollToTopSignal: Int = 0,
 ) {
     // 从 navigationStack 或扁平参数获取当前目录状态
     val topEntry = navigationStack.lastOrNull()
@@ -149,6 +155,14 @@ fun <T> CloudBrowserPanel(
     var showExitConfirm by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
     var featureAction by remember(revision) { mutableStateOf<CloudFeatureAction?>(null) }
+    var importSeed by remember { mutableStateOf<Pair<String, String?>?>(null) }
+    LaunchedEffect(importRequest, isConfigured) {
+        val text = importRequest ?: return@LaunchedEffect
+        if (!isConfigured) return@LaunchedEffect
+        importSeed = text to importRequestPassword
+        featureAction = CloudFeatureAction.Import
+        onImportRequestHandled()
+    }
 
     val searchSession = providerFeatures?.searchSessionKey().orEmpty()
     var searchVisible by remember(searchSession, currentFolderId, isConfigured) { mutableStateOf(false) }
@@ -415,6 +429,10 @@ fun <T> CloudBrowserPanel(
                                 if (targetKey != null && entry != null) {
                                     key(entry.key) {
                                         val listState = listStateCache.getOrPut(entry.key) { rememberLazyListState() }
+                                        // 本地重排（如切换排序）后列表顺序会变，滚动位置必须回到顶部
+                                        LaunchedEffect(scrollToTopSignal) {
+                                            if (scrollToTopSignal > 0 && entry.items.isNotEmpty()) listState.scrollToItem(0)
+                                        }
                                         DirectoryStackContent(
                                             entry = entry,
                                             listState = listState,
@@ -459,6 +477,9 @@ fun <T> CloudBrowserPanel(
                                     }
                                     else -> {
                                         val flatListState = rememberLazyListState()
+                                        LaunchedEffect(scrollToTopSignal) {
+                                            if (scrollToTopSignal > 0 && curItems.isNotEmpty()) flatListState.scrollToItem(0)
+                                        }
                                         // 派生为布尔值，仅在翻转时触发，避免滚动每帧回调
                                         val currentOnLoadMore by rememberUpdatedState(onLoadMore)
                                         val nearLoadMore by remember(flatListState, curItems.size) {
@@ -573,9 +594,14 @@ fun <T> CloudBrowserPanel(
                 currentItems = curItems,
                 onRefresh = refreshDirectory,
                 onPlay = onPlayExtraFile,
-                onDismiss = { featureAction = null },
+                onDismiss = {
+                    featureAction = null
+                    importSeed = null
+                },
                 isLoggedIn = isConfigured,
                 action = checkNotNull(featureAction),
+                initialShareLink = importSeed?.first,
+                initialSharePassword = importSeed?.second,
             )
         }
     }

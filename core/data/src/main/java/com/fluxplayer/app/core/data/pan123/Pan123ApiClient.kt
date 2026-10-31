@@ -2,22 +2,20 @@ package com.fluxplayer.app.core.data.pan123
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.util.Base64
 import android.util.Log
-import com.fluxplayer.app.core.common.sanitizeUrl
 import com.fluxplayer.app.core.data.BaseCloudApiClient
 import com.fluxplayer.app.core.data.CloudHttpClient
 import com.fluxplayer.app.core.data.cloud.CloudListGate
+import com.fluxplayer.app.core.data.cloud.CloudRateLimitException
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.data.security.CloudTokenExpiry
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
 import com.fluxplayer.app.core.data.webdav.readCancellable
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.UUID
-import javax.crypto.Cipher
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -27,106 +25,41 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * 123 云盘客户端。
+ *
+ * 与 wenxi 的 `pan123.dart` 对齐：所有接口都走 Web 通道 `yun.123pan.cn/b/api`
+ * （列表 / 分享 / 转存 / 下载信息），带 `auth-key`、`auth-value` 签名与 `loginuuid`。
+ * 不再依赖 `apigate.123795.com` 的 Android 配置接口，也没有第二套设备头。
+ */
 class Pan123ApiClient(
     client: OkHttpClient = CloudHttpClient.DEFAULT,
 ) : BaseCloudApiClient(client) {
 
     companion object {
         private const val TAG = "Pan123Api"
-        private const val CONFIG_URL = "https://apigate.123795.com/getconfig-api/v1/getconfig?platform=android&version=313&channel=1003&env="
         private const val WEB_API_BASE = "https://yun.123pan.cn/b/api"
-        private const val API_BASE = "https://api.123278.com/api"
         private const val LOGIN_URL = "https://user.123pan.cn/api/user/sign_in"
 
-        // 静态 config 缓存，所有实例共享，10 分钟过期
-        @Volatile private var cachedConfig: JSONObject? = null
+        /** 429 与 100011 都表示触发限流，交给 [CloudListGate] 退避重放。 */
+        private val RATE_LIMIT_CODES = setOf(429, 100011)
 
-        @Volatile private var configTimestamp: Long = 0L
-        private const val CONFIG_CACHE_DURATION_MS = 10 * 60 * 1000L // 10 分钟
-
-        // 正在加载的协程，防止并发多次请求 getconfig
-        private val configLoadLock = kotlinx.coroutines.sync.Mutex()
         private val sessionRefreshLock = Mutex()
-
-        private val DEVICE_TYPES = listOf(
-            "2312DRAABC", "2312DRAABI", "2312DRAABG", "2310RK86C", "2310RK86I",
-            "2311RK78C", "2304FPN6DC", "2306EPN60G", "23026PC78C", "23026PC78I",
-            "24122RKC7C", "24127RK2CC", "24108PN61G", "24108PN61I",
-            "24097PN53G", "24097PN53I", "24129PN74C", "24129PN74G", "24129PN74I",
-        )
-        private val OS_VERSIONS = listOf("Android_13", "Android_14", "Android_15", "Android_16")
-
-        fun parseErrorMessage(json: JSONObject, operation: String): String {
-            val raw = json.optString("message", "")
-            return raw.ifBlank { "$operation 失败" }
-        }
-
-        private const val AES_KEY = "pXce-DF4m7FnlftioS2nwg=="
-
-        /**
-         * 从CDN下载URL的query string中提取ref参数
-         */
-        fun parseRefFromUrl(url: String): String? {
-            return try {
-                val uri = java.net.URI(url)
-                val query = uri.query ?: return null
-                query.split("&")
-                    .map { it.split("=", limit = 2) }
-                    .associate { it[0] to (it.getOrNull(1) ?: "") }["ref"]
-            } catch (e: Exception) {
-                Log.e(TAG, "parseRefFromUrl error: ${e.message}")
-                null
-            }
-        }
-
-        /**
-         * AES/CBC/PKCS5Padding 解密ref参数
-         * 密钥: pXce-DF4m7FnlftioS2nwg==
-         * IV: 密文字节的前16字节
-         * 密文格式: URL-safe Base64（-→+，_→/）
-         */
-        fun decryptRef(encryptedStr: String): String {
-            val trimmed = encryptedStr.trim()
-            var standardBase64 = trimmed.replace('-', '+').replace('_', '/')
-            val remainder = standardBase64.length % 4
-            if (remainder > 0) {
-                standardBase64 += "=".repeat(4 - remainder)
-            }
-
-            val keyBytes = AES_KEY.toByteArray(Charsets.UTF_8)
-            val decoded = Base64.decode(standardBase64, Base64.DEFAULT)
-
-            if (decoded.size < 16) throw IllegalArgumentException("密文长度不足，至少需16字节")
-
-            val ivBytes = decoded.copyOfRange(0, 16)
-            val cipherText = decoded.copyOfRange(16, decoded.size)
-
-            val secretKeySpec = SecretKeySpec(keyBytes, "AES")
-            val ivSpec = IvParameterSpec(ivBytes)
-            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKeySpec, ivSpec)
-            val decryptedBytes = cipher.doFinal(cipherText)
-            return String(decryptedBytes, Charsets.UTF_8)
-        }
     }
 
-    // region ==================== 设备模拟 ====================
-
-    private val uuid: String = UUID.randomUUID().toString().replace("-", "")
-    private val deviceType: String = DEVICE_TYPES.random()
-    private val osVersion: String = OS_VERSIONS.random()
-
-    // endregion
-
-    // region ==================== 认证 & 配置 ====================
+    // region ==================== 认证 ====================
 
     private var authToken: String? = null
     private var sessionPreferences: SharedPreferences? = null
 
+    private val uuid: String = UUID.randomUUID().toString().replace("-", "")
+
     private var accountId = com.fluxplayer.app.core.common.CloudAccountIdentity.active("pan123")
+
     private fun checkAccount() {
         check(accountId == com.fluxplayer.app.core.common.CloudAccountIdentity.active("pan123")) { "网盘账号已切换，请重新操作" }
     }
+
     fun configureSession(context: Context) {
         sessionPreferences = context.applicationContext.cloudPreferences("pan123", Context.MODE_PRIVATE)
         accountId = com.fluxplayer.app.core.common.CloudAccountIdentity.active("pan123")
@@ -136,10 +69,6 @@ class Pan123ApiClient(
 
     fun setToken(token: String?) {
         this.authToken = token
-        if (token.isNullOrBlank()) {
-            cachedConfig = null
-            configTimestamp = 0L
-        }
     }
 
     fun setTokenDirectly(token: String) {
@@ -148,9 +77,22 @@ class Pan123ApiClient(
 
     fun getToken(): String? = authToken
 
+    private fun loginUuid(): String = sessionPreferences?.getString("login_uuid", null) ?: uuid
+
+    /** `Retry-After` 既可能是秒数也可能是 HTTP 日期，两种都认。 */
+    private fun parseRetryAfterMs(raw: String?): Long? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        value.toLongOrNull()?.let { return (it * 1000).coerceIn(0, 60_000) }
+        val date = runCatching {
+            SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(value)
+        }.getOrNull() ?: return null
+        return (date.time - System.currentTimeMillis()).coerceIn(0, 60_000)
+    }
+
     internal suspend fun featureRequest(path: String, body: JSONObject): JSONObject {
-        val json = webRequest("https://yun.123pan.cn/b/api/$path", body)
-        check(json.optInt("code", -1) == 0 || json.optInt("code", -1) == 200) {
+        val json = webRequest("$WEB_API_BASE/$path", body)
+        check(json.optInt("code", -1) in setOf(0, 200)) {
             json.optString("message", "123 云盘请求失败")
         }
         return json
@@ -167,16 +109,21 @@ class Pan123ApiClient(
             if (body == null) get() else post(body.toString().toRequestBody(jsonMediaType))
             buildWebHeaders().forEach { (key, value) -> header(key, value) }
             header("auth-key", signature.first).header("auth-value", signature.second)
-            header("loginuuid", sessionPreferences?.getString("login_uuid", null) ?: uuid)
+            header("loginuuid", loginUuid())
         }.build()
         val response = executeRequestAndGetResponse(request)
+        val retryAfter = response.header("Retry-After")
         val httpCode = response.code
         val text = response.use { it.body?.string() }.orEmpty()
         CloudSessionFence.checkCurrent("pan123", revision)
         val json = try {
             JSONObject(text)
         } catch (error: Exception) {
+            if (httpCode == 429) throw CloudRateLimitException(parseRetryAfterMs(retryAfter))
             throw IllegalStateException("123 响应无效（HTTP $httpCode）", error)
+        }
+        if (httpCode == 429 || json.optInt("code", -1) in RATE_LIMIT_CODES) {
+            throw CloudRateLimitException(parseRetryAfterMs(retryAfter))
         }
         if (httpCode == 401 || json.optInt("code") in setOf(401, 20101)) {
             if (retry && refreshSession(expected)) return webRequest(url, body, false)
@@ -224,66 +171,9 @@ class Pan123ApiClient(
         true
     }
 
-    suspend fun loadConfig(): Result<JSONObject> = runCatching {
-        val now = System.currentTimeMillis()
-        val cached = cachedConfig
-        if (cached != null && now - configTimestamp < CONFIG_CACHE_DURATION_MS) {
-            Log.d(TAG, "loadConfig: using cached config (age=${now - configTimestamp}ms)")
-            return@runCatching cached
-        }
-        configLoadLock.withLock {
-            // 双重检查，避免等待锁期间其他协程已加载
-            val recheck = cachedConfig
-            if (recheck != null && (System.currentTimeMillis() - configTimestamp < CONFIG_CACHE_DURATION_MS)) {
-                Log.d(TAG, "loadConfig: using cached config after lock (age=${System.currentTimeMillis() - configTimestamp}ms)")
-                return@runCatching recheck
-            }
-            Log.d(TAG, "loadConfig: fetching fresh config from $CONFIG_URL")
-            val request = Request.Builder().url(CONFIG_URL).get().build()
-            val body = executeRequest(request)
-            val json = JSONObject(body)
-            val cfg = json.getJSONObject("data")
-            cachedConfig = cfg
-            configTimestamp = System.currentTimeMillis()
-            val apis = cfg.optJSONObject("interfaceapi")
-            if (apis != null) {
-                val namesArray = apis.names()
-                val keys = if (namesArray != null) (0 until namesArray.length()).map { namesArray.getString(it) } else emptyList()
-                Log.d(TAG, "Config interfaceapi keys: $keys")
-            }
-            cfg
-        }
-    }
-
-    private fun apiEndpoint(key: String): String {
-        val cfg = cachedConfig ?: throw IllegalStateException("Config not loaded")
-        val apis = cfg.optJSONObject("interfaceapi")
-            ?: throw IllegalStateException("No interfaceapi in config")
-        val endpoint = apis.optString(key)
-        if (endpoint.isBlank()) throw IllegalStateException("Endpoint '$key' not found in config")
-        return endpoint
-    }
-
     // endregion
 
     // region ==================== Headers ====================
-
-    private fun buildHeaders(): Map<String, String> {
-        val headers = LinkedHashMap<String, String>()
-        headers["x-channel"] = "1003"
-        headers["user-agent"] = "123pan/v3.1.3(Android_10;Xiaomi)"
-        authToken?.let { headers["authorization"] = it }
-        headers["content-type"] = "application/json; charset=UTF-8"
-        headers["osversion"] = osVersion
-        headers["loginuuid"] = uuid
-        headers["platform"] = "android"
-        headers["devicetype"] = deviceType
-        headers["devicename"] = "Xiaomi"
-        headers["host"] = "www.123pan.com"
-        headers["app-version"] = "313"
-        headers["x-app-version"] = "3.1.3"
-        return headers
-    }
 
     private fun buildWebHeaders(): Map<String, String> {
         val headers = LinkedHashMap<String, String>()
@@ -295,50 +185,6 @@ class Pan123ApiClient(
         headers["app-version"] = "3"
         headers["Referer"] = "https://yun.123pan.cn/"
         return headers
-    }
-
-    // endregion
-
-    // region ==================== HTTP 请求 ====================
-
-    private suspend fun apiPost(endpoint: String, body: JSONObject? = null): JSONObject {
-        checkAccount()
-        val headers = buildHeaders()
-        val requestBuilder = Request.Builder().url(endpoint)
-        if (body != null) {
-            requestBuilder.post(body.toString().toRequestBody(jsonMediaType))
-        } else {
-            requestBuilder.get()
-        }
-        headers.forEach { (k, v) -> requestBuilder.header(k, v) }
-        val respBody = executeRequest(requestBuilder.build())
-        return try {
-            JSONObject(respBody)
-        } catch (e: Exception) {
-            Log.e(TAG, "apiPost JSON parse error: ${e.message}")
-            throw IllegalStateException("响应解析失败: ${e.message}", e)
-        }
-    }
-
-    private suspend fun apiGet(endpoint: String): JSONObject {
-        checkAccount()
-        val headers = buildHeaders()
-        val requestBuilder = Request.Builder().url(endpoint).get()
-        headers.forEach { (k, v) -> requestBuilder.header(k, v) }
-        val respBody = executeRequest(requestBuilder.build())
-        return try {
-            JSONObject(respBody)
-        } catch (e: Exception) {
-            Log.e(TAG, "apiGet JSON parse error: ${e.message}")
-            throw IllegalStateException("响应解析失败: ${e.message}", e)
-        }
-    }
-
-    /**
-     * 执行 Web API 请求（使用 buildWebHeaders）
-     */
-    private suspend fun webGet(endpoint: String): JSONObject {
-        return webRequest(endpoint)
     }
 
     // endregion
@@ -380,7 +226,7 @@ class Pan123ApiClient(
             .post(body.toString().toRequestBody(jsonMediaType))
             .header("platform", "web")
             .header("app-version", "132")
-            .header("loginuuid", sessionPreferences?.getString("login_uuid", null) ?: uuid)
+            .header("loginuuid", loginUuid())
             .header("Origin", "https://user.123pan.cn")
             .header("Referer", "https://user.123pan.cn/")
             .header("User-Agent", PAN123_WEB_USER_AGENT)
@@ -399,7 +245,7 @@ class Pan123ApiClient(
     // region ==================== 文件操作 ====================
 
     /**
-     * 列出文件 — 使用 Web API：`https://yun.123pan.cn/b/api/file/list/new`
+     * 列出文件 — `GET https://yun.123pan.cn/b/api/file/list/new`
      *
      * 分页有两套口径，都有实测依据，这里两套都兼容：
      * - **页码模式**（docs/pan123-api.md，2026-10-05 真机验证）：必须发小写 `page`，
@@ -440,7 +286,7 @@ class Pan123ApiClient(
             if (next != null) builder.addQueryParameter("next", next)
             val url = builder.build().toString()
 
-            val json = webGet(url)
+            val json = webRequest(url)
 
             val code = json.optInt("code", -1)
             if (code != 0) {
@@ -454,14 +300,6 @@ class Pan123ApiClient(
 
             val items = (0 until infoList.length()).map { i ->
                 val item = infoList.getJSONObject(i)
-                val downloadUrl = item.optString("DownloadUrl", "")
-                val thumbnail = item.optString("Thumbnail", "")
-                val thumbnailUrl = when {
-                    thumbnail.isNotBlank() -> thumbnail
-                    downloadUrl.contains("trade_key=123pan-thumbnail") -> downloadUrl
-                    else -> ""
-                }.ifBlank { null }
-
                 Pan123FileItem(
                     fileId = parsePan123FileId(item.get("FileId")),
                     fileName = item.getString("FileName"),
@@ -470,11 +308,11 @@ class Pan123ApiClient(
                     category = item.optInt("Category", 0),
                     etag = item.optString("Etag", ""),
                     s3keyFlag = item.optString("S3KeyFlag", ""),
-                    downloadUrl = downloadUrl,
+                    downloadUrl = item.optString("DownloadUrl", ""),
                     createAt = item.optString("CreateAt", ""),
                     trashedAt = item.optString("TrashedAt", ""),
                     starredStatus = item.optInt("StarredStatus", 0),
-                    thumbnailUrl = thumbnailUrl,
+                    thumbnailUrl = thumbnailUrl(item),
                     raw = item,
                 )
             }
@@ -483,83 +321,33 @@ class Pan123ApiClient(
         }
     }
 
-    suspend fun getFileDownloadUrl(item: Pan123FileItem): Result<String> =
-        getFileDownloadInfo(item).map { it.url }
-
     /**
-     * 获取视频播放信息 — 使用 apiPost（POST 请求，与海阔视界 main.js 一致）
-     * 解析 video_play_info 数组获取不同清晰度的播放 URL
+     * 缩略图口径与 wenxi 一致：只认 123 自己的缩略图变体，避免浏览时拉原图。
+     *
+     * `DownloadUrl` 的 `_24_24` 变体升级成 `_70_70` 并补 `w`/`h`/`trade_key`；
+     * 列表直接给 `Thumbnail` 字段时作为兜底。
      */
-    suspend fun getVideoPlayInfo(item: Pan123FileItem): Result<VideoPlayResult> = runCatching {
-        Log.d(TAG, "========== getVideoPlayInfo START ==========")
-        Log.d(TAG, "getVideoPlayInfo: fileId=${item.fileId}, fileName=${item.fileName}, etag=${item.etag}, size=${item.size}")
-
-        loadConfig().getOrThrow()
-        Log.d(TAG, "getVideoPlayInfo: loadConfig SUCCESS")
-
-        // 使用 buildUrl + apiPost（与海阔视界 main.js 的 this.post 一致）
-        // main.js: this.post(buildUrl(getVideoPlayInfo, {etag, size}))
-        val baseEndpoint = apiEndpoint("getVideoPlayInfo")
-        Log.d(TAG, "getVideoPlayInfo: baseEndpoint=$baseEndpoint")
-
-        val params = mapOf(
-            "etag" to item.etag,
-            "size" to item.size.toString(),
-        )
-        val fullUrl = buildUrl(baseEndpoint, params)
-        Log.d(TAG, "getVideoPlayInfo: fullUrl=$fullUrl")
-
-        Log.d(TAG, "getVideoPlayInfo: Calling apiPost...")
-        val json = apiPost(fullUrl)
-        Log.d(TAG, "getVideoPlayInfo: apiPost response code=${json.optInt("code", -1)}, message=${json.optString("message", "")}, dataLen=${json.optJSONObject("data")?.toString()?.length ?: 0}")
-
-        val data = json.optJSONObject("data")
-        if (data == null) {
-            Log.e(TAG, "getVideoPlayInfo: data is NULL! code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-            throw IllegalStateException("无视频信息: code=${json.optInt("code", -1)}, message=${json.optString("message", "")}")
-        }
-
-        val urls = mutableListOf<String>()
-        val names = mutableListOf<String>()
-
-        // getVideoPlayInfo URL → 原画（默认播放用）
-        val videoUrl = data.optString("url", "")
-        Log.d(TAG, "getVideoPlayInfo: original videoUrl=${sanitizeUrl(videoUrl)}")
-        if (videoUrl.isNotBlank()) {
-            urls.add(videoUrl)
-            names.add("原画")
-            Log.d(TAG, "getVideoPlayInfo: Added original video URL")
-        }
-
-        // 转码清晰度列表 — 防御式解析，跳过空 url，避免单条异常导致整链断裂
-        val playInfos = data.optJSONArray("video_play_info")
-        Log.d(TAG, "getVideoPlayInfo: video_play_info array size=${playInfos?.length() ?: 0}")
-        if (playInfos != null) {
-            for (i in 0 until playInfos.length()) {
-                try {
-                    val info = playInfos.getJSONObject(i)
-                    val url = info.optString("url", "")
-                    if (url.isBlank()) {
-                        Log.w(TAG, "getVideoPlayInfo: transcode[$i] url is BLANK, skipping")
-                        continue
-                    }
-                    val resolution = info.optString("resolution", "转码${i + 1}")
-                    Log.d(TAG, "getVideoPlayInfo: transcode[$i] resolution=$resolution, url=${sanitizeUrl(url)}")
-                    urls.add(url)
-                    names.add(resolution)
-                } catch (e: Exception) {
-                    Log.w(TAG, "getVideoPlayInfo: transcode[$i] parse failed: ${e.message}, skipping")
+    private fun thumbnailUrl(item: JSONObject): String? {
+        val download = item.optString("DownloadUrl", "").trim()
+        if (download.startsWith("https://") || download.startsWith("http://")) {
+            val query = download.substringAfter('?', "")
+            if (query.split("&").any { it == "trade_key=123pan-thumbnail" }) return download
+            val base = download.substringBefore('?')
+            if (base.endsWith("_24_24")) {
+                val extra = query.split("&")
+                    .filter { it.isNotBlank() && !it.startsWith("trade_key=") && !it.startsWith("w=") && !it.startsWith("h=") }
+                    .joinToString("&")
+                return buildString {
+                    append(base.removeSuffix("_24_24"))
+                    append("_70_70?trade_key=123pan-thumbnail&w=70&h=70")
+                    if (extra.isNotEmpty()) append('&').append(extra)
                 }
             }
         }
-
-        Log.d(TAG, "getVideoPlayInfo: FINAL result - urls size=${urls.size}, names=$names")
-        Log.d(TAG, "========== getVideoPlayInfo END ==========")
-
-        VideoPlayResult(urls, names)
+        return item.optString("Thumbnail", "").takeIf { it.isNotBlank() }
     }
 
-    /** 下载与目录浏览复用 Web 会话和签名，不再依赖旧版 Android 配置接口。 */
+    /** 下载与目录浏览复用 Web 会话和签名。 */
     suspend fun getFileDownloadInfo(item: Pan123FileItem): Result<DownloadInfo> = runCatching {
         val body = JSONObject().apply {
             put("driveId", 0)
@@ -619,38 +407,11 @@ class Pan123ApiClient(
         true
     }
 
-    suspend fun copyFile(
-        fileId: String,
-        targetFileId: Long,
-        etag: String,
-        size: Long,
-        s3keyFlag: String,
-    ): Result<Boolean> = runCatching {
-        loadConfig().getOrThrow()
-        val endpoint = "$API_BASE/restful/goapi/v1/file/copy/async"
-        val fileInfo = JSONObject().apply {
-            put("fileId", fileId)
-            put("size", size)
-            put("etag", etag)
-            put("type", 0)
-            put("parentFileId", 0)
-            put("fileName", "")
-        }
-        val body = JSONObject().apply {
-            put("fileList", JSONArray(listOf(fileInfo)))
-            put("targetFileId", targetFileId.toString())
-        }
-        val json = apiPost(endpoint, body)
-        true
-    }
-
     /**
      * 删除文件（移入回收站）— 1:1 移植海阔视界 main.js 的 recycleDeleteFile()
      *
-     * 海阔视界逻辑:
-     *   POST config.interfaceapi.recycleDeleteFile (即 /api/file/trash)
-     *   body: { driveId: 0, fileTrashInfoList: [列表原始完整对象], operation: true }
-     *   成功判定: message == "ok"，其余一律视为失败
+     * `POST /b/api/file/trash`
+     * body: `{ driveId: 0, fileTrashInfoList: [列表原始完整对象], operation: true }`
      *
      * 注意:
      *   1. fileTrashInfoList 必须提交列表接口返回的【完整原始对象】（含 Pid、Status、
@@ -764,29 +525,30 @@ class Pan123ApiClient(
 
     fun isShareUrl(text: String): Boolean = parseShareUrl(text) != null
 
+    /**
+     * 分享目录 — `GET /b/api/share/get`（与 wenxi 一致，不再走 Android 配置端点）。
+     *
+     * 分页用 `Page` 递增，`limit=100`、`next=0`；`Next` 只作为「还有下一页」的提示。
+     */
     suspend fun listShareFiles(
         shareKey: String,
         sharePwd: String?,
         parentFileId: String = "0",
         page: Int = 1,
     ): Result<Pan123ShareListing> = runCatching {
-        loadConfig().getOrThrow()
-        val baseUrl = apiEndpoint("shareFileDetails")
-        val url = buildUrl(
-            baseUrl,
-            mapOf(
-                "Page" to page.toString(),
-                "limit" to "100",
-                "next" to "-1",
-                "ParentFileId" to parentFileId,
-                "shareKey" to shareKey,
-                "SharePwd" to (sharePwd ?: ""),
-                "orderBy" to "update_time",
-                "orderDirection" to "desc",
-            ),
-        )
-        Log.d(TAG, "listShareFiles page=$page")
-        val json = apiGet(url)
+        val builder = "$WEB_API_BASE/share/get".toHttpUrl().newBuilder()
+            .addQueryParameter("limit", "100")
+            .addQueryParameter("next", "0")
+            .addQueryParameter("orderBy", "file_name")
+            .addQueryParameter("orderDirection", "asc")
+            .addQueryParameter("shareKey", shareKey)
+            .addQueryParameter("ParentFileId", parentFileId)
+            .addQueryParameter("Page", page.toString())
+        if (!sharePwd.isNullOrBlank()) builder.addQueryParameter("SharePwd", sharePwd)
+        // 分享目录和普通目录共用同一个限流队列（与 wenxi 的 `_listingGate` 一致），
+        // 否则快速翻页会把两条通道一起打进冷却。
+        val url = builder.build().toString()
+        val json = listingGate.run { webRequest(url) }
 
         val code = json.optInt("code", -1)
         if (code != 0) {
@@ -800,67 +562,40 @@ class Pan123ApiClient(
         val infoList = data.optJSONArray("InfoList") ?: data.optJSONObject("InfoList")?.optJSONArray("list") ?: data.optJSONArray("infoList")
             ?: throw IllegalStateException("123 分享列表响应不完整，请刷新重试")
         val items = mutableListOf<Pan123ShareFileItem>()
-        if (infoList != null) {
-            for (i in 0 until infoList.length()) {
-                val f = infoList.getJSONObject(i)
-                items.add(
-                    Pan123ShareFileItem(
-                        fileId = f.optString("FileId", ""),
-                        fileName = f.optString("FileName", ""),
-                        type = f.optInt("Type", 0),
-                        size = f.optLong("Size", 0),
-                        etag = f.optString("Etag", ""),
-                        s3keyFlag = f.optString("S3KeyFlag", ""),
-                        storageNode = f.optString("StorageNode", ""),
-                    ),
-                )
-            }
+        for (i in 0 until infoList.length()) {
+            val f = infoList.getJSONObject(i)
+            items.add(
+                Pan123ShareFileItem(
+                    fileId = f.optString("FileId", ""),
+                    fileName = f.optString("FileName", ""),
+                    type = f.optInt("Type", 0),
+                    size = f.optLong("Size", 0),
+                    etag = f.optString("Etag", ""),
+                    s3keyFlag = f.optString("S3KeyFlag", ""),
+                    storageNode = f.optString("StorageNode", ""),
+                ),
+            )
         }
         // total 只在服务端给出时可信；缺失时不要用首页条数顶替，否则分页会提前结束
         Pan123ShareListing(files = items, total = data.optInt("total", data.optInt("Total", 0)))
     }
 
+    /**
+     * 转存分享文件 — 与 wenxi 一致，全部走分享节点上的 copy/save 任务接口。
+     *
+     * 旧版 `/b/api/copySaveFiles` 通道已删除：它只在缺少 `S3KeyFlag` 时兜底，
+     * 而现代分享响应都带节点信息，两套并存只会让失败时的报错互相掩盖。
+     */
     suspend fun copySaveFiles(
         shareKey: String,
         sharePwd: String?,
         files: List<Pan123ShareFileItem>,
         targetFolderId: String,
     ): Result<Boolean> = runCatching {
-        if (files.isEmpty()) throw IllegalArgumentException("files 不能为空")
-        if (files.all { it.s3keyFlag.isNotBlank() }) {
-            files.forEach { file -> copySaveModern(shareKey, sharePwd.orEmpty(), file, targetFolderId) }
-            return@runCatching true
-        }
-        loadConfig().getOrThrow()
-        val endpoint = apiEndpoint("copySaveFiles")
-        Log.d(TAG, "copySaveFiles endpoint: $endpoint")
-        val fileListArray = JSONArray()
+        require(files.isNotEmpty()) { "files 不能为空" }
         files.forEach { file ->
-            fileListArray.put(
-                JSONObject().apply {
-                    put("drive_id", 0)
-                    put("etag", file.etag)
-                    put("file_id", file.fileId)
-                    put("file_name", file.fileName)
-                    put("parent_file_id", targetFolderId)
-                    put("size", file.size)
-                    put("type", file.type)
-                },
-            )
-        }
-        val body = JSONObject().apply {
-            put("share_key", shareKey)
-            put("share_pwd", sharePwd ?: "")
-            put("file_list", fileListArray)
-            put("current_level", 1)
-            put("event", "transfer")
-        }
-        Log.d(TAG, "copySaveFiles count=${files.size}")
-        val json = apiPost(endpoint, body)
-        val code = json.optInt("code", -1)
-        if (code != 0) {
-            val msg = json.optString("message", "转存失败")
-            throw IllegalStateException(msg)
+            require(file.s3keyFlag.isNotBlank()) { "123 分享文件缺少存储节点，请重新打开分享后重试" }
+            copySaveModern(shareKey, sharePwd.orEmpty(), file, targetFolderId)
         }
         true
     }
@@ -872,7 +607,7 @@ class Pan123ApiClient(
         suspend fun request(url: String, payload: JSONObject?, retry: Boolean = true): JSONObject {
             val expected = authToken.orEmpty().removePrefix("Bearer ")
             val builder = Request.Builder().url(url)
-                .header("Authorization", "Bearer $expected").header("LoginUuid", sessionPreferences?.getString("login_uuid", null) ?: uuid)
+                .header("Authorization", "Bearer $expected").header("LoginUuid", loginUuid())
                 .header("platform", "web").header("User-Agent", "FluxPlayer")
             if (payload == null) builder.get() else builder.post(payload.toString().toRequestBody(jsonMediaType))
             val json = JSONObject(executeRequest(builder.build()))
@@ -895,11 +630,11 @@ class Pan123ApiClient(
             val status = request(taskUrl, null)
             val state = status.optString("state").lowercase()
             check(state !in setOf("failed", "error", "cancelled") && status.optInt("status") !in setOf(4, 5, -1) && status.optInt("error_code") == 0) { "123 转存任务失败" }
-            if (status.optBoolean("finished") || status.optInt("status") in setOf(2, 3) || state in setOf("success", "done", "2") ||
+            val finished = status.optBoolean("finished") ||
+                status.optInt("status") in setOf(2, 3) ||
+                state in setOf("success", "done", "2") ||
                 listOf("newFileId", "FileId", "fileId").any { key -> status.optString(key).isNotBlank() }
-            ) {
-                return
-            }
+            if (finished) return
             kotlinx.coroutines.delay(1000)
         }
         error("123 转存任务超时，请刷新目标目录确认，避免重复提交")

@@ -79,7 +79,7 @@ class QuarkApiClient(
                             return url
                         }
                     }
-                } else if (context.cloudPreferences("quark", android.content.Context.MODE_PRIVATE).getBoolean("prefer_original_playback", false)) {
+                } else if (context.cloudPreferences(provider, android.content.Context.MODE_PRIVATE).getBoolean("prefer_original_playback", false)) {
                     getOriginalPlaybackUrl(fid, name).getOrNull()?.let { return "$it#quarkPlay=true&quarkOriginal=true" }
                 }
             }
@@ -293,8 +293,16 @@ class QuarkApiClient(
         val now = System.currentTimeMillis()
         if (!force && prefs != null && now - prefs.getLong("cookie_refreshed_at", 0) < 90 * 60 * 1000L) return@withLock true
         lastRefreshAttempt = now
-        val expected = prefs?.getSecret(provider, "cookie") ?: getCookie()
-        if (expected != getCookie()) {
+        val stored = prefs?.getSecret(provider, "cookie") ?: getCookie()
+        val live = getCookie()
+        // 偏好里的值可能比内存旧（上一个响应的 Set-Cookie 还没落盘）：同账号且内存里已有
+        // 新的 `__puus` 时就以内存为准，避免把刚续期的会话又降级回去。
+        val expected = when {
+            stored == live -> stored
+            sameCookieAccount(stored, live) && live.contains("__puus=") -> live
+            else -> stored
+        }
+        if (expected != live) {
             cookieManager.clear()
             cookieManager.add(expected)
         }
@@ -304,13 +312,26 @@ class QuarkApiClient(
         (buildHeaders() + ("cookie" to reduced)).forEach { (key, value) -> request.header(key, value) }
         val response = executeRequestAndGetResponse(request.build())
         response.use {
-            check(getCookie() == expected) { "网盘账号已变化，请重新操作" }
+            val current = getCookie()
+            if (current != expected) {
+                // 另一个并发请求（或服务端自己）已经轮换过 Cookie：只要 `__uid` 没变就是同一个账号。
+                // 之前这里比整个 Cookie 串，`__puus` 轮换就会被误判成「网盘账号已变化」，重试又正常。
+                check(sameCookieAccount(expected, current)) { "网盘账号已变化，请重新操作" }
+                recordRefreshedAt(prefs)
+                return@withLock current.contains("__puus=")
+            }
             if (!it.isSuccessful || it.headers("set-cookie").isEmpty()) return@withLock false
             val json = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
             val loginFailed = json?.optInt("code") == 31001 || json?.optInt("status") == 401
             updateCookieFromResponse(it, loginFailed, expected, sentRevision)
+            if (!loginFailed) recordRefreshedAt(prefs)
             !loginFailed && getCookie() != expected
         }
+    }
+
+    /** 记录最近一次续期时间：服务端没轮换 Cookie 时也要记账，避免每个请求都去撞 `/config`。 */
+    private fun recordRefreshedAt(prefs: android.content.SharedPreferences?) {
+        prefs?.edit()?.putLong("cookie_refreshed_at", System.currentTimeMillis())?.apply()
     }
 
     suspend fun listFiles(
@@ -614,4 +635,25 @@ class QuarkApiClient(
         }
         error("网盘文件操作超时，请刷新目录确认")
     }
+}
+
+/** 取 Cookie 里的账号身份（`__uid`），没有则返回空串。 */
+internal fun cookieIdentity(cookie: String): String =
+    cookie.split(';')
+        .map { it.trim() }
+        .firstOrNull { it.startsWith("__uid=") }
+        ?.substringAfter('=')
+        ?.trim()
+        .orEmpty()
+
+/**
+ * 两次 Cookie 是否属于同一账号。
+ *
+ * 只比 `__uid`：夸克会周期性轮换 `__puus`，整串不同不代表换号；以前按整串比较，
+ * 并发续期时就会偶发「网盘账号已变化，请重新操作」，重试又恢复正常。
+ * 拿不到 `__uid` 时一律按「不是同一账号」处理，宁可让用户重试也不串号。
+ */
+internal fun sameCookieAccount(expected: String, current: String): Boolean {
+    val identity = cookieIdentity(expected)
+    return identity.isNotEmpty() && identity == cookieIdentity(current)
 }

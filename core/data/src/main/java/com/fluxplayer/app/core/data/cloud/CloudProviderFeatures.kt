@@ -15,6 +15,13 @@ import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
+/** 分享文件直链：URL 已按来源注册好播放头，可直接交给播放器或下载器。 */
+data class CloudShareSource(val url: String, val headers: Map<String, String>)
+
+/** 分享直下用的客户端标识（与 wenxi 的 `_shareDownload` 保持一致）。 */
+private const val QUARK_SHARE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 QuarkPC/6.9.7.761 QuarkCloudDrive/6.9.7.761 quark-cloud-drive/2.5.40"
+private const val UC_SHARE_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/1.8.8 Chrome/100.0.4896.160 Electron/18.3.5.16-b62cf9c50d Safari/537.36 Channel/ucpan_other_ch"
+
 /** 把列表项的元数据（etag/s3keyFlag）还原成 123 下载接口需要的条目。 */
 private fun pan123Item(file: CloudRemoteFile): com.fluxplayer.app.core.data.pan123.Pan123FileItem {
     val metadata = runCatching { JSONObject(file.token) }.getOrElse { JSONObject() }
@@ -456,24 +463,115 @@ class CloudProviderFeatures private constructor(
             }
             "quark", "uc" -> {
                 require(files.all { it.token.isNotBlank() }) { "分享凭证缺失，请重新打开链接" }
-                val task = data(
-                    post(
-                        "share/sharepage/save",
-                        jsonObject(
-                            "pwd_id" to session.id,
-                            "stoken" to session.token,
-                            "pdir_fid" to files.first().parentId,
-                            "to_pdir_fid" to target,
-                            "fid_list" to files.map { it.id },
-                            "fid_token_list" to files.map { it.token },
-                            "scene" to "link",
-                        ),
-                    ),
-                )
-                pollTask(task.requiredString("task_id"))
+                quarkUcSave(session, files, target)
             }
             "yun139" -> mobileSaveShare(session, files, target)
         }
+    }
+
+    /** 夸克/UC 的转存任务：返回任务结果，`save_as_top_fids` 用于确认文件真的落地。 */
+    private suspend fun quarkUcSave(session: CloudShareSession, files: List<CloudRemoteFile>, target: String): JSONObject {
+        val task = data(
+            post(
+                "share/sharepage/save",
+                jsonObject(
+                    "pwd_id" to session.id,
+                    "stoken" to session.token,
+                    "pdir_fid" to files.first().parentId,
+                    "to_pdir_fid" to target,
+                    "fid_list" to files.map { it.id },
+                    "fid_token_list" to files.map { it.token },
+                    "scene" to "link",
+                ),
+            ),
+        )
+        return pollTask(task.requiredString("task_id"))
+    }
+
+    /**
+     * 分享文件直链（仅夸克/UC 的登录态）：不转存，直接取 CDN 地址。
+     *
+     * 与 wenxi 的 `tryShareDownload` 同义：任何异常都返回 `null`，由调用方回退到
+     * 「转存后播放/下载」——直下接口不可用或凭证过期，不代表分享不可播。
+     * 游客（未登录）不走这条路。
+     */
+    suspend fun shareDirectSource(session: CloudShareSession, file: CloudRemoteFile): CloudShareSource? {
+        if (provider !in setOf("quark", "uc") || file.directory) return null
+        if (file.token.isBlank() || session.token.isBlank()) return null
+        checkAccount()
+        val shareUa = if (provider == "uc") UC_SHARE_UA else QUARK_SHARE_UA
+        val body = jsonObject(
+            "fids" to listOf(file.id),
+            "fids_token" to listOf(file.token),
+            "pwd_id" to session.id,
+            "stoken" to session.token,
+        )
+        if (provider == "quark") {
+            body.put("speedup_session", "")
+            body.put("token", "")
+        }
+        val json = try {
+            call(
+                "file/download",
+                body,
+                mapOf("sys" to "win32", "ve" to if (provider == "uc") "1.8.8" else "3.23.2"),
+                mapOf("User-Agent" to shareUa),
+            )
+        } catch (error: Exception) {
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            return null
+        }
+        val items = json.optJSONArray("data") ?: return null
+        // 一次只请求一个文件：返回多项说明对不上，宁可回退也不要猜。
+        if (items.length() != 1) return null
+        val item = items.getJSONObject(0)
+        if (item.optString("fid") != file.id) return null
+        val url = item.optString("download_url").ifBlank { item.optString("url") }
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        val domain = if (provider == "uc") ".uc.cn" else ".quark.cn"
+        if (uri.scheme !in setOf("http", "https")) return null
+        if (uri.host.isNullOrBlank() || !uri.host.endsWith(domain) || uri.userInfo != null) return null
+        val size = item.optLong("size", 0)
+        if (file.size > 0 && size > 0 && size != file.size) return null
+        val headers = mediaHeaders().toMutableMap()
+        headers["User-Agent"] = shareUa
+        headers["referer"] = if (provider == "uc") "https://drive.uc.cn/" else "https://pan.quark.cn/"
+        com.fluxplayer.app.core.common.CloudPlayHeaders.activeProvider = provider
+        com.fluxplayer.app.core.common.CloudPlayHeaders.registerFor(provider, uri.host, headers)
+        return CloudShareSource(url, headers)
+    }
+
+    /**
+     * 转存并确认文件已在目标目录可见。
+     *
+     * 夸克/UC 的任务完成只代表服务端处理完，目录索引会滞后；立即刷新常常看不到文件。
+     * 有 `save_as_top_fids` 时按 fid 精确确认，否则退回「新增条目数量」判断。
+     * 返回 `false` 表示已提交但索引还没跟上，UI 应提示稍后刷新，而不是当作失败。
+     */
+    suspend fun saveShareConfirmed(session: CloudShareSession, files: List<CloudRemoteFile>, target: String): Boolean {
+        checkAccount()
+        require(files.isNotEmpty()) { "请选择文件" }
+        val before = listPersonalFiles(target).filter { !it.directory }.map { it.id }.toSet()
+        val expected = if (provider in setOf("quark", "uc")) {
+            quarkUcSave(session, files, target).optJSONObject("save_as")
+                ?.optJSONArray("save_as_top_fids")
+                ?.let { array -> (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotBlank) } }
+                .orEmpty()
+        } else {
+            saveShare(session, files, target)
+            emptyList()
+        }
+        repeat(8) { attempt ->
+            val visible = listPersonalFiles(target).filter { !it.directory }
+            val confirmed = if (expected.isNotEmpty()) {
+                expected.count { id -> visible.any { it.id == id } }
+            } else {
+                visible.count { it.id !in before }
+            }
+            if (confirmed >= files.size) return true
+            if (attempt < 7) delay(500)
+        }
+        return false
     }
 
     suspend fun upload(parent: String, source: CloudUploadSource) {

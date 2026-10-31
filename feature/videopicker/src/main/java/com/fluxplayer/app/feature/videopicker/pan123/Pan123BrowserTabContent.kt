@@ -4,9 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -20,10 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
-import com.fluxplayer.app.core.ui.components.CancelButton
-import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
-import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
@@ -31,8 +25,6 @@ import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBa
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
-import com.fluxplayer.app.feature.videopicker.composables.SharedShareBrowseDialog
-import com.fluxplayer.app.feature.videopicker.composables.SharedShareTargetPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.SortDropdownMenuContent
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 
@@ -66,17 +58,15 @@ fun Pan123BrowserTabContent(
         }
     }
 
-    // 每次进入页面自动检测剪切板分享链接（冷启动、登录、切Tab、后台恢复）
+    // 每次进入页面自动检测剪切板分享链接（冷启动、登录、切Tab、后台恢复），
+    // 捡到链接就交给通用「打开分享链接」弹窗，浏览/转存/转存后播放共用一套会话。
+    var pendingShare by remember { mutableStateOf<Pair<String, String?>?>(null) }
     LaunchedEffect(state.isLoggedIn) {
-        if (state.isLoggedIn) viewModel.detectClipboardShareUrl()
+        if (state.isLoggedIn) viewModel.clipboardShareLink()?.let { pendingShare = it }
     }
 
-    BackHandler(enabled = (state.breadcrumbs.size > 1 || state.isSearching || state.showShareBrowse) && state.isLoggedIn) {
-        when {
-            state.showShareBrowse -> viewModel.exitShareBrowse()
-            state.isSearching -> viewModel.exitSearch()
-            else -> viewModel.navigateUp()
-        }
+    BackHandler(enabled = state.breadcrumbs.size > 1 && state.isLoggedIn) {
+        viewModel.navigateUp()
     }
 
     var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
@@ -84,6 +74,12 @@ fun Pan123BrowserTabContent(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
+
+    // 排序是本地重排、不重新拉目录，列表不会自己回到顶部，这里发信号让面板滚回第一项。
+    var scrollToTopSignal by remember { mutableIntStateOf(0) }
+    LaunchedEffect(state.orderBy, state.orderDirection) {
+        scrollToTopSignal++
+    }
 
     val cloudFolderPath = remember(navigationStack) { navigationStack.joinToString("/") { it.label } }
 
@@ -208,6 +204,10 @@ fun Pan123BrowserTabContent(
             isCurrentDirectoryComplete = !state.hasMore,
             currentFolderId = state.currentFileId,
             onPlayExtraFile = onPlayVideo,
+            importRequest = pendingShare?.first,
+            importRequestPassword = pendingShare?.second,
+            onImportRequestHandled = { pendingShare = null },
+            scrollToTopSignal = scrollToTopSignal,
             providerMenuItems = { onDismiss ->
                 DropdownMenuItem(
                     text = { Text("账号信息") },
@@ -218,54 +218,6 @@ fun Pan123BrowserTabContent(
                 )
             },
         )
-
-        // 搜索栏
-        if (state.isSearching) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                shape = MaterialTheme.shapes.medium,
-                shadowElevation = 4.dp,
-                color = MaterialTheme.colorScheme.surfaceVariant,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 4.dp),
-                ) {
-                    TextField(
-                        value = state.searchQuery,
-                        onValueChange = { viewModel.updateSearchQuery(it) },
-                        modifier = Modifier.weight(1f),
-                        placeholder = { Text("搜索文件...") },
-                        singleLine = true,
-                        colors = TextFieldDefaults.colors(
-                            focusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedContainerColor = androidx.compose.ui.graphics.Color.Transparent,
-                            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
-                            onSearch = { viewModel.submitSearch(state.searchQuery) },
-                        ),
-                    )
-                    IconButton(onClick = { viewModel.submitSearch(state.searchQuery) }) {
-                        Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Default.Search,
-                            contentDescription = "搜索",
-                        )
-                    }
-                    IconButton(onClick = { viewModel.exitSearch() }) {
-                        Icon(
-                            imageVector = androidx.compose.material.icons.Icons.Default.Close,
-                            contentDescription = "关闭搜索",
-                        )
-                    }
-                }
-            }
-        }
 
         // 账号信息弹窗
         if (state.showAccountDialog) {
@@ -337,74 +289,6 @@ fun Pan123BrowserTabContent(
             )
         }
 
-        // === 分享链接输入弹窗 ===
-        if (state.showShareInputDialog) {
-            NextDialog(
-                onDismissRequest = { viewModel.dismissShareInput() },
-                title = { Text("打开123云盘分享链接") },
-                content = {
-                    OutlinedTextField(
-                        value = state.shareInputText,
-                        onValueChange = { viewModel.updateShareInputText(it) },
-                        label = { Text("分享链接") },
-                        placeholder = { Text("https://123865.com/s/...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                confirmButton = {
-                    DoneButton(
-                        onClick = { viewModel.openShareUrl(state.shareInputText) },
-                    )
-                },
-                dismissButton = {
-                    CancelButton(onClick = { viewModel.dismissShareInput() })
-                },
-            )
-        }
-
-        // === 分享浏览弹窗 ===
-        if (state.showShareBrowse) {
-            val backOrUp: () -> Unit = {
-                if (state.shareBreadcrumbs.size > 1) {
-                    viewModel.navigateShareUp()
-                } else {
-                    viewModel.exitShareBrowse()
-                }
-            }
-            SharedShareBrowseDialog(
-                title = "分享浏览",
-                items = state.shareItems,
-                targetBreadcrumbs = state.shareSaveTargetBreadcrumbs,
-                breadcrumbLabel = { it.label },
-                isLoading = state.shareIsLoading,
-                canNavigateUp = state.shareBreadcrumbs.size > 1,
-                subtitleProvider = { item ->
-                    if (!item.isDirectory && item.size > 0) formatFileSize(item.size) else ""
-                },
-                onItemClick = { item -> viewModel.navigateShareFolder(item) },
-                onSaveSelected = { indices -> viewModel.shareSaveFiles(indices) },
-                onBack = backOrUp,
-                onChangeTarget = { viewModel.showShareTargetFolderPicker() },
-                onDismiss = { viewModel.exitShareBrowse() },
-                onTargetBreadcrumbClick = { viewModel.shareTargetBreadcrumbClick(it) },
-            )
-        }
-
-        // === 转存目标文件夹选择器 ===
-        if (state.showShareTargetPicker) {
-            SharedShareTargetPickerDialog(
-                folders = state.shareTargetPickerFolders,
-                isLoading = state.shareTargetPickerIsLoading,
-                path = state.shareTargetPickerPath,
-                breadcrumbLabel = { it.label },
-                onDismiss = { viewModel.dismissShareTargetPicker() },
-                onConfirmCurrent = { viewModel.selectShareTargetCurrentFolder() },
-                onNavigateToFolder = { id, label -> viewModel.navigateShareTargetFolder(id, label) },
-                onNavigateUp = { viewModel.navigateShareTargetUp() },
-                onNavigateToIndex = { viewModel.navigateShareTargetToIndex(it) },
-            )
-        }
     }
 }
 

@@ -1,7 +1,7 @@
 package com.fluxplayer.app.core.data.pan123
 
 /**
- * 分享链接中的文件元数据（来自 shareFileDetails API）
+ * 分享链接中的文件元数据（来自 `/b/api/share/get`）。
  */
 data class Pan123ShareFileItem(
     val fileId: String,

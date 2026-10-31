@@ -17,7 +17,6 @@ data class QuarkBrowserUiState(
     val error: String? = null,
     val scrollTargetIndex: Int = -1,
     val scrollTargetParentKey: String? = null,
-    val driveType: String = "quark",
     val orderBy: String = "file_name:asc",
     val pendingAction: String? = null,
     val moveFileId: String? = null,

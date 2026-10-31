@@ -61,6 +61,7 @@ import com.fluxplayer.app.feature.videopicker.openlist.OpenListBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.pan123.Pan123BrowserTabContent
 import com.fluxplayer.app.feature.videopicker.quark.QuarkBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.quark.QuarkBrowserViewModel
+import com.fluxplayer.app.feature.videopicker.quark.UcBrowserViewModel
 import com.fluxplayer.app.feature.videopicker.screens.webdav.WebDavBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.yun139.Yun139BrowserTabContent
 import sh.calvin.reorderable.ReorderableItem
@@ -239,8 +240,8 @@ fun BrowseTabs(
                         navigateToDirParam = navigateToDirParam,
                         onNavigateToDirConsumed = onNavigateToDirConsumed,
                     )
-                    // quark/uc 各自独立 ViewModel 实例（key 稳定，切换平台不丢状态），
-                    // 只在对应分支内创建，进入其它平台时不实例化
+                    // quark/uc 各自独立 ViewModel 类与实例：各自的客户端、偏好文件、播放鉴权，
+                    // 不再靠一个 VM 内部切 driveType（那会把列表和凭据一起带过去）。
                     "quark" -> QuarkBrowserTabContent(
                         viewModel = hiltViewModel<QuarkBrowserViewModel>(key = "quark_browser"),
                         modifier = Modifier.fillMaxSize(),
@@ -252,9 +253,8 @@ fun BrowseTabs(
                         onNavigateToDirConsumed = onNavigateToDirConsumed,
                     )
                     "uc" -> QuarkBrowserTabContent(
-                        viewModel = hiltViewModel<QuarkBrowserViewModel>(key = "uc_browser"),
+                        viewModel = hiltViewModel<UcBrowserViewModel>(key = "uc_browser"),
                         modifier = Modifier.fillMaxSize(),
-                        driveType = "uc",
                         onPlayVideo = onPlayVideo,
                         onPlayVideos = onPlayVideos,
                         onLogoutReady = onProviderLogoutChanged,

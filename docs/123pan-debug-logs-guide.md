@@ -1,208 +1,56 @@
-# 123云盘视频播放问题 - 日志分析指南
+# 123 云盘播放问题排查指南
 
-## 已添加的日志位置
+> 2026-10-31 更新：`getVideoPlayInfo` 与 Android 配置通道已删除，播放只剩「下载信息 → 直链」一条路。
+> 旧的按 `getVideoPlayInfo` 日志排查的做法已经失效。
 
-我在以下关键位置添加了详细日志，帮助你定位123云盘部分视频播放失败（显示"source error"）的问题：
+## 1. 日志 tag 与关键行
 
-### 1. Pan123ApiClient.kt
-- **getVideoPlayInfo()** - 获取视频播放信息
-- **getFileDownloadUrl()** - 获取文件下载URL（备用方案）
-- **getFileDownloadInfo()** - 获取文件下载信息
-- **buildDownloadHeaders()** - 构建下载请求头
+| tag | 关键日志 | 含义 |
+|---|---|---|
+| `CloudUriResolver` | `resolvePan123 START/FAILED` | 进入/退出 123 解析（失败多为元数据缺失） |
+| `Pan123Api` | 无逐行日志，异常文案带 HTTP 码 | 网络层失败看异常消息 |
+| `Pan123BrowserVM` | 目录加载/下载失败提示 | 浏览页操作 |
+| `AuthAwareDataSourceFactory` | 注入的 header 列表 | 播放器实际请求头 |
 
-### 2. CloudUriResolver.kt
-- **resolvePan123()** - 解析123云盘视频URL的主流程
+过滤命令：
 
-### 3. AuthAwareDataSourceFactory.kt
-- **applyHttpAuth()** - 设置HTTP请求认证头
-- **applyCloudPlayHeaders()** - 注入云盘播放所需的请求头
-- **open()** - 打开数据源连接
-
-### 4. PlayerService.kt
-- **onPlayerError()** - 捕获并记录播放错误（新增）
-
-## 如何查看日志
-
-### 方法1：使用Android Studio Logcat
-1. 连接手机或启动模拟器
-2. 打开Android Studio的Logcat窗口
-3. 选择你的设备和应用进程（com.fluxplayer.app）
-4. 在搜索框中输入以下关键词进行过滤
-
-### 方法2：使用命令行
 ```bash
-adb logcat | grep -E "Pan123Api|CloudUriResolver|AuthAwareDataSource|PlayerService"
+adb logcat -s CloudUriResolver Pan123Api Pan123BrowserVM AuthAwareDataSourceFactory
 ```
 
-## 关键日志标签和过滤关键词
+## 2. 排查顺序（播放失败）
 
-### 1. 追踪API调用
-```
-Tag: Pan123Api
-关键词：getVideoPlayInfo, getFileDownloadUrl, buildDownloadHeaders
-```
+1. **元数据是否存在**：`resolvePan123` 需要 `CloudPlaylistCache` 里有该 `fileId` 的 `etag` + `size`，
+   这两个值在 `loadDirectory`/`loadMore` 遍历视频文件时写入。缺失时直接返回 `null`，
+   日志表现为 `fileMetadata is NULL` —— **先刷新目录再播**。
+2. **取链是否成功**：`POST /api/file/download_info` 失败会抛「123 未返回下载地址」或业务 message。
+   常见原因是 token 过期（会自动续登一次，失败提示「123 自动登录失败，请重新登录」）。
+3. **直链是否可读**：`Pan123DownloadResolver` 会解 `params`（base64）并跟随重定向，最多 5 跳。
+   探测失败不会中断（播放器自己会再试），但「下载包装地址无法解码」说明链接形态变了。
+4. **请求头是否注入**：直链必须是 `Referer: https://yun.123pan.cn/` + Chrome UA。
+   播放前 `CloudPlayHeaders.registerFor("pan123", host, headers)` 注册，
+   `AuthAwareDataSourceFactory` 日志里应能看到这两项。
 
-**成功标志：**
-- `getVideoPlayInfo: SUCCESS` - API调用成功
-- `getVideoPlayInfo: FINAL result - urls size=X` - 成功获取播放URL
+## 3. 常见现象 → 原因
 
-**失败标志：**
-- `getVideoPlayInfo: data is NULL` - API返回数据为空
-- `getVideoPlayInfo: FAILED or returned empty urls` - 无法获取播放URL
-- `getFileDownloadUrl: URL is BLANK` - 下载URL为空
+| 现象 | 可能原因 |
+|---|---|
+| 一进目录就「加载失败: 网盘请求过于频繁」 | 触发 429；已自动退避重放 2 次，仍失败说明冷却更长，等 10s 再刷新 |
+| 播放立刻 source error | 直链过期（`CloudPlaylistCache` 15 分钟）或请求头缺失，重开视频重新取链 |
+| 同一目录有的能播有的不能 | 该条目的 `etag`/`size` 未进缓存（目录没加载完就点了播放） |
+| 分享里点播放没反应 | 分享文件要先转存；用通用「打开分享链接」里的「转存并播放」 |
+| 上传到一半失败 | `upload_complete` 未确认或分片签名过期，重试即可（无断点续传） |
 
-### 2. 追踪URL解析流程
-```
-Tag: CloudUriResolver
-关键词：resolvePan123
-```
+## 4. 自测与回归
 
-**成功标志：**
-- `resolvePan123: Returning video URL` - 成功解析并返回视频URL
-- `resolvePan123 END (video play)` - 使用视频播放API成功
+```bash
+# 协议层（MockWebServer，无需真机）
+./gradlew :core:data:testDebugUnitTest --tests "*Pan123*"
 
-**失败标志：**
-- `resolvePan123: token is BLANK` - 未登录123云盘
-- `resolvePan123: fileMetadata is NULL` - 文件元数据为空
-- `resolvePan123 FAILED: returning null` - 解析失败
-
-### 3. 追踪请求头设置
-```
-Tag: AuthAwareDataSource
-关键词：applyHttpAuth, applyCloudPlayHeaders, pan123Play
+# 分页/播放的真机链路
+./gradlew :core:data:connectedDebugAndroidTest
 ```
 
-**成功标志：**
-- `applyHttpAuth: Applying Pan123 auth - setting headers` - 成功设置123云盘认证头
-- `applyCloudPlayHeaders: Set header` - 成功设置请求头
-
-**失败标志：**
-- `pan123Play detected but Pan123AuthProvider.isActive=false` - 认证状态未激活
-- `applyHttpAuth: Pan123AuthProvider.isActive=FALSE` - 认证未激活
-
-### 4. 追踪播放错误
-```
-Tag: PlayerService
-关键词：onPlayerError
-```
-
-**错误代码说明：**
-- `ERROR_CODE_IO_NETWORK_CONNECTION_FAILED` - 网络连接失败
-- `ERROR_CODE_IO_FILE_NOT_FOUND` - 文件未找到
-- `ERROR_CODE_DECODER_INIT_FAILED` - 解码器初始化失败
-- `ERROR_CODE_DECODER_FORMAT_UNSUPPORTED` - 视频格式不支持
-- `ERROR_CODE_PARSING_CONTAINER_MALFORMED` - 视频容器格式错误
-- `ERROR_CODE_PARSING_MANIFEST_MALFORMED` - HLS manifest格式错误
-
-## 问题诊断流程
-
-### 步骤1：确认API调用是否成功
-在Logcat中搜索：`Pan123Api: getVideoPlayInfo`
-
-**如果看到：**
-- ✅ `SUCCESS` - API调用成功，问题可能在其他地方
-- ❌ `data is NULL` 或 `FAILED` - API调用失败，检查：
-  - Token是否过期
-  - 文件是否需要VIP才能播放
-  - 文件是否已被删除
-
-### 步骤2：确认URL解析是否成功
-在Logcat中搜索：`CloudUriResolver: resolvePan123`
-
-**如果看到：**
-- ✅ `Returning video URL` - URL解析成功
-- ❌ `FAILED: returning null` - URL解析失败，检查：
-  - fileMetadata是否为空
-  - etag和size是否正确
-
-### 步骤3：确认请求头是否正确设置
-在Logcat中搜索：`AuthAwareDataSource: applyHttpAuth`
-
-**如果看到：**
-- ✅ `Applying Pan123 auth` - 请求头设置成功
-- ❌ `Pan123AuthProvider.isActive=FALSE` - 认证状态未激活
-
-### 步骤4：查看播放错误详情
-在Logcat中搜索：`PlayerService: onPlayerError`
-
-**根据错误代码判断问题：**
-- 如果是网络错误 - 检查CDN URL是否可访问
-- 如果是解码错误 - 视频格式可能不支持
-- 如果是401/403 - 认证头可能不正确
-
-## 常见问题和解决方案
-
-### 问题1：getVideoPlayInfo返回空数据
-**可能原因：**
-- 视频需要VIP才能播放
-- 视频正在处理中
-- Token已过期
-
-**解决方案：**
-- 检查API返回的code和message
-- 尝试重新登录123云盘
-
-### 问题2：请求头设置不正确
-**可能原因：**
-- Pan123AuthProvider.isActive未设置为true
-- Referer或User-Agent不正确
-
-**解决方案：**
-- 检查CloudUriResolver中是否正确激活了Pan123AuthProvider
-- 检查buildDownloadHeaders是否正确解析了ref参数
-
-### 问题3：CDN URL访问失败（403错误）
-**可能原因：**
-- Referer不正确
-- URL已过期
-- IP限制
-
-**解决方案：**
-- 检查Referer是否正确（应该是从CDN URL的ref参数解密得到）
-- 尝试重新获取播放URL
-
-### 问题4：视频格式不支持
-**可能原因：**
-- 视频编码格式ExoPlayer不支持
-- 原画视频格式特殊
-
-**解决方案：**
-- 尝试使用转码后的清晰度（如果有）
-- 使用下载URL作为备用（会下载完整文件再播放）
-
-## 测试步骤
-
-1. **编译并安装APP**
-   ```bash
-   ./gradlew assembleDebug
-   ```
-
-2. **清除旧日志**
-   ```bash
-   adb logcat -c
-   ```
-
-3. **开始录制日志**
-   ```bash
-   adb logcat -s Pan123Api CloudUriResolver AuthAwareDataSource PlayerService > logs.txt
-   ```
-
-4. **复现问题**
-   - 打开APP
-   - 进入123云盘
-   - 尝试播放失败的视频
-   - 记录错误信息
-
-5. **分析日志**
-   - 按照上述诊断流程分析日志
-   - 找到具体的失败原因
-
-## 下一步
-
-根据日志分析结果，可能需要：
-1. 修复API调用逻辑
-2. 修正请求头设置
-3. 增强错误处理和重试逻辑
-4. 添加更多清晰度选项（如果转码列表为空）
-
-请将日志文件发给我，我会帮你进一步分析问题原因。
+- `Pan123LoginTest`：登录、token 导入，并确认**不再请求旧配置服务**
+- `Pan123WebSignatureTest`：签名固定值
+- `Pan123PaginationTest`：分开验证 page 模式与 next 游标模式

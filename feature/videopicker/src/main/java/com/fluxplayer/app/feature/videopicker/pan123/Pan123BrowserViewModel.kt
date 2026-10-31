@@ -72,7 +72,6 @@ class Pan123BrowserViewModel @Inject constructor(
     var apiClient = Pan123ApiClient().apply { configureSession(application) }
         private set
     private var cachedFileItems: List<Pan123FileItem> = emptyList()
-    private var cachedShareFileItems: List<Pan123ShareFileItem> = emptyList()
 
     // endregion
 
@@ -102,8 +101,6 @@ class Pan123BrowserViewModel @Inject constructor(
     /** 目录 → (下一页游标, 是否还有下一页)。游标为 null 表示已读完。 */
     private val directoryPaginationCache = mutableMapOf<String, Pair<String?, Boolean>>()
 
-    /** 已提交的搜索词；翻页要用它，不能用输入框里的实时文本。 */
-    private var submittedSearchQuery: String = ""
     private var downloadJob: Job? = null
 
     data class DownloadProgressData(
@@ -443,10 +440,7 @@ class Pan123BrowserViewModel @Inject constructor(
     fun loadMore() {
         val state = _uiState.value
         if (!state.hasMore || loadingMore || state.isLoading) return
-        // 搜索结果与目录共用一套分页状态，游标按「已提交的搜索词 / 目录」分开存；
-        // 不能用输入框里的实时文本，否则边打字边翻页会串到别的关键词。
-        val searching = submittedSearchQuery.isNotBlank()
-        val paginationKey = if (searching) "search:$submittedSearchQuery" else state.currentFileId
+        val paginationKey = state.currentFileId
         val cursor = directoryPaginationCache[paginationKey]?.first
         val nextPage = state.currentPage + 1
         val seq = loadSequence
@@ -457,11 +451,10 @@ class Pan123BrowserViewModel @Inject constructor(
         loadMoreJob = viewModelScope.launch {
             try {
                 val result = apiClient.listFiles(
-                    parentFileId = if (searching) "0" else state.currentFileId,
+                    parentFileId = state.currentFileId,
                     page = nextPage,
                     orderBy = state.orderBy,
                     orderDirection = state.orderDirection,
-                    searchData = if (searching) submittedSearchQuery else "",
                     next = cursor,
                 )
                 if (seq != loadSequence) return@launch
@@ -495,7 +488,7 @@ class Pan123BrowserViewModel @Inject constructor(
                         }
                         val allItems = _uiState.value.items + filtered
                         val hasMore = listResult.hasMore
-                        if (!searching) directoryCache[state.currentFileId] = allItems
+                        directoryCache[state.currentFileId] = allItems
                         directoryPaginationCache[paginationKey] = listResult.nextCursor to hasMore
                         updateUiState {
                             it.copy(
@@ -581,9 +574,16 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // region ==================== 排序 ====================
 
+    /**
+     * 排序交给服务端：`orderBy` / `orderDirection` 随列表请求下发，
+     * 切排序就重新拉第 1 页（与夸克一致）。增量分页下只有服务端排序能保证
+     * 跨页顺序正确，本地重排只会把已加载的几页各自排序后拼接。
+     */
     fun setSort(orderBy: String, orderDirection: String = "asc") {
+        val state = _uiState.value
+        if (state.orderBy == orderBy && state.orderDirection == orderDirection) return
         updateUiState { it.copy(orderBy = orderBy, orderDirection = orderDirection) }
-        loadDirectory(_uiState.value.currentFileId)
+        loadDirectory(state.currentFileId)
     }
 
     // endregion
@@ -859,56 +859,6 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // endregion
 
-    // region ==================== 盘内搜索 ====================
-
-    fun enterSearch() {
-        updateUiState { it.copy(isSearching = true, searchQuery = "") }
-    }
-
-    fun updateSearchQuery(query: String) {
-        updateUiState { it.copy(searchQuery = query) }
-    }
-
-    fun submitSearch(query: String) {
-        if (query.isBlank()) return
-        submittedSearchQuery = query
-        updateUiState { it.copy(isLoading = true, error = null, searchQuery = query) }
-        viewModelScope.launch {
-            val result = apiClient.listFiles(
-                parentFileId = "0",
-                page = 1,
-                orderBy = _uiState.value.orderBy,
-                orderDirection = _uiState.value.orderDirection,
-                searchData = query,
-            )
-            result.fold(
-                onSuccess = { listResult ->
-                    cachedFileItems = listResult.items
-                    val resources = listResult.items.map { fileToResource(it) }
-                    directoryPaginationCache["search:$query"] = listResult.nextCursor to listResult.hasMore
-                    updateUiState {
-                        it.copy(
-                            items = resources,
-                            isLoading = false,
-                            hasMore = listResult.hasMore,
-                            currentPage = 1,
-                        )
-                    }
-                },
-                onFailure = { e ->
-                    updateUiState { it.copy(error = "搜索失败: ${e.message}", isLoading = false) }
-                },
-            )
-        }
-    }
-
-    fun exitSearch() {
-        updateUiState { it.copy(isSearching = false, searchQuery = "") }
-        loadDirectory("0")
-    }
-
-    // endregion
-
     // region ==================== 账号信息 ====================
 
     fun loadUserInfo() {
@@ -932,205 +882,36 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // endregion
 
-    // region ==================== 分享链接转存 ====================
-
-    private var lastPromptedShareUrl: String = ""
-
-    fun showShareInput() {
-        updateUiState { it.copy(showShareInputDialog = true, shareInputText = "") }
-    }
-
-    fun updateShareInputText(text: String) {
-        updateUiState { it.copy(shareInputText = text) }
-    }
-
-    fun dismissShareInput() {
-        updateUiState { it.copy(showShareInputDialog = false) }
-    }
+    // region ==================== 分享链接 ====================
 
     /**
-     * 打开分享链接：解析 URL → 加载顶层文件 → 显示浏览弹窗
+     * 剪贴板里的 123 分享链接，交给通用「打开分享链接」弹窗处理。
+     *
+     * 与 wenxi 一致，浏览、转存、转存后播放/下载共用同一套分享会话，
+     * 这里只负责把链接捡出来；同一个链接只提示一次。
      */
-    fun openShareUrl(url: String) {
-        val result = apiClient.parseShareUrl(url)
-        if (result == null) {
-            notifier.error("无效的123云盘分享链接")
-            return
-        }
-        val (shareKey, pwd) = result
-        updateUiState {
-            it.copy(
-                showShareInputDialog = false,
-                showShareBrowse = true,
-                shareKey = shareKey,
-                sharePwd = pwd,
-                shareCurrentParentId = "0",
-                shareBreadcrumbs = listOf(Pan123Breadcrumb("分享根目录", "0")),
-                shareItems = emptyList(),
-                shareIsLoading = true,
-                shareSaveTargetFolderId = "0",
-                shareSaveTargetLabel = "根目录",
-                shareSaveTargetBreadcrumbs = listOf(Pan123Breadcrumb("根目录", "0")),
-            )
-        }
-        viewModelScope.launch {
-            val loadResult = apiClient.listShareFiles(shareKey = shareKey, sharePwd = pwd, parentFileId = "0")
-            loadResult.fold(
-                onSuccess = { listing ->
-                    cachedShareFileItems = listing.files
-                    updateUiState {
-                        it.copy(
-                            shareItems = listing.files.map { shareItemToResource(it) },
-                            shareIsLoading = false,
-                            shareTotal = listing.total,
-                        )
-                    }
-                },
-                onFailure = { e ->
-                    notifier.error("获取分享内容失败: ${e.message}")
-                    updateUiState { it.copy(shareIsLoading = false) }
-                },
-            )
+    fun clipboardShareLink(): Pair<String, String?>? {
+        return try {
+            val context = getApplication<Application>()
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
+            val clip = clipboard.primaryClip ?: return null
+            if (clip.itemCount == 0) return null
+            val text = clip.getItemAt(0).text?.toString()?.trim().orEmpty()
+            if (!apiClient.isShareUrl(text)) return null
+            val parsed = apiClient.parseShareUrl(text) ?: return null
+            val prefs = context.cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val currentHash = text.hashCode().toString()
+            if (prefs.getString("lastClipboardShareHash", "") == currentHash) return null
+            prefs.edit().putString("lastClipboardShareHash", currentHash).apply()
+            text to parsed.second
+        } catch (_: Exception) {
+            null
         }
     }
 
-    fun navigateShareFolder(item: WebDavResource) {
-        val state = _uiState.value
-        val shareKey = state.shareKey
-        val newParentId = item.path
-        updateUiState {
-            it.copy(
-                shareCurrentParentId = newParentId,
-                shareBreadcrumbs = it.shareBreadcrumbs + Pan123Breadcrumb(item.name, newParentId),
-                shareItems = emptyList(),
-                shareIsLoading = true,
-            )
-        }
-        viewModelScope.launch {
-            val result = apiClient.listShareFiles(shareKey = shareKey, sharePwd = state.sharePwd, parentFileId = newParentId)
-            result.fold(
-                onSuccess = { listing ->
-                    cachedShareFileItems = listing.files
-                    updateUiState { it.copy(shareItems = listing.files.map { shareItemToResource(it) }, shareIsLoading = false) }
-                },
-                onFailure = { e ->
-                    notifier.error("加载文件夹失败: ${e.message}")
-                    updateUiState { it.copy(shareIsLoading = false) }
-                },
-            )
-        }
-    }
+    // endregion
 
-    fun navigateShareUp() {
-        val state = _uiState.value
-        if (state.shareBreadcrumbs.size <= 1) return
-        val newCrumbs = state.shareBreadcrumbs.dropLast(1)
-        val parentId = newCrumbs.last().fileId
-        updateUiState {
-            it.copy(
-                shareBreadcrumbs = newCrumbs,
-                shareCurrentParentId = parentId,
-                shareItems = emptyList(),
-                shareIsLoading = true,
-            )
-        }
-        viewModelScope.launch {
-            val result = apiClient.listShareFiles(shareKey = state.shareKey, sharePwd = state.sharePwd, parentFileId = parentId)
-            result.fold(
-                onSuccess = { listing ->
-                    cachedShareFileItems = listing.files
-                    updateUiState { it.copy(shareItems = listing.files.map { shareItemToResource(it) }, shareIsLoading = false) }
-                },
-                onFailure = { e ->
-                    notifier.error("加载失败: ${e.message}")
-                    updateUiState { it.copy(shareIsLoading = false) }
-                },
-            )
-        }
-    }
-
-    fun exitShareBrowse() {
-        cachedShareFileItems = emptyList()
-        updateUiState {
-            it.copy(
-                showShareBrowse = false,
-                shareKey = "",
-                sharePwd = null,
-                shareItems = emptyList(),
-                shareBreadcrumbs = emptyList(),
-                shareCurrentParentId = "0",
-                shareIsLoading = false,
-                shareSaveTargetFolderId = "0",
-                shareSaveTargetLabel = "根目录",
-                shareSaveTargetBreadcrumbs = emptyList(),
-            )
-        }
-    }
-
-    fun shareSaveFiles(selectedIndices: Set<Int>) {
-        val state = _uiState.value
-        val items = state.shareItems
-        val filesToSave = if (selectedIndices.isEmpty()) {
-            cachedShareFileItems.toList()
-        } else {
-            selectedIndices.mapNotNull { idx ->
-                cachedShareFileItems.getOrNull(idx)
-            }
-        }
-        if (filesToSave.isEmpty()) {
-            notifier.error("没有可转存的文件")
-            return
-        }
-        updateUiState { it.copy(shareIsLoading = true) }
-        viewModelScope.launch {
-            val result = apiClient.copySaveFiles(
-                shareKey = state.shareKey,
-                sharePwd = state.sharePwd,
-                files = filesToSave,
-                targetFolderId = state.shareSaveTargetFolderId,
-            )
-            result.fold(
-                onSuccess = {
-                    notifier.success("转存成功（${filesToSave.size} 个文件）")
-                    exitShareBrowse()
-                },
-                onFailure = { e ->
-                    notifier.error("转存失败: ${e.message}")
-                    updateUiState { it.copy(shareIsLoading = false) }
-                },
-            )
-        }
-    }
-
-    // --- 转存目标文件夹选择器 ---
-
-    fun showShareTargetFolderPicker() {
-        val currentBreadcrumbs = _uiState.value.shareSaveTargetBreadcrumbs
-        val currentFolderId = currentBreadcrumbs.lastOrNull()?.fileId ?: "0"
-        updateUiState {
-            it.copy(
-                showShareTargetPicker = true,
-                shareTargetPickerFolders = emptyList(),
-                shareTargetPickerIsLoading = true,
-                shareTargetPickerPath = currentBreadcrumbs.ifEmpty {
-                    listOf(Pan123Breadcrumb("根目录", "0"))
-                },
-            )
-        }
-        viewModelScope.launch {
-            runCatching { listAllFolders(currentFolderId) }.fold(
-                onSuccess = { items ->
-                    val folders = items
-                        .filter { it.isDirectory }
-                        .map { fileToResource(it) }
-                    updateUiState { it.copy(shareTargetPickerFolders = folders, shareTargetPickerIsLoading = false) }
-                },
-                onFailure = {
-                    updateUiState { it.copy(shareTargetPickerIsLoading = false) }
-                },
-            )
-        }
-    }
+    // region ==================== 工具方法 ====================
 
     /** 选目录用：读完整个目录，避免单页 100 条被截断。游标模式与页码模式都支持。 */
     private suspend fun listAllFolders(parentFileId: String): List<Pan123FileItem> {
@@ -1151,129 +932,6 @@ class Pan123BrowserViewModel @Inject constructor(
         }
         return all
     }
-
-    fun dismissShareTargetPicker() {
-        updateUiState { it.copy(showShareTargetPicker = false) }
-    }
-
-    fun navigateShareTargetFolder(folderId: String, folderLabel: String) {
-        val currentPath = _uiState.value.shareTargetPickerPath
-        Log.d("Pan123BrowserVM", "navigateShareTargetFolder: currentPath=$currentPath, adding=$folderLabel($folderId)")
-        updateUiState {
-            it.copy(
-                shareTargetPickerPath = it.shareTargetPickerPath + Pan123Breadcrumb(folderLabel, folderId),
-                shareTargetPickerFolders = emptyList(),
-                shareTargetPickerIsLoading = true,
-            )
-        }
-        viewModelScope.launch {
-            val result = runCatching { listAllFolders(folderId) }
-            result.fold(
-                onSuccess = { items ->
-                    val folders = items
-                        .filter { it.isDirectory }
-                        .map { fileToResource(it) }
-                    updateUiState { it.copy(shareTargetPickerFolders = folders, shareTargetPickerIsLoading = false) }
-                },
-                onFailure = {
-                    updateUiState { it.copy(shareTargetPickerIsLoading = false) }
-                },
-            )
-        }
-    }
-
-    fun navigateShareTargetUp() {
-        val path = _uiState.value.shareTargetPickerPath
-        if (path.size <= 1) return
-        val newPath = path.dropLast(1)
-        val parentId = newPath.last().fileId
-        updateUiState { it.copy(shareTargetPickerPath = newPath, shareTargetPickerFolders = emptyList(), shareTargetPickerIsLoading = true) }
-        viewModelScope.launch {
-            val result = runCatching { listAllFolders(parentId) }
-            result.fold(
-                onSuccess = { items ->
-                    val folders = items.filter { it.isDirectory }.map { fileToResource(it) }
-                    updateUiState { it.copy(shareTargetPickerFolders = folders, shareTargetPickerIsLoading = false) }
-                },
-                onFailure = {
-                    updateUiState { it.copy(shareTargetPickerIsLoading = false) }
-                },
-            )
-        }
-    }
-
-    fun navigateShareTargetToIndex(index: Int) {
-        val path = _uiState.value.shareTargetPickerPath
-        if (index < 0 || index >= path.size || index == path.lastIndex) return
-        val target = path[index]
-        val newPath = path.subList(0, index + 1)
-        updateUiState { it.copy(shareTargetPickerPath = newPath, shareTargetPickerFolders = emptyList(), shareTargetPickerIsLoading = true) }
-        viewModelScope.launch {
-            val result = runCatching { listAllFolders(target.fileId) }
-            result.fold(
-                onSuccess = { items ->
-                    val folders = items.filter { it.isDirectory }.map { fileToResource(it) }
-                    updateUiState { it.copy(shareTargetPickerFolders = folders, shareTargetPickerIsLoading = false) }
-                },
-                onFailure = {
-                    updateUiState { it.copy(shareTargetPickerIsLoading = false) }
-                },
-            )
-        }
-    }
-
-    fun selectShareTargetCurrentFolder() {
-        val path = _uiState.value.shareTargetPickerPath
-        val current = path.lastOrNull() ?: return
-        updateUiState {
-            it.copy(
-                showShareTargetPicker = false,
-                shareSaveTargetFolderId = current.fileId,
-                shareSaveTargetLabel = path.joinToString(" › ") { it.label },
-                shareSaveTargetBreadcrumbs = path,
-            )
-        }
-    }
-
-    /** 分享浏览弹窗中转存目标面包屑点击 —— 回到指定层级 */
-    fun shareTargetBreadcrumbClick(index: Int) {
-        val path = _uiState.value.shareSaveTargetBreadcrumbs
-        if (index < 0 || index >= path.size || index == path.lastIndex) return
-        val target = path[index]
-        val newPath = path.subList(0, index + 1)
-        updateUiState {
-            it.copy(
-                shareSaveTargetFolderId = target.fileId,
-                shareSaveTargetLabel = newPath.joinToString(" › ") { it.label },
-                shareSaveTargetBreadcrumbs = newPath,
-            )
-        }
-    }
-
-    // --- 剪切板检测 ---
-
-    fun detectClipboardShareUrl() {
-        try {
-            val context = getApplication<Application>()
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-            val clip = clipboard.primaryClip ?: return
-            if (clip.itemCount == 0) return
-            val text = clip.getItemAt(0).text?.toString() ?: return
-            if (!apiClient.isShareUrl(text)) return
-
-            val prefs = context.cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-            val lastHash = prefs.getString("lastClipboardShareHash", "") ?: ""
-            val currentHash = text.hashCode().toString()
-            if (lastHash == currentHash) return
-
-            prefs.edit().putString("lastClipboardShareHash", currentHash).apply()
-            openShareUrl(text)
-        } catch (_: Exception) { }
-    }
-
-    // endregion
-
-    // region ==================== 工具方法 ====================
 
     private fun updateUiState(transform: (Pan123BrowserUiState) -> Pan123BrowserUiState) {
         while (true) {
@@ -1297,25 +955,10 @@ class Pan123BrowserViewModel @Inject constructor(
         )
     }
 
-    private fun shareItemToResource(item: Pan123ShareFileItem): WebDavResource {
-        return WebDavResource(
-            path = item.fileId,
-            name = item.fileName,
-            isDirectory = item.isDirectory,
-            size = item.size,
-        )
-    }
-
     private fun pan123CategoryToLabel(category: Int): String = when (category) {
         4 -> "doc"
         10 -> "archive"
         else -> ""
-    }
-
-    private fun buildBreadcrumbs(fileId: String, label: String?): List<Pan123Breadcrumb> {
-        val crumbs = mutableListOf(Pan123Breadcrumb("根目录", "0"))
-        if (fileId != "0" && label != null) crumbs.add(Pan123Breadcrumb(label, fileId))
-        return crumbs
     }
 
     // endregion

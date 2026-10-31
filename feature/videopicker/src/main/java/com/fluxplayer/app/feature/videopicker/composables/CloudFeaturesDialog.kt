@@ -48,6 +48,7 @@ import com.fluxplayer.app.core.data.cloud.CloudShareOptions
 import com.fluxplayer.app.core.data.cloud.CloudShareSession
 import com.fluxplayer.app.core.data.cloud.CloudSpace
 import com.fluxplayer.app.core.data.cloud.CloudUploadSource
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.cloud.accountUsage
 import com.fluxplayer.app.core.data.cloud.listSpace
 import com.fluxplayer.app.core.data.cloud.listSpaces
@@ -75,6 +76,9 @@ fun CloudFeaturesDialog(
     onDismiss: () -> Unit,
     isLoggedIn: Boolean = true,
     action: CloudFeatureAction = if (isLoggedIn) CloudFeatureAction.Create else CloudFeatureAction.Import,
+    /** 外部（如剪贴板）给出的分享链接，打开即预填。 */
+    initialShareLink: String? = null,
+    initialSharePassword: String? = null,
 ) {
     if (action == CloudFeatureAction.Search) {
         CloudSearchDialog(features, onPlay, onDismiss)
@@ -85,7 +89,15 @@ fun CloudFeaturesDialog(
     val tvService = remember(context) { UcTvService(context) }
     var showTvAuthorization by remember { mutableStateOf(false) }
     var tvAuthorized by remember { mutableStateOf(tvService.isAuthorized()) }
-    val playbackPreferences = remember(context) { context.getSharedPreferences("quark", Context.MODE_PRIVATE) }
+    // 播放偏好按来源 + 账号存放，和播放链路读取的偏好文件保持一致（旧版写在明文 "quark" 里的值回填一次）
+    val playbackPreferences = remember(context, features.provider) {
+        val scoped = context.cloudPreferences(features.provider, Context.MODE_PRIVATE)
+        if (features.provider == "quark" && !scoped.contains("prefer_original_playback")) {
+            val legacy = context.getSharedPreferences("quark", Context.MODE_PRIVATE).getBoolean("prefer_original_playback", false)
+            if (legacy) scoped.edit().putBoolean("prefer_original_playback", true).apply()
+        }
+        scoped
+    }
     var preferOriginal by remember { mutableStateOf(playbackPreferences.getBoolean("prefer_original_playback", false)) }
     var mode by remember { mutableStateOf(if (action == CloudFeatureAction.Create) "create" else if (action == CloudFeatureAction.Spaces) "spaces" else "import") }
     var showSearch by remember { mutableStateOf(false) }
@@ -98,10 +110,10 @@ fun CloudFeaturesDialog(
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var title by remember { mutableStateOf("分享文件") }
     var password by remember { mutableStateOf("") }
-    var sharePassword by remember { mutableStateOf("") }
+    var sharePassword by remember { mutableStateOf(initialSharePassword.orEmpty()) }
     var expiry by remember { mutableStateOf<Int?>(null) }
     var createdShare by remember { mutableStateOf<CloudCreatedShare?>(null) }
-    var shareLink by remember { mutableStateOf("") }
+    var shareLink by remember { mutableStateOf(initialShareLink.orEmpty()) }
     var session by remember { mutableStateOf<CloudShareSession?>(null) }
     var remoteFiles by remember { mutableStateOf(emptyList<CloudRemoteFile>()) }
     var path by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
@@ -174,6 +186,9 @@ fun CloudFeaturesDialog(
 
     val personalFiles = remember(currentItems) { currentItems.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size) } }
     val shownFiles = if (mode == "create") personalFiles else remoteFiles
+    // 夸克/UC 登录态可直连分享文件，其它情况仍走「转存后播放/下载」
+    val directShareEnabled = features.provider in setOf("quark", "uc") && isLoggedIn
+    val sharePlayFragment = if (features.provider == "uc") "#ucPlay=true#" else "#quarkPlay=true#"
 
     fun download(url: String, file: CloudRemoteFile) {
         val host = Uri.parse(url).host.orEmpty()
@@ -259,7 +274,7 @@ fun CloudFeaturesDialog(
                     Switch(preferOriginal, {
                         preferOriginal = it
                         playbackPreferences.edit().putBoolean("prefer_original_playback", it).apply()
-                        com.fluxplayer.app.core.common.CloudPlaylistCache.clearResolvedUrls("quark")
+                        com.fluxplayer.app.core.common.CloudPlaylistCache.clearResolvedUrls(features.provider)
                     })
                 }
             } else {
@@ -354,10 +369,10 @@ fun CloudFeaturesDialog(
                                     configuringShare = true
                                 } else {
                                     runOperation {
-                                        features.saveShare(checkNotNull(session), remoteFiles.filter { it.id in selected }, target)
+                                        val confirmed = features.saveShareConfirmed(checkNotNull(session), remoteFiles.filter { it.id in selected }, target)
                                         selected = emptySet()
-                                        message = "转存完成"
                                         onRefresh()
+                                        message = if (confirmed) "转存完成" else "已提交转存，目录索引稍后更新，请稍后刷新查看"
                                     }
                                 }
                             },
@@ -402,15 +417,30 @@ fun CloudFeaturesDialog(
                             }
                             if (!file.directory && mode == "import") {
                                 if (isLoggedIn) {
-                                    actions += (if (media) "转存并播放" else "转存并下载") to {
+                                    val label = if (media) {
+                                        if (directShareEnabled) "播放" else "转存并播放"
+                                    } else {
+                                        if (directShareEnabled) "下载" else "转存并下载"
+                                    }
+                                    actions += label to {
                                         runOperation {
-                                            val (id, url) = features.transferAndResolve(checkNotNull(session), file, target, forPlayback = media)
-                                            onRefresh()
-                                            if (media) {
-                                                val uri = Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
-                                                onPlay(uri, file.name)
+                                            val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
+                                            if (source != null) {
+                                                if (media) {
+                                                    onPlay(Uri.parse(source.url + sharePlayFragment), file.name)
+                                                } else {
+                                                    download(source.url, file)
+                                                }
                                             } else {
-                                                download(url, file)
+                                                val (id, url) = features.transferAndResolve(checkNotNull(session), file, target, forPlayback = media)
+                                                onRefresh()
+                                                if (media) {
+                                                    val uri = Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
+                                                    onPlay(uri, file.name)
+                                                } else {
+                                                    download(url, file)
+                                                }
+                                                if (directShareEnabled) message = "直链不可用，已转存后${if (media) "播放" else "下载"}"
                                             }
                                         }
                                     }
@@ -439,19 +469,29 @@ fun CloudFeaturesDialog(
             historyScope = if (mode == "import") "share:${checkNotNull(session).id}" else "space:${checkNotNull(space).id}",
             readDirectory = { directory -> if (mode == "import") features.listShare(checkNotNull(session), directory) else features.listSpace(checkNotNull(space), directory) },
             canAccessFiles = mode != "import" || isLoggedIn,
-            playLabel = if (mode == "import") "转存并播放" else "播放",
-            downloadLabel = if (mode == "import") "转存并下载" else "下载",
+            playLabel = if (mode == "import" && !directShareEnabled) "转存并播放" else "播放",
+            downloadLabel = if (mode == "import" && !directShareEnabled) "转存并下载" else "下载",
             resolvePlay = { file ->
                 if (mode == "import") {
-                    val (id, _) = features.transferAndResolve(checkNotNull(session), file, target)
-                    onRefresh()
-                    Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
+                    val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
+                    if (source != null) {
+                        Uri.parse(source.url + sharePlayFragment)
+                    } else {
+                        val (id, _) = features.transferAndResolve(checkNotNull(session), file, target)
+                        onRefresh()
+                        Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
+                    }
                 } else {
                     features.spaceFileUri(checkNotNull(space), file)
                 }
             },
             resolveDownload = { file ->
-                if (mode == "import") features.transferAndResolve(checkNotNull(session), file, target, forPlayback = false).second.also { onRefresh() } else features.resolveSpaceFile(checkNotNull(space), file)
+                if (mode == "import") {
+                    val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
+                    source?.url ?: features.transferAndResolve(checkNotNull(session), file, target, forPlayback = false).second.also { onRefresh() }
+                } else {
+                    features.resolveSpaceFile(checkNotNull(space), file)
+                }
             },
         )
     }

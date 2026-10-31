@@ -1,749 +1,214 @@
 # 123 云盘（pan123）接口文档
 
-> 适用范围：Flux Player `pan123` 云盘模块
-> 文档生成时间：2026-08-31（2026-09-01 重建）
-> 代码基线：`core/data/.../pan123/`、`core/data/.../cloud/CloudUriResolver.kt`、`feature/videopicker/.../pan123/`
-
----
+> 对齐 wenxi `lib/data/providers/pan123.dart` 后的现状（2026-10-31）：只剩一条 Web 通道。
+> 代码基线：`core/data/.../pan123/`、`core/data/.../cloud/`、`feature/videopicker/.../pan123/`
 
 ## 0. 一句话概览
 
-Flux Player 的 123 云盘模块**没有使用官方 OpenAPI**，而是复刻了 **123 云盘 Android 客户端 v3.1.3 的私有协议**（部分逻辑 1:1 移植自「海阔视界」的 `main.js`）。核心特征：
-
-- **双 API 域**：Android 端 API（`api.123278.com/api`）+ Web 端 API（`api.123278.com/b/api`）
-- **端点动态下发**：大部分接口地址不硬编码，由 `apigate.123795.com` 的 `getconfig` 接口下发的 `interfaceapi` 映射表决定
-- **播放双通道**：`getVideoPlayInfo` 拿多清晰度（原画 + 转码），`fileDownloadInfo` + HEAD 重定向拿 CDN 直链，互为兜底
-- **Referer 靠解密**：CDN 直链的 `ref` 查询参数是 AES-CBC 加密的，解密后才是真正的 `Referer`
-
----
+全部业务接口都打 `https://yun.123pan.cn/b/api`，带 `auth-key`/`auth-value` 签名与 `loginuuid`；
+登录走 `user.123pan.cn`，下载信息走同域 `/api/file/download_info`，转存走分享节点上的
+`mshare.123pan.cn` 任务接口。**不再有 `apigate.123795.com` 的 Android 配置通道**，也没有第二套设备头。
 
 ## 1. 模块地图
 
-```
-core/data/src/main/java/com/fluxplayer/app/core/data/pan123/
-├── Pan123ApiClient.kt        ★ 全部接口实现（860 行）
-├── Pan123AuthProvider.kt      播放鉴权状态单例（给 ExoPlayer 注入 header）
-├── Pan123FileItem.kt          网盘文件/文件夹模型
-├── Pan123ListResult.kt        列表结果包装
-├── Pan123ShareFileItem.kt     分享链接内文件模型
-├── Pan123ShareListing.kt      分享列表结果
-├── Pan123UserInfo.kt          用户信息模型
-├── VideoPlayResult.kt         多清晰度播放结果
-├── DownloadInfo.kt            下载直链信息
-└── LoginResult.kt             登录结果
-
-core/data/src/main/java/com/fluxplayer/app/core/data/
-├── BaseCloudApiClient.kt      请求基类（executeRequest / buildUrl）
-├── CloudHttpClient.kt         共享 OkHttp 实例
-└── cloud/CloudUriResolver.kt  ★ 播放链解析（resolvePan123）
-
-feature/videopicker/.../pan123/
-├── Pan123BrowserViewModel.kt  ★ UI 层调用入口（登录/浏览/下载/转存）
-├── Pan123BrowserUiState.kt    UI 状态
-└── Pan123BrowserTabContent.kt Compose 界面
-
-core/common/
-├── Pan123FallbackCache.kt     HLS 兜底 URL 缓存
-├── CloudPlayHeaders.kt        CDN 域名 → 播放 header 注册表
-├── CloudPlaylistCache.kt      解析后 URL / 文件元数据缓存
-└── VideoQualityCache.kt       清晰度选项缓存
-```
-
-**依赖关系**：`Pan123BrowserViewModel` → `Pan123ApiClient`（浏览/下载/转存）+ `CloudUriResolver`（播放）；`CloudUriResolver` → `Pan123ApiClient`（播放链）。
-
----
+| 文件 | 职责 |
+|---|---|
+| `core/data/.../pan123/Pan123ApiClient.kt` | 全部 HTTP 接口、签名、会话续期、限流 |
+| `core/data/.../pan123/Pan123WebSignature.kt` | `auth-key`/`auth-value` 生成（CRC32 + 分钟表） |
+| `core/data/.../pan123/Pan123DownloadResolver.kt` | 下载包装地址解包 + 重定向跟随 |
+| `core/data/.../pan123/Pan123AuthProvider.kt` | 播放时的 Referer/UA 注入（按账号隔离） |
+| `core/data/.../pan123/Pan123ListResult.kt` | 分页结果与 `PAGE_SIZE(100)`、游标可用性判定 |
+| `core/data/.../cloud/CloudShareGateway.kt` | 分享会话（打开/列目录/转存），123 走 `Pan123ShareGateway` |
+| `core/data/.../cloud/CloudProviderFeatures.kt` | 上传、创建分享、搜索、批量管理、账号容量 |
+| `core/data/.../cloud/CloudListGate.kt` | 列表读的统一限流队列（429 退避重放） |
+| `feature/videopicker/.../pan123/Pan123BrowserViewModel.kt` | 浏览页状态：目录、排序、下载、账号 |
+| `feature/videopicker/.../pan123/Pan123BrowserTabContent.kt` | Compose UI + 通用面板接线 |
 
 ## 2. 基础设施
 
-### 2.1 三个 Base URL
+### 2.1 Base URL 一览
 
-| 常量 | 值 | 用途 |
-|---|---|---|
-| `CONFIG_URL` | `https://apigate.123795.com/getconfig-api/v1/getconfig?platform=android&version=313&channel=1003&env=` | 下发接口地址映射表 |
-| `WEB_API_BASE` | `https://api.123278.com/b/api` | Web 端接口（目前只有列目录走这里） |
-| `API_BASE` | `https://api.123278.com/api` | Android 端硬编码兜底端点 |
-
-> 文件位置：`Pan123ApiClient.kt:28-30`
-
-### 2.2 动态端点（getconfig）
-
-`loadConfig()` 请求 `CONFIG_URL`，取 `data` 字段作为配置缓存，之后所有接口通过 `apiEndpoint(key)` 从 `data.interfaceapi` 里取真实 URL。
-
-**代码中用到的 key 清单**：
-
-| config key | 对应调用方法 | 失败时的兜底 |
-|---|---|---|
-| `login` | `login()` | 无（直接抛错） |
-| `fileDownloadInfo` | `getFileDownloadUrl()` / `getFileDownloadInfo()` | 无 |
-| `getVideoPlayInfo` | `getVideoPlayInfo()` | 无 |
-| `modifyFileName` | `renameFile()` | 无 |
-| `recycleDeleteFile` | `trashFile()` | `$API_BASE/file/trash` |
-| `getUserInfo` | `getUserInfo()` | 无 |
-| `shareFileDetails` | `listShareFiles()` | 无 |
-| `copySaveFiles` | `copySaveFiles()` | 无 |
-
-**缓存策略**（`Pan123ApiClient.kt:33-35, 128-157`）：
-- 静态 `companion object` 变量，**所有 `Pan123ApiClient` 实例共享**
-- TTL **10 分钟**
-- 用 `Mutex` + 双重检查锁防并发重复请求
-- `setToken(null/blank)` 会连带清空 config 缓存
-
-> ⚠️ 注意：如果 `getconfig` 挂了，几乎所有接口都会抛 `IllegalStateException: Config not loaded`。这是 123 云盘的**单点依赖**。
-
-### 2.3 两套请求头
-
-**Android 端头**（`buildHeaders()`，`Pan123ApiClient.kt:172`）—— 用于 `apiPost` / `apiGet`：
-
-| Header | 值 |
+| 用途 | URL |
 |---|---|
-| `authorization` | `Bearer <token>`（仅已登录时） |
-| `x-channel` | `1003` |
-| `user-agent` | `123pan/v3.1.3(Android_10;Xiaomi)` |
-| `content-type` | `application/json; charset=UTF-8` |
-| `osversion` | 随机 `Android_13/14/15/16` |
-| `loginuuid` | 随机 UUID（去横线，实例级，构造时生成） |
-| `platform` | `android` |
-| `devicetype` | 随机设备型号（19 款小米/红米机型之一） |
-| `devicename` | `Xiaomi` |
-| `host` | `www.123pan.com` |
-| `app-version` | `313` |
-| `x-app-version` | `3.1.3` |
+| 业务（列表/分享/用户/文件操作） | `https://yun.123pan.cn/b/api` |
+| 下载信息 | `https://yun.123pan.cn/api/file/download_info` |
+| 登录 | `https://user.123pan.cn/api/user/sign_in` |
+| 转存任务 | `https://{node}.mshare.123pan.cn/b/api/restful/goapi/v1/file/copy/save` |
 
-**Web 端头**（`buildWebHeaders()`，`Pan123ApiClient.kt:189`）—— 用于 `webGet`：
+### 2.2 请求头（唯一一套）
 
-| Header | 值 |
-|---|---|
-| `authorization` | `Bearer <token>` |
-| `content-type` | `application/json; charset=UTF-8` |
-| `platform` | `web` |
-| `app-version` | `3` |
-| `Referer` | `https://yun.123pan.cn/` |
+```
+authorization: Bearer <token>
+content-type: application/json; charset=UTF-8
+User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) ... Chrome/127.0.0.0 Safari/537.36
+Accept: application/json, text/plain, */*
+platform: web
+app-version: 3
+Referer: https://yun.123pan.cn/
+auth-key / auth-value / loginuuid
+```
 
-> **设备指纹随机化**：`uuid` / `deviceType` / `osVersion` 在 `Pan123ApiClient` **构造时**随机生成（`Pan123ApiClient.kt:104-106`）。而 `Pan123BrowserViewModel` 与 `CloudUriResolver` 各自 `new` 一个实例 → **同一会话内浏览和播放用的设备指纹可能不同**。
+`loginuuid` 首次启动写入 `pan123` 偏好（`login_uuid`），后续固定复用。
 
-### 2.4 HTTP 客户端
+### 2.3 签名（`Pan123WebSignature`）
 
-`CloudHttpClient.DEFAULT`（`CloudHttpClient.kt:8-14`）：
-- 连接 10s / 读 15s / 写 10s
-- `followRedirects = true`（**关键**：`resolveDownloadUrlViaHead` 依赖它跟随 302）
-- 共享 `GlobalCookieJar`、连接池 10 个 / 10 分钟
+- 分钟串 = UTC 时间 + 57600 秒（+16h），格式 `yyyyMMddHHmm`；
+- 逐位映射表 `adefghlmyijnopkqrstubcvwsz` 后取 CRC32（十六进制小写）作为 `auth-key`；
+- `auth-value = "{epochSeconds}-{nonce}-{crc32(ts|nonce|path|web|3|key)}"`，`path` 是接口路径不含域名。
 
-请求执行统一走 `BaseCloudApiClient.executeRequest()`：非 2xx 直接抛 `HTTP {code} from {url}`，空响应体抛 `Empty response`。
+### 2.4 限流
 
----
+- 列表读（目录 + 分享）共用 `CloudListGate(600ms)`；
+- 429 或业务码 `100011` → `CloudRateLimitException`，gate 按 2s / 5s 退避**重放同一页，最多两次**；
+  服务端 `Retry-After`（秒数或 HTTP 日期）更长时以它为准，同时把基础间隔抬到 ≥1s；
+- 写操作（删除/移动/转存/创建分享）**不重放**，直接报错给 UI。
 
-## 3. 认证与登录
+## 3. 认证
 
 ### 3.1 凭据存储
 
-`SharedPreferences` 名为 **`pan123`**（`Pan123BrowserViewModel.kt:63`）：
+`SharedPreferences("pan123")`，敏感字段经 `getSecret`/`putSecret` 加密：`passport`、`password`、
+`token`、`previous_token`、`user_id`、`login_uuid`、`refresh_token_expire_time`、`auto_login_blocked`。
 
-| Key | 类型 | 说明 |
-|---|---|---|
-| `token` | String | 登录 token（不含 `Bearer ` 前缀） |
-| `passport` | String | 手机号（仅账号密码登录时存） |
-| `password` | String | 密码（仅账号密码登录时存） |
-| `refresh_token_expire_time` | Long | 过期时间戳（秒） |
-| `lastClipboardShareHash` | String | 剪贴板分享链接去重哈希 |
+### 3.2 登录入口
 
-### 3.2 三种登录入口
+| 方式 | 说明 |
+|---|---|
+| 账号密码 | `POST /api/user/sign_in`，body `{passport, password, remember:false}`，**不跟随重定向** |
+| 导入 Token | UI 要求 `Bearer ` 前缀，导入后用 `getUserInfo` 独立校验，不借用旧密码 |
+| 自动续登 | JWT `exp` 剩余 60s 内触发，用已存账号密码重新登录；失败置 `auto_login_blocked` |
 
-| 入口 | 方法 | 触发时机 |
-|---|---|---|
-| 账号密码登录 | `login(passport, password)` | 用户手动输入 / 自动重登 |
-| Token 登录 | `loginWithToken(token)` | 用户粘贴 `Bearer xxx` |
-| 自动恢复 | `autoLogin()` | ViewModel `init` 里调用 |
-
-**`autoLogin()` 决策流程**（`Pan123BrowserViewModel.kt:145-186`）：
-
-```
-token 非空?
-├─ 是 → 已过期(now > expire) 且 有账号密码?
-│        ├─ 是 → login(passport, password) 重新登录
-│        └─ 否 → setToken("Bearer $token")
-│                + 预热 loadConfig()（异步，写静态缓存）
-│                + 激活 Pan123AuthProvider
-│                + 注册 CDN header 后缀
-│                + 预填根目录缓存 → loadDirectory("0")
-└─ 否 → 有账号密码?
-         ├─ 是 → login(passport, password)
-         └─ 否 → 显示登录表单
-```
-
-### 3.3 登出
-
-`logout()`（`Pan123BrowserViewModel.kt:255-271`）依次做：
-1. `Pan123AuthProvider.clear()`
-2. `GlobalCookieJar.clearHost("api.123278.com" | "apigate.123795.com")`
-3. `apiClient.setToken("")` → 顺带清空静态 config 缓存
-4. `prefs.edit().clear()` 清空所有凭据
-5. 清空目录缓存 + `CloudDirectoryCache.clear(..., "pan123")`
-6. 重置 UI 状态与导航栈
-
-### 3.4 备份/恢复
-
-`BackupManager`（`BackupManager.kt:402-420`）读写同一份 SharedPreferences，字段为 `passport / password / token`，模型为 `Pan123BackupConfig`。
-
----
+会话安全：`CloudSessionFence` 版本号防止「登出后迟到的 token 写回」；`loginVerified` 会核对返回
+`uid` 与本地 `user_id` 是否一致。
 
 ## 4. 接口清单
 
-### 4.1 总表
-
-| # | 方法 | HTTP | 端点 | 请求头组 | 用 config key |
-|---|---|---|---|---|---|
-| 1 | `loadConfig` | GET | `apigate.123795.com/getconfig-api/v1/getconfig` | 无自定义 | — |
-| 2 | `login` | POST | config: `login` | Android | ✅ |
-| 3 | `listFiles` | GET | `api.123278.com/b/api/file/list/new` | **Web** | ❌ |
-| 4 | `getVideoPlayInfo` | POST | config: `getVideoPlayInfo` + query | Android | ✅ |
-| 5 | `getFileDownloadInfo` | POST | config: `fileDownloadInfo` | Android | ✅ |
-| 6 | `getFileDownloadUrl` | POST | config: `fileDownloadInfo` | Android | ✅ |
-| 7 | `createFolder` | POST | `api.123278.com/api/file/upload_request` | Android | ❌ |
-| 8 | `renameFile` | POST | config: `modifyFileName` | Android | ✅ |
-| 9 | `moveFile` | POST | `api.123278.com/api/file/mod_pid` | Android | ❌ |
-| 10 | `copyFile` | POST | `api.123278.com/api/restful/goapi/v1/file/copy/async` | Android | ❌ |
-| 11 | `trashFile` | POST | config: `recycleDeleteFile` | Android | ✅ |
-| 12 | `getUserInfo` | GET | config: `getUserInfo` | Android | ✅ |
-| 13 | `listShareFiles` | GET | config: `shareFileDetails` + query | Android | ✅ |
-| 14 | `copySaveFiles` | POST | config: `copySaveFiles` | Android | ✅ |
-
-> 第 10 项 `copyFile` 目前**无任何调用方**（死代码）。
-
----
-
-### 4.2 逐个接口详解
-
-#### 1) `loadConfig()` — 拉取接口映射表
-
-```
-GET https://apigate.123795.com/getconfig-api/v1/getconfig
-    ?platform=android&version=313&channel=1003&env=
-```
-
-- **返回**：`{ data: { interfaceapi: { login: "...", getVideoPlayInfo: "...", ... } } }`
-- **成功判定**：HTTP 200 且能解析出 `data`
-- **副作用**：写入静态缓存 `cachedConfig` + `configTimestamp`
-
----
-
-#### 2) `login(passport, password)` — 账号密码登录
-
-```
-POST {config.interfaceapi.login}
-Headers: Android 组（此时无 authorization）
-Body: { "passport": "<手机号>", "password": "<密码>", "type": 1 }
-```
-
-**响应**：
-```json
-{ "message": "success", "data": { "token": "eyJ...", "refresh_token_expire_time": 1234567890 } }
-```
-
-- **成功判定**：`message == "success"` 且 `data.token` 非空
-- **副作用**：`authToken = "Bearer $token"`
-- **返回**：`LoginResult(token, refreshTokenExpireTime)`
-
-> 代码位置：`Pan123ApiClient.kt:257-281`
-
----
-
-#### 3) `listFiles(...)` — 列目录（**唯一走 Web API 的接口**）
-
-```
-GET https://api.123278.com/b/api/file/list/new
-    ?driveId=0&limit=100&page={page}&orderBy={orderBy}&orderDirection={orderDirection}
-    &parentFileId={parentFileId}&trashed=false&SearchData={searchData}
-    &OnlyLookAbnormalFile=0&event=homeListFile&operateType=1
-    &inDirectSpace=false&fileCategory=0&isSearchOrder=false
-Headers: Web 组
-```
-
-**为什么用 Web API**：Web 版的 `DownloadUrl` 字段带 `trade_key=123pan-thumbnail` 缩略图参数，Android 版没有。
-
-**响应**：
-```json
-{
-  "code": 0,
-  "data": {
-    "InfoList": [
-      {
-        "FileId": 12345678, "FileName": "movie.mkv",
-        "Type": 0,                  // 1=文件夹, 0=文件
-        "Size": 4294967296, "Category": 4,
-        "Etag": "abc...", "S3KeyFlag": "...",
-        "DownloadUrl": "https://...", "Thumbnail": "",
-        "CreateAt": "2026-01-01 12:00:00", "TrashedAt": "", "StarredStatus": 0
-      }
-    ]
-  }
-}
-```
-
-- **成功判定**：`code == 0`
-- **缩略图提取规则**：优先 `Thumbnail`，否则若 `DownloadUrl` 含 `trade_key=123pan-thumbnail` 就用它，否则 `null`
-- **分页**：`page` 递增；`Pan123ListResult.nextCursor` **恒为 `null`**（该字段属于分享接口的游标语义），`hasMore` 只依据 `items.size >= 100`（`Pan123ListResult.PAGE_SIZE`）
-- **搜索**：`searchData` 非空即为全局搜索，此时 `parentFileId` 固定 `"0"`
-
-> ⚠️ **踩坑警告（2026-10-05 已修复）**：`page` 必须**小写**。服务端对小写 `page` /大写 `Page` 区分对待，只认小写。
-> 历史上曾误用分享接口（第13 节）的 `Page` + `next=0` 参数组合，大写 `Page` 被服务端**静默忽略**（不报错），
-> 导致 `page=2` 仍返回第 1 页数据；叠加 `hasMore` 依赖 `nextCursor` 后，「加载更多」表现为
-> **转圈 → 列表不动 → 直接提示没有更多**。
-> 回归测试见 `core/data/src/androidTest/.../Pan123PaginationTest.kt`（androidTest，需真机/模拟器）。
-> **切勿**把 `Page`/`next` 与本接口混用。
-
-> 代码位置：`Pan123ApiClient.kt:288-360`
-
----
-
-#### 4) `getVideoPlayInfo(item)` — 获取多清晰度播放地址 ★
-
-```
-POST {config.interfaceapi.getVideoPlayInfo}?etag={etag}&size={size}
-Headers: Android 组
-Body: 无（GET 语义但用 POST 发送）
-```
-
-**响应**：
-```json
-{
-  "code": 0,
-  "data": {
-    "url": "https://cdn.../original.mp4",
-    "video_play_info": [
-      { "resolution": "1080P", "url": "https://.../1080.m3u8" },
-      { "resolution": "720P",  "url": "https://.../720.m3u8" }
-    ]
-  }
-}
-```
-
-**解析结果 `VideoPlayResult`**：
-
-| 顺序 | URL 来源 | 标签 |
-|---|---|---|
-| 第 1 个 | `data.url` | 固定 `"原画"` |
-| 第 2..N 个 | `data.video_play_info[i].url` | `resolution` 字段，缺失则 `"转码{i+1}"` |
-
-- **成功判定**：`data != null` 且至少解析出一个非空 URL
-- **容错**：`video_play_info` 逐条 try-catch，单条 url 为空或解析失败只 `continue` 跳过，不破坏整链
-- **必须参数**：`etag` 和 `size`（来自列表接口的元数据缓存）
-
-> 代码位置：`Pan123ApiClient.kt:391-458`
-
----
-
-#### 5) `getFileDownloadInfo(item)` — 获取下载信息（完整请求体）
-
-```
-POST {config.interfaceapi.fileDownloadInfo}
-Body: { "driveId": 0, "etag": "...", "fileId": 123, "s3keyFlag": "...",
-        "FileName": "...", "Size": 123, "type": 0 }
-```
-
-**响应**：`{ data: { DownloadUrl, fileName, size } }`
-**成功判定**：`data.DownloadUrl` 非空
-
-> 代码位置：`Pan123ApiClient.kt:463-500`
-
----
-
-#### 6) `getFileDownloadUrl(item)` — 获取下载直链（精简版）
-
-与 #5 **同一端点**，但请求体少了 `FileName` / `Size`（大写）。直接返回 `data.DownloadUrl` 字符串。
-
-> ⚠️ 两个方法功能重叠，`getFileDownloadUrl` 仅用于 `CloudUriResolver` 的**最后兜底**。
-> 代码位置：`Pan123ApiClient.kt:354-385`
-
----
-
-#### 7) `createFolder(name, parentFileId)` — 创建文件夹
-
-```
-POST https://api.123278.com/api/file/upload_request
-Body: { "driveId": 0, "parentFileId": "...", "duplicate": 1, "NotReuse": true,
-        "etag": "", "fileName": "...", "size": 0, "type": 1 }
-```
-
-- **成功判定**：无（**恒返回 `true`**）
-- 端点用的是上传申请接口 + `type: 1`，这是复刻客户端行为
-
-> 代码位置：`Pan123ApiClient.kt:541-556`
-
----
-
-#### 8) `renameFile(fileId, newName)` — 重命名
-
-```
-POST {config.interfaceapi.modifyFileName}
-Body: { "driveId": 0, "fileName": "<newName>", "fileId": 123 }
-```
-
-- **成功判定**：`message == "ok"`
-
-> 代码位置：`Pan123ApiClient.kt:558-568`
-
----
-
-#### 9) `moveFile(fileId, parentFileId)` — 移动
-
-```
-POST https://api.123278.com/api/file/mod_pid
-Body: { "fileIdList": [ { "FileId": 123 } ], "parentFileId": "<目标目录 id>" }
-```
-
-- **成功判定**：无（恒 `true`）
-
-> 代码位置：`Pan123ApiClient.kt:570-580`
-
----
-
-#### 10) `copyFile(...)` — 复制（**未被调用**）
-
-```
-POST https://api.123278.com/api/restful/goapi/v1/file/copy/async
-Body: { "fileList": [{ fileId, size, etag, type, parentFileId, fileName }],
-        "targetFileId": "<目标 id 字符串>" }
-```
-
-> 代码位置：`Pan123ApiClient.kt:582-602`
-
----
-
-#### 11) `trashFile(items)` — 删除到回收站
-
-```
-POST {config.interfaceapi.recycleDeleteFile}      // 兜底: /api/file/trash
-Body: { "driveId": 0, "fileTrashInfoList": [ <列表接口返回的完整原始 JSONObject> ],
-        "operation": true }
-```
-
-- **成功判定**：`message == "ok"`（**严格**，其他一律抛异常）
-- ⚠️ **关键坑（代码注释已写明）**：
-  1. `fileTrashInfoList` 必须提交列表接口返回的**完整原始对象**（含 `Pid` / `Status` / `Category` / `CreateAt` 等全部字段）。只拼部分字段会出现「**返回成功但实际没删**」
-  2. `FileId` / `Size` 等数值字段**必须保持 JSON number 类型**，不能序列化成字符串
-  - 这也是 `Pan123FileItem` 里保留 `raw: JSONObject?` 字段的唯一原因（`Pan123FileItem.kt:18-23`）
-- 无 `raw` 时的兜底构造会尝试 `fileId.toLongOrNull() ?: fileId` 保数值类型
-
-> 代码位置：`Pan123ApiClient.kt:617-660`
-
----
-
-#### 12) `getUserInfo()` — 账号信息
-
-```
-GET {config.interfaceapi.getUserInfo}
-```
-
-**响应字段映射**：
-
-| 模型字段 | JSON 路径 |
-|---|---|
-| `nickname` | `data.Nickname` |
-| `uid` | `data.UID` |
-| `spaceUsed` | `data.SpaceUsed` |
-| `spacePermanent` | `data.SpacePermanent` |
-| `isVip` | `data.Vip` |
-| `headImage` | `data.HeadImage` |
-| `vipDesc` | `data.UserVipDetailInfos[0].VipDesc` |
-| `vipTimeDesc` | `data.UserVipDetailInfos[0].TimeDesc` |
-
-> 代码位置：`Pan123ApiClient.kt:666-685`
-
----
-
-#### 13) `listShareFiles(shareKey, sharePwd, parentFileId)` — 读取分享链接内容
-
-```
-GET {config.interfaceapi.shareFileDetails}
-    ?Page=1&limit=100&next=-1&ParentFileId={parentFileId}
-    &shareKey={shareKey}&SharePwd={sharePwd}
-    &orderBy=update_time&orderDirection=desc
-```
-
-- **成功判定**：`code == 0`
-- 返回 `data.InfoList` → `List<Pan123ShareFileItem>`，`total` 取 `data.total`
-
-**分享链接解析** `parseShareUrl()` 支持两种格式：
-
-| 格式 | 示例 | shareKey | pwd |
+| 接口 | 方法 | 路径 | 备注 |
 |---|---|---|---|
-| 短链 | `https://123865.com/s/u9izjv-SYpOv?pwd=Qiye` | `u9izjv-SYpOv` | `Qiye`（无 `pwd` 参数为 null） |
-| mshare | `https://1840976528.mshare.123pan.cn/123pan/cHCOTd-jVoM` | `cHCOTd-jVoM` | `null` |
+| `listFiles` | GET | `/b/api/file/list/new` | 目录分页，见 §4.1 |
+| `getFileDownloadInfo` | POST | `/api/file/download_info` | 播放/下载唯一取链入口 |
+| `getUserInfo` | GET | `/b/api/user/info` | 含配额与 VIP |
+| `createFolder` | POST | `/b/api/file/upload_request` | `type=1, size=0` |
+| `renameFile` | POST | `/b/api/file/rename` | |
+| `moveFile(s)` | POST | `/b/api/file/mod_pid` | 批量用 `fileIdList` |
+| `trashFile` | POST | `/b/api/file/trash` | 提交列表**原始完整对象** |
+| `listShareFiles` | GET | `/b/api/share/get` | `Page` 分页，见 §5 |
+| `copySaveFiles` | POST | `{node}.mshare.../copy/save` | 任务轮询，见 §5 |
 
-> 代码位置：`Pan123ApiClient.kt:740-819`
+`featureRequest(path, body)` 是所有写操作的统一入口（自动拼 `WEB_API_BASE` 并校验 `code ∈ {0,200}`）。
 
----
-
-#### 14) `copySaveFiles(shareKey, sharePwd, files, targetFolderId)` — 转存
-
-```
-POST {config.interfaceapi.copySaveFiles}
-Body:
-{
-  "share_key": "<key>", "share_pwd": "<pwd>",
-  "file_list": [ { "drive_id": 0, "etag": "...", "file_id": "...",
-                   "file_name": "...", "parent_file_id": "<目标目录>",
-                   "size": 0, "type": 0 } ],
-  "current_level": 1, "event": "transfer"
-}
-```
-
-- **成功判定**：`code == 0`
-- `files` 为空直接抛 `IllegalArgumentException`
-
-> 代码位置：`Pan123ApiClient.kt:821-858`
-
----
-
-## 5. 播放链路（最重要）
-
-### 5.1 整体时序
+### 4.1 `listFiles`
 
 ```
-用户点击视频
-    │
-    ▼
-Pan123BrowserViewModel.resolveVideoUri()
-    │  cloud://pan123/{fileId}
-    ▼
-CloudUriResolver.resolve(uri)
-    │  ① CloudPlaylistCache 缓存命中?
-    │     └─ 命中且缺失清晰度选项 → 后台异步补缓存（不阻塞）
-    ▼
+GET /b/api/file/list/new?driveId=0&limit=100&page={page}&orderBy=&orderDirection=
+    &parentFileId=&trashed=false&SearchData=&OnlyLookAbnormalFile=0&event=homeListFile
+    &operateType=1&inDirectSpace=false&fileCategory=0&isSearchOrder=false[&next={cursor}]
+```
+
+- **`page` 必须小写**，大写 `Page` 属于分享接口，会被静默忽略（`bd5b07a` 真机踩坑：
+  page=2 仍返回第 1 页，表现为「加载更多」反复插同样内容）。
+- **不要在没有游标时发 `next=0`**：服务端会按游标从头开始，`page` 被架空。
+- 有真实游标时固定 `page=1` 只推进 `next`；没有游标时按 `page` 递增，靠 `items.size >= 100` 判断是否还有。
+- 页面大小 100（`Pan123ListResult.PAGE_SIZE`）。
+
+### 4.2 `trashFile`
+
+`fileTrashInfoList` 必须是列表接口返回的**完整原始对象**（`Pan123FileItem.raw`），只拼部分字段会
+「返回成功但实际没删」。`FileId`/`Size` 保持数值类型。
+
+### 4.3 缩略图
+
+`DownloadUrl` 的 `_24_24` 变体升级为 `_70_70` 并补 `trade_key=123pan-thumbnail&w=70&h=70`；
+已是 `trade_key=123pan-thumbnail` 的直接用；都没有时退回列表的 `Thumbnail` 字段。
+
+## 5. 分享链路
+
+### 5.1 链接解析（`parseShareUrl`）
+
+- 主机：`123pan.com|cn`、`123xxx.com|cn`（允许子域），路径 `/s/<key>`、`/123pan/<key>` 或 `sk=<key>`；
+- `*.mshare.123pan.cn/123pan/<key>`；
+- 提取码支持 `pwd=`/`password=`/`提取码：`/`访问码：`。
+
+### 5.2 列目录
+
+```
+GET /b/api/share/get?limit=100&next=0&orderBy=file_name&orderDirection=asc
+    &shareKey=&ParentFileId=&Page={page}[&SharePwd=]
+```
+
+`Page` 从 1 递增；响应 `data.Expired=true` 表示分享失效；`total` 缺失时按「本页未满 100」判定结束。
+
+### 5.3 转存
+
+节点来自 `S3KeyFlag` 前缀（`{node}-xxxx`），走：
+
+```
+POST https://{node}.mshare.123pan.cn/b/api/restful/goapi/v1/file/copy/save
+GET  https://{node}.mshare.123pan.cn/b/api/restful/goapi/v1/file/copy/save/get?taskID=
+```
+
+创建返回 `taskID` 后轮询（30 次 × 1s），`finished` / `status ∈ {2,3}` / `state=success` / 出现
+`newFileId` 视为完成。缺少 `S3KeyFlag` 直接报错；旧的 `/b/api/copySaveFiles` 兜底通道已删除。
+
+### 5.4 UI 入口
+
+分享浏览、转存、转存后播放/下载统一走通用 `CloudFeaturesDialog` 的 Import 模式
+（`CloudProviderFeatures.openShare → Pan123ShareGateway`）。123 Tab 只负责把剪贴板里的分享链接
+交给面板（`importRequest`），不再维护第二套分享弹窗。
+
+## 6. 播放链路
+
+```
 CloudUriResolver.resolvePan123(fileId)
-    │  ② 读 SharedPreferences("pan123").token → 空则失败
-    │  ③ new Pan123ApiClient(); setToken("Bearer $token")
-    │  ④ clearOtherProviders("pan123")  ← 清理其他网盘的 cookie/token，防串号
-    │  ⑤ 激活 Pan123AuthProvider；注册 CDN header 后缀
-    │     .123295.com / .123pan.cn（后续按实际 host 动态追加）
-    │  ⑥ 取 CloudPlaylistCache.getFileMetadata()（需 etag + size，缺一即失败）
-    │
-    ├─【并行】async A: resolveDownloadUrlViaHead(item)
-    │         └─ getFileDownloadInfo() → HEAD 跟随重定向 → 最终 CDN URL
-    │              副作用：解析 ref → AES 解密 → 设置 Pan123AuthProvider.referer
-    │                      按实际 host 后缀注册 CloudPlayHeaders
-    │
-    └─【并行】async B: getVideoPlayInfo(item)
-              └─ 原画 URL + 转码清晰度列表
-    │
-    ▼
-处理结果：
-    B 成功且有 URL?
-    ├─ 是 → 全部清晰度写入 VideoQualityCache
-    │       优先选「非 m3u8 / 非 /hls/」的 MP4 直链
-    │       同时若存在 HLS → Pan123FallbackCache.put(fileId, hlsUrl)
-    │       → return bestUrl
-    └─ 否 → getFileDownloadUrl() 兜底 → return dlUrl
-    │
-    ▼
-返回 URL + "#pan123Play=true#"  ← 供 PlayerService 识别错误回退
-    │
-    ▼
-CloudPlaylistCache.putResolvedUrl() → ExoPlayer 播放
+  → 取 CloudPlaylistCache 元数据（etag + size，缺一即失败）
+  → Pan123ApiClient.getResolvedDownloadInfo(item)
+      → POST /api/file/download_info  (driveId/etag/fileId/s3keyFlag/fileName/size/type)
+      → Pan123DownloadResolver.resolve(url)
+           · 解 base64 `params` 得到真实地址
+           · 跟随 301/302/303/307/308 与 JSON `data.redirect_url`，最多 5 跳
+           · 探测失败不否决播放，最终可读性交给播放器
+  → 注册 Referer / UA 到 CloudPlayHeaders
+  → 返回 `<url>#pan123Play=true#`
 ```
 
-> 代码位置：`CloudUriResolver.kt:182-307`
+- **只有「原画」一路直链**：`getVideoPlayInfo`（转码清晰度）已随配置通道一起删除，
+  `VideoQualityCache` 里 123 永远只有一条 `原画` 选项。
+- 播放请求头：`Referer: https://yun.123pan.cn/` + Chrome UA（`Pan123AuthProvider`）。
 
-### 5.2 播放错误 → HLS 自动回退
+## 7. 数据模型
 
-`PlayerService.onPlayerError()`（`PlayerService.kt:449-468`）：
-
-```
-URI 含 "#pan123Play=true#" 且 provider=="pan123"?
-    └─ Pan123FallbackCache.get(fileId) 有 HLS URL?
-        └─ 替换当前 MediaItem 的 URI 为 HLS URL + "#pan123Play=true#"
-           → prepare() → play()
-```
-
-**背景**：部分 MKV 容器元数据损坏（SeekHead 偏移 > 实际文件大小），ExoPlayer seek 时 CDN 返回 **416** → Source error。HLS 没有容器级 seek 问题，所以作为备用路径（见 `Pan123FallbackCache.kt:3-8`）。
-
-### 5.3 播放请求头注入
-
-`Pan123AuthProvider.getPlayHeaders()` 返回：
-
-| Header | 值 |
+| 模型 | 关键字段 |
 |---|---|
-| `Referer` | 默认 `https://yun.123pan.cn/`；解析出则替换为解密后的真实 Referer |
-| `User-Agent` | `123pan/v3.1.3(Android_10;Xiaomi)` |
-| `X-MF-PAN-RANGE` | `1` |
-
-`isActive == false` 时返回空 Map。
-
-**CDN 域名后缀注册点**（三处，略有不一致）：
-
-| 位置 | 注册的后缀 |
-|---|---|
-| `CloudUriResolver.resolvePan123():203-204` | `.123295.com`、`.123pan.cn` |
-| `CloudUriResolver.resolvePan123():251` | 按 HEAD 实际 host 动态算出的后缀 |
-| `Pan123BrowserViewModel` 登录/autoLogin（4 处） | `.123pan.cn`、`cjjd19.com` |
-
-> ⚠️ **不一致点**：ViewModel 注册的是 `cjjd19.com`（无点前缀，`CloudPlayHeaders.registerSuffix` 会自动补 `.`），而 Resolver 注册的是 `.123295.com`。两处 CDN 域名列表没对齐，值得统一。
-
----
-
-## 6. 下载链路
-
-`Pan123BrowserViewModel.downloadFile()`（`Pan123BrowserViewModel.kt:660-735`）：
-
-```
-① cachedFileItems 里按 fileId 找回 Pan123FileItem
-② 取直链（链式兜底）：
-     getFileDownloadInfo().url  →  列表自带的 fileItem.downloadUrl  →  报错
-③ resolveFinalDownloadUrl(url)：HEAD 跟随重定向拿最终 CDN URL
-④ buildDownloadHeaders(finalUrl)：
-     parseRefFromUrl() 提取 ref 参数
-       → decryptRef() AES 解密 → Referer
-       → 解密失败兜底 "https://yun.123pan.cn/"
-⑤ CloudDownloadRepository.download(url, fileName, headers, provider="pan123")
-```
-
-**下载头**（`buildDownloadHeaders`，`Pan123ApiClient.kt:708-734`）：
-
-| Header | 值 |
-|---|---|
-| `Referer` | AES 解密 `ref` 得到，失败兜底 `https://yun.123pan.cn/` |
-| `X-MF-PAN-RANGE` | `1` |
-| `User-Agent` | `123pan/v3.1.3(Android_10;Xiaomi)` |
-
----
-
-## 7. `ref` 参数的 AES 解密
-
-CDN 直链形如 `https://xxx.123295.com/...?ref=<cipher>&...`，`ref` 是加密的 Referer。
-
-**算法**（`Pan123ApiClient.kt:53-99`）：
-
-| 项 | 值 |
-|---|---|
-| 算法 | `AES/CBC/PKCS5Padding` |
-| 密钥 | `pXce-DF4m7FnlftioS2nwg==`（源码硬编码常量） |
-| IV | 密文字节的**前 16 字节** |
-| 密文 | 从第 16 字节到结尾 |
-| 编码 | URL-safe Base64（`-`→`+`，`_`→`/`），需补 `=` 到 4 的倍数 |
-
-```
-cipherText(Base64) → decode → [ IV(16B) | 密文 ] → AES 解密 → UTF-8 String = Referer
-```
-
-失败时兜底 `https://yun.123pan.cn/`，不抛异常。
-
----
-
-## 8. 数据模型
-
-### `Pan123FileItem`
-
-| 字段 | 类型 | 来源 |
-|---|---|---|
-| `fileId` | String | `FileId` |
-| `fileName` | String | `FileName` |
-| `type` | Int | `Type`（1=文件夹，0=文件） |
-| `size` | Long | `Size` |
-| `category` | Int | `Category` |
-| `etag` | String | `Etag` |
-| `s3keyFlag` | String | `S3KeyFlag` |
-| `downloadUrl` | String | `DownloadUrl` |
-| `createAt` / `trashedAt` | String | `CreateAt` / `TrashedAt` |
-| `starredStatus` | Int | `StarredStatus` |
-| `thumbnailUrl` | String? | `Thumbnail` 或从 `DownloadUrl` 推导 |
-| `raw` | JSONObject? | 列表返回的完整原始对象（删除接口必需） |
-
-**计算属性**：
-- `isDirectory` = `type == 1`
-- `isVideo` = 文件名匹配 `\.(mp4|mkv|avi|rmvb|mov|flv|wmv|webm|m4v|ts)$`（忽略大小写）
-- `isImage` = 匹配 `\.(jpg|jpeg|png|webp|gif|bmp)$`
-
-### 其他模型
-
-| 模型 | 字段 |
-|---|---|
-| `Pan123ListResult` | `items`、`nextCursor`（自己网盘**恒 null**，勿用于分页判断）；派生属性 `hasMore` = `items.size >= PAGE_SIZE(100)`；伴生常量 `PAGE_SIZE` |
-| `VideoPlayResult` | `urls: List<String>`、`names: List<String>`（下标一一对应） |
-| `DownloadInfo` | `url`、`fileName`、`size`、`headers`（当前实现未填充） |
-| `LoginResult` | `token`、`refreshTokenExpireTime`（秒级时间戳） |
-| `Pan123UserInfo` | 见 §4.2 #12 |
-| `Pan123ShareFileItem` | `fileId`、`fileName`、`type`、`size`、`etag`；`isDirectory` = `type == 1` |
+| `Pan123FileItem` | `fileId`、`fileName`、`type`(1=目录)、`size`、`category`、`etag`、`s3keyFlag`、`downloadUrl`、`createAt`、`thumbnailUrl`、`raw`(原始 JSON) |
+| `Pan123ListResult` | `items`、`nextCursor`（无可信游标时为 `null`）、`hasMore` |
+| `Pan123ShareFileItem` | `fileId`、`fileName`、`type`、`size`、`etag`、`s3keyFlag`、`storageNode` |
 | `Pan123ShareListing` | `files`、`total` |
+| `DownloadInfo` | `url`、`fileName`、`size`、`headers` |
+| `Pan123UserInfo` | `nickname`、`uid`、`spaceUsed`、`spacePermanent`、`isVip`、`vipDesc`、`vipTimeDesc` |
 
----
+## 8. 浏览页行为
 
-## 9. 缓存体系
+- **分页**：增量加载（滚到底触发 `loadMore`），每页 100；`hasMore` 由游标或「本页是否满 100」双判定。
+- **排序**：交给服务端（`orderBy` + `orderDirection` 随列表请求下发），切换排序**重新拉第 1 页**，
+  与夸克一致；增量分页下只有服务端排序能保证跨页顺序，切排序后列表回到顶部（`scrollToTopSignal`）。
+- **缓存**：目录落 `CloudDirectoryCache`（磁盘，带 version 信封），封面走 Coil 磁盘缓存，
+  播放地址与元数据走 `CloudPlaylistCache`。
+- **批量管理**：`CloudBatchSelection`（全选需目录已读完）+ 移动/删除；写操作经 `CloudProviderFeatures`。
+- **上传**：`CloudProviderUpload.pan123`（`upload_request` → S3 直传或 16MB 分片 → `upload_complete`）。
 
-| 缓存 | 作用域 | 生命周期 | 内容 |
-|---|---|---|---|
-| `cachedConfig`（static） | 进程内全局 | 10 分钟 / `setToken("")` 清空 | `getconfig` 返回的 `data` |
-| `CloudPlaylistCache` | 进程内（含磁盘元数据） | ~15 分钟（resolvedUrl） | 已解析播放 URL、文件元数据（etag/size/s3keyFlag/downloadUrl） |
-| `VideoQualityCache` | 进程内 | — | 每个 fileId 的清晰度选项列表 |
-| `Pan123FallbackCache` | 进程内（内存 Map） | 进程存活 | fileId → HLS 兜底 URL |
-| `CloudDirectoryCache` | 磁盘 | — | 目录列表，按 `("pan123", parentFileId)` 缓存 |
-| `directoryCache`（ViewModel） | 实例内 | ViewModel 存活 | 同上，一级内存缓存 |
+## 9. 已知问题 / 后续可做
 
-**关键依赖**：播放链要求 `CloudPlaylistCache` 里必须存在该 fileId 的 `etag` + `size`，否则 `resolvePan123` 直接返回 null。这两个值由 `loadDirectory()` / `loadMore()` 在遍历视频文件时写入（`Pan123BrowserViewModel.kt:300-314`、`393-407`）。
-
-> ⚠️ 因此：**如果绕过浏览页直接播放一个 fileId（比如从历史记录冷启动），很可能因元数据缺失而失败。**
-
----
-
-## 10. 已知问题与改进建议
-
-| # | 问题 | 位置 | 建议 |
-|---|---|---|---|
-| 1 | **设备指纹不一致**：`Pan123ApiClient` 实例级随机 uuid/机型，浏览与播放各建一个实例 | `Pan123ApiClient.kt:104-106` | 改为 `companion object` 全局单例指纹，或用 Hilt 提供单例 client |
-| 2 | **CDN 域名后缀两处不一致**：`.123295.com` vs `cjjd19.com` | Resolver vs ViewModel | 抽成统一常量表 |
-| 3 | `getFileDownloadUrl` 与 `getFileDownloadInfo` 打同一端点、功能重叠 | `Pan123ApiClient.kt:354 / 463` | 合并为一个方法 |
-| 4 | `createFolder` / `moveFile` 恒返回 `true`，不校验响应 | `Pan123ApiClient.kt:541 / 570` | 加 `code == 0` 或 `message == "ok"` 判定 |
-| 5 | `copyFile` 无任何调用方 | `Pan123ApiClient.kt:582` | 删除或补上复制 UI |
-| 6 | `getconfig` 是单点依赖，挂了全盘接口不可用 | `Pan123ApiClient.kt:128` | 内置一份 `interfaceapi` 兜底映射表 |
-| 7 | `buildUrl()` 不做 URL 编码，文件名/Etag 含特殊字符可能出问题 | `BaseCloudApiClient.kt:46-50` | 改用 `HttpUrl.Builder` |
-| 8 | 日志里大量 `Log.d` 打印完整请求体（含 token 相关字段） | 全文 | Release 构建应关闭（当前 proguard 保留了所有 `Log.*`） |
-| 9 | 播放依赖 `CloudPlaylistCache` 元数据，冷启动/历史播放易失败 | `CloudUriResolver.kt:208` | 元数据缺失时回退调一次 `listFiles` 补取 |
-| 10 | 密码明文存在 SharedPreferences 且会进备份文件 | `Pan123BrowserViewModel.kt:198-204` | 考虑加密存储或至少在备份时可选脱敏 |
-
----
-
-## 11. 调试
-
-相关日志 TAG：
-
-| TAG | 位置 |
+| 项 | 说明 |
 |---|---|
-| `Pan123Api` | `Pan123ApiClient` 全部接口 |
-| `CloudUriResolver` | 播放链解析 |
-| `Pan123BrowserVM` / `Pan123VM` | UI 层 |
-| `PlayerService` | 播放错误 + HLS 回退 |
+| 上传/下载队列 | 上传是前台弹窗、下载是单任务进度条；wenxi 有可离开页面的任务队列 |
+| 网格视图 | 123 Tab 只有列表视图，图片/视频封面浏览体验弱于 wenxi |
+| 排序与分页 | 服务端排序依赖 123 真的认 `orderBy=size/update_time`（未逐一实测）；若被忽略，排序菜单会静默无效 |
+| 分享下载 | 通用 Import 会把文件转存到用户选定目录，没有 wenxi 的「临时转存目录 + 下完清理」流程 |
+| 429 覆盖范围 | 只有列表读会退避重放，上传/转存遇限流仍需手动重试 |
 
-```bash
-adb logcat | grep -E "Pan123Api|CloudUriResolver|Pan123BrowserVM|AuthAwareDataSource|PlayerService"
-```
+## 10. 调试
 
-日志中 URL 统一经过 `sanitizeUrl()` 处理（脱敏），避免敏感签名泄漏到日志。
-
-更详细的日志排查说明见：[`docs/123pan-debug-logs-guide.md`](./123pan-debug-logs-guide.md)
-
----
-
-## 附录：关键文件行号索引
-
-| 内容 | 文件:行 |
-|---|---|
-| Base URL 常量 | `Pan123ApiClient.kt:28-30` |
-| AES 密钥 + 解密 | `Pan123ApiClient.kt:53-99` |
-| 设备指纹随机 | `Pan123ApiClient.kt:104-106` |
-| `loadConfig` / `apiEndpoint` | `Pan123ApiClient.kt:128` / `:159` |
-| Android / Web 请求头 | `Pan123ApiClient.kt:172` / `:189` |
-| `login` | `Pan123ApiClient.kt:257` |
-| `listFiles` | `Pan123ApiClient.kt:291` |
-| `getVideoPlayInfo` | `Pan123ApiClient.kt:391` |
-| `resolveDownloadUrlViaHead` | `Pan123ApiClient.kt:513` |
-| `trashFile`（含完整对象坑） | `Pan123ApiClient.kt:617` |
-| `buildDownloadHeaders` | `Pan123ApiClient.kt:708` |
-| 分享解析 / 列表 / 转存 | `Pan123ApiClient.kt:740` / `:774` / `:821` |
-| 播放鉴权单例 | `Pan123AuthProvider.kt:3-27` |
-| `refreshPan123QualityUrls` | `CloudUriResolver.kt:116` |
-| `resolvePan123` | `CloudUriResolver.kt:182` |
-| 播放错误 HLS 回退 | `PlayerService.kt:449-468` |
-| 画质刷新入口 | `PlayerViewModel.kt:739` |
-| `autoLogin` | `Pan123BrowserViewModel.kt:145` |
-| `logout` | `Pan123BrowserViewModel.kt:255` |
-| `downloadFile` | `Pan123BrowserViewModel.kt:660` |
-| 备份读写 | `BackupManager.kt:402-420` |
+- 日志 tag：`Pan123Api`（协议）、`Pan123BrowserVM`（浏览页）。
+- 抓日志：`adb logcat -s Pan123Api Pan123BrowserVM`。
+- 签名自测：`Pan123WebSignatureTest`（已知时间点的 `auth-key`/`auth-value` 固定值）。
+- 回归：`Pan123LoginTest`、`Pan123PaginationTest`（androidTest）、`ProviderParityRegressionTest.pan123*`。
