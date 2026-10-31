@@ -23,6 +23,16 @@ object SourceHost {
     private val capturedMessages = ThreadLocal<MutableList<String>?>()
     private val preferenceOverrides = ThreadLocal<Map<String, String>?>()
 
+    /** JAR 书源配置：值以 [SourcePrefsCipher] 加密落盘，明文只在本进程缓存里出现。 */
+    private val sourceConfig by lazy {
+        context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE)
+    }
+    private val plainCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val writeLock = Any()
+
+    @Volatile
+    private var migrationStarted = false
+
     /** 仅在本次书源调用内覆盖排序配置，不改写用户保存的配置。 */
     internal fun <T> withPreferences(values: Map<String, String>, block: () -> T): T {
         val previous = preferenceOverrides.get()
@@ -61,14 +71,69 @@ object SourceHost {
 
     fun initialize(context: Context) {
         this.context = context.applicationContext
+        migratePlaintext()
     }
 
-    fun getString(key: String, default: String?): String? =
-        preferenceOverrides.get()?.get(key)
-            ?: context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).getString(key, default)
+    fun getString(key: String, default: String?): String? {
+        preferenceOverrides.get()?.get(key)?.let { return it }
+        val stored = sourceConfig.getString(key, null) ?: return default
+        if (!SourcePrefsCipher.isEncrypted(stored)) return stored // 旧版明文，迁移完成前照常可读
+        plainCache[key]?.let { return it }
+        return SourcePrefsCipher.decrypt(key, stored)?.also { plainCache[key] = it } ?: default
+    }
 
     fun putString(key: String, value: String?) {
-        context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).edit().putString(key, value).commit()
+        if (value == null) {
+            synchronized(writeLock) { sourceConfig.edit().remove(key).commit() }
+            plainCache.remove(key)
+            return
+        }
+        val stored = encryptOrPlain(key, value)
+        synchronized(writeLock) { sourceConfig.edit().putString(key, stored).commit() }
+        plainCache[key] = value
+    }
+
+    /**
+     * 配置面板整份保存：与 [putString] 走同一条加密路径，避免绕过加密写回明文。
+     * 返回是否提交成功（调用方用于提示保存失败）。
+     */
+    internal fun saveAll(values: Map<String, String>): Boolean {
+        val editor = sourceConfig.edit()
+        values.forEach { (key, value) -> editor.putString(key, encryptOrPlain(key, value)) }
+        val saved = synchronized(writeLock) { editor.commit() }
+        if (saved) plainCache.putAll(values)
+        return saved
+    }
+
+    /** 加密失败（Keystore 异常）时暂以明文保存：宁可少一层保护，也不能让保存/登录直接失败。 */
+    private fun encryptOrPlain(key: String, value: String): String = runCatching {
+        SourcePrefsCipher.encrypt(key, value)
+    }.getOrElse {
+        Log.w(LOG_TAG, "书源配置加密失败，暂以明文保存: ${it.javaClass.simpleName}")
+        value
+    }
+
+    /**
+     * 旧版明文配置迁移：后台线程逐项加密回写，避免拖慢冷启动。
+     * 回写前重新比对当前值，防止覆盖迁移期间书源刚写入的新配置。
+     */
+    private fun migratePlaintext() {
+        if (migrationStarted) return
+        migrationStarted = true
+        Thread({
+            val prefs = sourceConfig
+            prefs.all.forEach { (key, value) ->
+                val plain = value as? String ?: return@forEach
+                if (plain.isEmpty() || SourcePrefsCipher.isEncrypted(plain)) return@forEach
+                val encrypted = runCatching { SourcePrefsCipher.encrypt(key, plain) }.getOrNull() ?: return@forEach
+                synchronized(writeLock) {
+                    if (prefs.getString(key, null) == plain) {
+                        prefs.edit().putString(key, encrypted).apply()
+                    }
+                }
+            }
+            plainCache.clear()
+        }, "tingshu-prefs-migrate").start()
     }
 
     fun cookie(url: String): String? = CookieManager.getInstance().getCookie(url).also { value ->

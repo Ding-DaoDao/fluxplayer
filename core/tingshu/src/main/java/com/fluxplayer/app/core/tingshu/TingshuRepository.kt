@@ -458,9 +458,9 @@ class TingshuRepository private constructor(private val context: Context) {
             return@withContext
         }
         source(sourceId).reset()
-        val editor = context.getSharedPreferences("tingshu_source_config", Context.MODE_PRIVATE).edit()
-        values.forEach { (key, value) -> editor.putString("$sourceId.$key", value) }
-        check(editor.commit()) { "书源配置保存失败" }
+        // 走 SourceHost.saveAll：和书源自己的 ExternalSourcePrefs.putString 同一条加密路径
+        val prefixed = values.mapKeys { (key, _) -> "$sourceId.$key" }
+        check(SourceHost.saveAll(prefixed)) { "书源配置保存失败" }
     }
 
     fun progress(key: String): ListeningProgress {
