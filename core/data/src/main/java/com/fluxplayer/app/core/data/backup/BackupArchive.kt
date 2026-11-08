@@ -9,6 +9,9 @@ import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** 只解析到内存，用户确认恢复之前不写入任何配置或文件。 */
 data class BackupArchive(
@@ -63,13 +66,12 @@ internal object BackupArchiveCodec {
         }
     }
 
-    /** 解析解密后的 ZIP 内容，同时兼容旧版明文 JSON。 */
-    fun decode(input: InputStream): BackupArchive = decodePlain(readLimited(input, MAX_ARCHIVE_BYTES))
+    /** 仅接受本版创建的无密码 ZIP，不读取旧加密归档、旧版 ZIP 或独立 JSON。 */
+    fun decode(input: InputStream): BackupArchive = decodeZip(readLimited(input, MAX_ARCHIVE_BYTES))
 
-    private fun decodePlain(bytes: ByteArray): BackupArchive {
-        if (bytes.size < 4 || bytes[0] != 'P'.code.toByte() || bytes[1] != 'K'.code.toByte()) {
-            require(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").trimStart().startsWith("{")) { "不支持该备份格式，请选择未加密的 ZIP 或 JSON 备份" }
-            return BackupArchive(decodeJson(bytes))
+    private fun decodeZip(bytes: ByteArray): BackupArchive {
+        require(bytes.size >= 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() && bytes[2] == 3.toByte() && bytes[3] == 4.toByte()) {
+            "不支持旧版或其他格式的备份，请选择当前版本新建的 ZIP 备份"
         }
         var data: BackupData? = null
         val files = linkedMapOf<String, ByteArray>()
@@ -108,7 +110,7 @@ internal object BackupArchiveCodec {
     }
 
     fun validate(data: BackupData) {
-        require(data.version in 1..BackupData.CURRENT_VERSION) { "不支持的备份版本，请使用兼容的应用版本恢复" }
+        require(data.version == BackupData.CURRENT_VERSION) { "不支持此备份版本，请选择当前版本新建的备份" }
     }
 
     fun validateFileName(name: String) {
@@ -120,6 +122,8 @@ internal object BackupArchiveCodec {
     private fun decodeJson(bytes: ByteArray): BackupData {
         require(bytes.size <= MAX_JSON_BYTES) { "备份配置过大" }
         val text = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+        val version = json.parseToJsonElement(text).jsonObject["version"]?.jsonPrimitive?.intOrNull
+        require(version == BackupData.CURRENT_VERSION) { "不支持此备份版本，请选择当前版本新建的备份" }
         return json.decodeFromString(BackupData.serializer(), text).also(::validate)
     }
 

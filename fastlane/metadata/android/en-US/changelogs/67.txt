@@ -1,0 +1,5 @@
+Compact file lists across all cloud providers, OpenList and WebDAV.
+Circular selection controls, separate sort field and direction, and improved search placement.
+Video playback progress now shows an accurate percentage for each watched video.
+Removed the floating add button inside provider lists.
+Backups no longer require a password. Only the new ZIP backup format can be restored; older backups are unsupported.

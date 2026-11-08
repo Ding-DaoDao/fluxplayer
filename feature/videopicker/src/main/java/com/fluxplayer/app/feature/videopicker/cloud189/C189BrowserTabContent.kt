@@ -5,10 +5,38 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLifecycleOwner
@@ -34,7 +62,6 @@ import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareBrowseDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareTargetPickerDialog
-import com.fluxplayer.app.feature.videopicker.composables.SortDropdownMenuContent
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 
 /**
@@ -54,6 +81,7 @@ fun C189BrowserTabContent(
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -88,7 +116,7 @@ fun C189BrowserTabContent(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
 
     val cloudFolderPath = remember(navigationStack) { navigationStack.joinToString("/") { it.label } }
-    var showSortMenu by remember { mutableStateOf(false) }
+
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
 
     val currentSortKey = remember(state.orderBy, state.descending) {
@@ -168,25 +196,16 @@ fun C189BrowserTabContent(
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = { viewModel.loadMore() },
-            onSortClick = { showSortMenu = true },
-            showSortMenu = showSortMenu,
-            onSortMenuDismiss = { showSortMenu = false },
-            sortMenuContent = {
-                SortDropdownMenuContent(
-                    currentKey = currentSortKey,
-                    onSelect = { option ->
-                        showSortMenu = false
-                        val field = when (option.key) {
-                            "name:asc", "name:desc" -> "filename"
-                            "time:asc", "time:desc" -> "lastOpTime"
-                            "size:asc", "size:desc" -> "filesize"
-                            else -> "filename"
-                        }
-                        val desc = option.key.endsWith(":desc")
-                        viewModel.setSort(field, desc)
-                    },
-                    onDismiss = { showSortMenu = false },
-                )
+            sortKey = currentSortKey,
+            onSortChange = { sortKey ->
+                val field = when (sortKey) {
+                    "name:asc", "name:desc" -> "filename"
+                    "time:asc", "time:desc" -> "lastOpTime"
+                    "size:asc", "size:desc" -> "filesize"
+                    else -> "filename"
+                }
+                val desc = sortKey.endsWith(":desc")
+                viewModel.setSort(field, desc)
             },
             breadcrumbLabel = { it.label },
             breadcrumbActions = null,
@@ -204,7 +223,7 @@ fun C189BrowserTabContent(
             providerName = "天翼云盘",
             onSettingsClick = onSettingsClick,
             onExitClick = { viewModel.logout() },
-            playedUriSet = state.playedUriSet,
+            playbackHistory = playbackHistory,
             cloudProviderKey = "cloud189",
             notificationEvents = viewModel.messageEvents,
             providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient) },

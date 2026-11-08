@@ -2,9 +2,29 @@ package com.fluxplayer.app.feature.videopicker.screens.webdav
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -22,7 +42,6 @@ import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBa
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
-import com.fluxplayer.app.feature.videopicker.composables.SortDropdownMenuContent
 
 /**
  * WebDAV 浏览标签页内容。
@@ -40,6 +59,7 @@ fun WebDavBrowserTabContent(
     modifier: Modifier = Modifier,
     viewModel: WebDavBrowserViewModel = hiltViewModel(key = "webdav:${serverId ?: "default"}"),
 ) {
+    val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val extraState by viewModel.extraState.collectAsStateWithLifecycle()
     val state by viewModel.stateFlow.collectAsStateWithLifecycle()
@@ -72,7 +92,7 @@ fun WebDavBrowserTabContent(
     var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
     var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showSortMenu by remember { mutableStateOf(false) }
+
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
 
     val currentSortKey = remember(state.orderBy, state.orderDirection) {
@@ -88,120 +108,129 @@ fun WebDavBrowserTabContent(
     Box(modifier = modifier.fillMaxSize()) {
         SharedCloudBrowserPanel(
             modifier = Modifier.fillMaxSize(),
-        items = currentDir?.items ?: emptyList(),
-        breadcrumbs = state.breadcrumbs,
-        isLoading = currentDir?.isLoading ?: false,
-        isConfigured = extraState.isConfigured,
-        error = currentDir?.error,
-        isLoadingMore = false,
-        navigationStack = navigationStack,
-        onItemClick = { item ->
-            if (item.isDirectory) {
-                val idx = currentDir?.items?.indexOf(item)
-                if (idx != null) viewModel.navigateToDir(idx)
-            } else if (item.isImage) {
-                imageViewerIndex = (currentDir?.items ?: emptyList()).indexOf(item)
-            } else if (item.isAudio && server != null) {
-                onCloudMediaClick(
-                    item = item,
-                    allItems = currentDir?.items ?: emptyList(),
-                    mediaFilter = { it.isAudio },
-                    resolveUrl = { Uri.parse(buildSingleWebDavAuthUri(item, server)) },
-                    buildPlaylistUri = { Uri.parse(buildSingleWebDavAuthUri(it, server)) },
-                    onPlayVideos = onPlayVideos,
-                    scope = scope,
-                )
-            } else if (item.isVideo && server != null) {
-                onCloudVideoClick(
-                    item = item,
-                    allItems = currentDir?.items ?: emptyList(),
-                    resolveUrl = { Uri.parse(buildSingleWebDavAuthUri(item, server)) },
-                    buildPlaylistUri = { Uri.parse(buildSingleWebDavAuthUri(it, server)) },
-                    onPlayVideos = onPlayVideos,
-                    scope = scope,
-                )
-            }
-        },
-        onItemMoreClick = { index -> contextMenuIndex = index },
-        expandedMenuIndex = contextMenuIndex,
-        onMenuDismiss = { contextMenuIndex = null },
-        menuContent = { index, onDismiss ->
-            val item = currentDir?.items?.getOrNull(index)
-            if (item != null) {
-                ContextActionMenu(
-                    item = item,
-                    onDismiss = onDismiss,
-                    onMove = { onDismiss(); viewModel.startMove(index) },
-                    onDelete = { onDismiss(); viewModel.deleteItem(index) },
-                    onRename = { renameIndex = index; onDismiss() },
-                    onDownload = { onDismiss(); viewModel.downloadFile(index) },
-                )
-            }
-        },
-        onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
-        onRefresh = { viewModel.refresh() },
-        onLoadMore = {},
-        onSortClick = { showSortMenu = true },
-        showSortMenu = showSortMenu,
-        onSortMenuDismiss = { showSortMenu = false },
-        sortMenuContent = {
-            SortDropdownMenuContent(
-                currentKey = currentSortKey,
-                onSelect = { option ->
-                    showSortMenu = false
-                    val field = when (option.key) {
-                        "name:asc", "name:desc" -> "name"
-                        "time:asc", "time:desc" -> "modified"
-                        "size:asc", "size:desc" -> "size"
-                        else -> "name"
-                    }
-                    val dir = if (option.key.endsWith(":desc")) "DESC" else "ASC"
-                    viewModel.setSort(field, dir)
+            items = currentDir?.items ?: emptyList(),
+            breadcrumbs = state.breadcrumbs,
+            isLoading = currentDir?.isLoading ?: false,
+            isConfigured = extraState.isConfigured,
+            error = currentDir?.error,
+            isLoadingMore = false,
+            navigationStack = navigationStack,
+            onItemClick = { item ->
+                if (item.isDirectory) {
+                    val idx = currentDir?.items?.indexOf(item)
+                    if (idx != null) viewModel.navigateToDir(idx)
+                } else if (item.isImage) {
+                    imageViewerIndex = (currentDir?.items ?: emptyList()).indexOf(item)
+                } else if (item.isAudio && server != null) {
+                    onCloudMediaClick(
+                        item = item,
+                        allItems = currentDir?.items ?: emptyList(),
+                        mediaFilter = { it.isAudio },
+                        resolveUrl = { Uri.parse(buildSingleWebDavAuthUri(item, server)) },
+                        buildPlaylistUri = { Uri.parse(buildSingleWebDavAuthUri(it, server)) },
+                        onPlayVideos = onPlayVideos,
+                        scope = scope,
+                    )
+                } else if (item.isVideo && server != null) {
+                    onCloudVideoClick(
+                        item = item,
+                        allItems = currentDir?.items ?: emptyList(),
+                        resolveUrl = { Uri.parse(buildSingleWebDavAuthUri(item, server)) },
+                        buildPlaylistUri = { Uri.parse(buildSingleWebDavAuthUri(it, server)) },
+                        onPlayVideos = onPlayVideos,
+                        scope = scope,
+                    )
+                }
+            },
+            onItemMoreClick = { index -> contextMenuIndex = index },
+            expandedMenuIndex = contextMenuIndex,
+            onMenuDismiss = { contextMenuIndex = null },
+            menuContent = { index, onDismiss ->
+                val item = currentDir?.items?.getOrNull(index)
+                if (item != null) {
+                    ContextActionMenu(
+                        item = item,
+                        onDismiss = onDismiss,
+                        onMove = {
+                            onDismiss()
+                            viewModel.startMove(index)
+                        },
+                        onDelete = {
+                            onDismiss()
+                            viewModel.deleteItem(index)
+                        },
+                        onRename = {
+                            renameIndex = index
+                            onDismiss()
+                        },
+                        onDownload = {
+                            onDismiss()
+                            viewModel.downloadFile(index)
+                        },
+                    )
+                }
+            },
+            onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
+            onRefresh = { viewModel.refresh() },
+            onLoadMore = {},
+            sortKey = currentSortKey,
+            onSortChange = { sortKey ->
+                val field = when (sortKey) {
+                    "name:asc", "name:desc" -> "name"
+                    "time:asc", "time:desc" -> "modified"
+                    "size:asc", "size:desc" -> "size"
+                    else -> "name"
+                }
+                val dir = if (sortKey.endsWith(":desc")) "DESC" else "ASC"
+                viewModel.setSort(field, dir)
+            },
+            breadcrumbLabel = { it.label },
+            providerName = "WebDAV",
+            onSettingsClick = onSettingsClick,
+            loginContent = {
+                WebDavNoServerPlaceholder(onSettingsClick = onSettingsClick)
+            },
+            onCreateFolder = { showCreateFolderDialog = true },
+            playbackHistory = playbackHistory,
+            playbackServer = server,
+            cloudProviderKey = serverId?.let { "webdav:$it" } ?: "webdav",
+            notificationEvents = viewModel.messageEvents,
+        )
+
+        val renameItem = currentDir?.items?.getOrNull(renameIndex)
+        if (renameItem != null) {
+            RenameDialog(
+                name = renameItem.name,
+                onDismiss = { renameIndex = -1 },
+                onDone = { newName ->
+                    viewModel.renameItem(renameIndex, newName)
+                    renameIndex = -1
                 },
-                onDismiss = { showSortMenu = false },
             )
-        },
-        breadcrumbLabel = { it.label },
-        providerName = "WebDAV",
-        onSettingsClick = onSettingsClick,
-        loginContent = {
-            WebDavNoServerPlaceholder(onSettingsClick = onSettingsClick)
-        },
-        onCreateFolder = { showCreateFolderDialog = true },
-        playedUriSet = extraState.playedUriStrings,
-        cloudProviderKey = serverId?.let { "webdav:$it" } ?: "webdav",
-        notificationEvents = viewModel.messageEvents,
-    )
+        }
 
-    val renameItem = currentDir?.items?.getOrNull(renameIndex)
-    if (renameItem != null) {
-        RenameDialog(
-            name = renameItem.name,
-            onDismiss = { renameIndex = -1 },
-            onDone = { newName -> viewModel.renameItem(renameIndex, newName); renameIndex = -1 },
-        )
-    }
+        if (showCreateFolderDialog) {
+            CreateFolderDialog(
+                onDismiss = { showCreateFolderDialog = false },
+                onCreate = { name ->
+                    viewModel.createDirectory(name)
+                    showCreateFolderDialog = false
+                },
+            )
+        }
 
-    if (showCreateFolderDialog) {
-        CreateFolderDialog(
-            onDismiss = { showCreateFolderDialog = false },
-            onCreate = { name -> viewModel.createDirectory(name); showCreateFolderDialog = false },
-        )
-    }
-
-    // 移动文件 —— 目标文件夹选择器
-    if (state.pendingAction == "move") {
-        FolderPickerDialog(
-            action = "move",
-            folders = state.pickerFolders,
-            isLoading = state.pickerIsLoading,
-            onDismiss = { viewModel.dismissPicker() },
-            onConfirm = { targetFolderId -> viewModel.moveTo(targetFolderId) },
-            onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
-            onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
-        )
-    }
-
+        // 移动文件 —— 目标文件夹选择器
+        if (state.pendingAction == "move") {
+            FolderPickerDialog(
+                action = "move",
+                folders = state.pickerFolders,
+                isLoading = state.pickerIsLoading,
+                onDismiss = { viewModel.dismissPicker() },
+                onConfirm = { targetFolderId -> viewModel.moveTo(targetFolderId) },
+                onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
+                onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
+            )
+        }
 
         // 下载进度
         downloadProgress?.let { dp ->
@@ -231,7 +260,6 @@ fun WebDavBrowserTabContent(
             )
         }
     }
-
 }
 
 @Composable
@@ -294,7 +322,7 @@ private fun buildSingleWebDavAuthUri(
     return originalUri.buildUpon()
         .encodedAuthority(
             Uri.encode(server.username) + ":" +
-                Uri.encode(server.password) + "@" + hostPort
+                Uri.encode(server.password) + "@" + hostPort,
         )
         .build()
         .toString()

@@ -20,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class BackupArchiveTest {
+    private val json = Json { encodeDefaults = true }
     private val data = BackupData(
         backupTime = 1234L,
         appPreferences = ApplicationPreferences(audiobookPlaybackSpeed = 1.5f),
@@ -49,18 +50,15 @@ class BackupArchiveTest {
     }
 
     @Test
-    fun legacyJsonWithBomCanBeImportedWithoutZipFallback() {
-        val encoded = "\uFEFF" + Json.encodeToString(BackupData.serializer(), data.copy(version = 1))
-        val restored = BackupArchiveCodec.decode(ByteArrayInputStream(encoded.toByteArray(Charsets.UTF_8)))
-        assertEquals(1, restored.data.version)
-        assertEquals(data.appPreferences, restored.data.appPreferences)
-        assertTrue(restored.openListFiles.isEmpty())
+    fun legacyJsonWithBomIsRejected() {
+        val encoded = "\uFEFF" + json.encodeToString(BackupData.serializer(), data.copy(version = 1))
+        assertTrue(runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(encoded.toByteArray(Charsets.UTF_8))) }.isFailure)
     }
 
     @Test(expected = IllegalArgumentException::class)
     fun futureBackupVersionIsRejectedBeforeRestore() {
-        val text = Json.encodeToString(BackupData.serializer(), data.copy(version = BackupData.CURRENT_VERSION + 1))
-        BackupArchiveCodec.decode(ByteArrayInputStream(text.toByteArray()))
+        val text = json.encodeToString(BackupData.serializer(), data.copy(version = BackupData.CURRENT_VERSION + 1))
+        BackupArchiveCodec.decode(ByteArrayInputStream(zip("backup.json" to text.toByteArray())))
     }
 
     @Test(expected = IllegalArgumentException::class)
@@ -71,7 +69,7 @@ class BackupArchiveTest {
     @Test
     fun traversalAndAbsoluteOpenListPathsAreRejected() {
         listOf("../data.db", "/data.db", "folder/data.db", "..\\data.db", "C:data.db").forEach { name ->
-            val bytes = zip("backup.json" to Json.encodeToString(BackupData.serializer(), data).toByteArray(), "openlist_data/$name" to byteArrayOf(1))
+            val bytes = zip("backup.json" to json.encodeToString(BackupData.serializer(), data).toByteArray(), "openlist_data/$name" to byteArrayOf(1))
             assertTrue(name, runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(bytes)) }.isFailure)
         }
     }
@@ -260,7 +258,7 @@ class BackupArchiveTest {
         assertFalse(decoded.autoBackupToLocal)
         val roundTrip = Json.decodeFromString(
             BackupWebDavConfig.serializer(),
-            Json.encodeToString(
+            json.encodeToString(
                 BackupWebDavConfig.serializer(),
                 decoded.copy(autoBackupIntervalMinutes = 300, autoBackupTrigger = "on_both", lastAutoBackupAt = 1_700_000_000_000L),
             ),
@@ -270,7 +268,7 @@ class BackupArchiveTest {
         assertEquals(1_700_000_000_000L, roundTrip.lastAutoBackupAt)
     }
 
-    // ==================== 归档加密（凭证不再以裸 ZIP 落盘） ====================
+    // ==================== 无密码归档与版本隔离 ====================
 
     @Test
     fun plainArchiveIncludesCredentials() {
@@ -287,12 +285,36 @@ class BackupArchiveTest {
     }
 
     @Test
-    fun plainZipAndJsonCanBeRestored() {
-        // 支持普通 ZIP 与 JSON 两种非加密格式。
+    fun onlyCurrentPlainZipCanBeRestored() {
         val zipBytes = BackupArchiveCodec.encode(BackupArchive(data))
         assertEquals(data, BackupArchiveCodec.decode(ByteArrayInputStream(zipBytes)).data)
-        val jsonBytes = Json.encodeToString(BackupData.serializer(), data).toByteArray()
-        assertEquals(data, BackupArchiveCodec.decode(ByteArrayInputStream(jsonBytes)).data)
+        val jsonBytes = json.encodeToString(BackupData.serializer(), data).toByteArray()
+        assertTrue(runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(jsonBytes)) }.isFailure)
+    }
+
+    @Test
+    fun everyPreviousZipVersionIsRejected() {
+        for (version in 1 until BackupData.CURRENT_VERSION) {
+            val oldJson = json.encodeToString(BackupData.serializer(), data.copy(version = version)).toByteArray()
+            val failure = runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(zip("backup.json" to oldJson))) }.exceptionOrNull()
+            assertTrue("旧版本 $version 必须拒绝恢复", failure is IllegalArgumentException)
+            assertTrue(failure?.message.orEmpty().contains("不支持此备份版本"))
+            assertTrue(runCatching { BackupArchiveCodec.encode(BackupArchive(data.copy(version = version))) }.isFailure)
+        }
+    }
+
+    @Test
+    fun archiveWithoutExplicitVersionCannotInheritCurrentVersion() {
+        val missingVersion = Json.encodeToString(BackupData.serializer(), data).toByteArray()
+        assertTrue(runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(zip("backup.json" to missingVersion))) }.isFailure)
+    }
+
+    @Test
+    fun oldEncryptedArchiveIsRejectedWithoutAskingForPassword() {
+        val oldEnvelope = "FLUXBACKUP:1\n".toByteArray() + ByteArray(80)
+        val failure = runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(oldEnvelope)) }.exceptionOrNull()
+        assertTrue(failure is IllegalArgumentException)
+        assertTrue(failure?.message.orEmpty().contains("不支持旧版"))
     }
 
     private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {

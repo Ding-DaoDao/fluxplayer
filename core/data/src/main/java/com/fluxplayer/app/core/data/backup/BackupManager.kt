@@ -54,22 +54,10 @@ class BackupManager @Inject constructor(
 ) {
     private val operationMutex = Mutex()
 
-    private val security get() = context.getSharedPreferences("backup_security", Context.MODE_PRIVATE)
-    fun hasBackupPassword(): Boolean = !security.getSecret("backup_security", "password").isNullOrBlank()
-    fun setBackupPassword(password: CharArray) {
-        require(password.size >= 8) { "备份密码至少 8 位" }
-        check(security.edit().putSecret("backup_security", "password", String(password)).commit()) { "保存备份密码失败" }
-    }
-    private fun encodeArchive(archive: BackupArchive): ByteArray {
-        val password = security.getSecret("backup_security", "password")?.toCharArray() ?: throw BackupPasswordRequired()
-        return try {
-            PasswordProtectedBackup.encrypt(BackupArchiveCodec.encode(archive), password)
-        } finally {
-            password.fill('\u0000')
-        }
-    }
-    private fun decodeArchive(bytes: ByteArray, password: CharArray?): BackupArchive =
-        ByteArrayInputStream(PasswordProtectedBackup.decrypt(bytes, password)).use { BackupArchiveCodec.decode(it) }
+    private fun encodeArchive(archive: BackupArchive): ByteArray = BackupArchiveCodec.encode(archive)
+
+    private fun decodeArchive(bytes: ByteArray): BackupArchive =
+        ByteArrayInputStream(bytes).use { BackupArchiveCodec.decode(it) }
 
     /** 直接读取持久化设置，避免启动阶段的默认状态被误备份。 */
     private suspend fun createBackup(): BackupData = BackupData(
@@ -180,7 +168,7 @@ class BackupManager @Inject constructor(
         }
     }
 
-    /** 本地、远程和自动备份均使用同一个密码加密完整归档。 */
+    /** 本地、远程和自动备份均导出同一套无密码 ZIP 归档。 */
     suspend fun exportToDirectory(directory: Uri, fileName: String): BackupExportResult = withContext(Dispatchers.IO) {
         val parent = DocumentsContract.buildDocumentUriUsingTree(directory, DocumentsContract.getTreeDocumentId(directory))
         val target = checkNotNull(DocumentsContract.createDocument(context.contentResolver, parent, "application/zip", fileName)) { "无法在所选目录创建备份，请重新选择目录" }
@@ -205,8 +193,8 @@ class BackupManager @Inject constructor(
         }
     }
 
-    /** 自动识别加密备份，并兼容旧版 ZIP 和 JSON。 */
-    suspend fun importFromUri(uri: Uri, password: CharArray? = null): Result<BackupArchive> = withContext(Dispatchers.IO) {
+    /** 仅导入当前版本创建的无密码 ZIP，不兼容旧备份。 */
+    suspend fun importFromUri(uri: Uri): Result<BackupArchive> = withContext(Dispatchers.IO) {
         backupResult {
             val input = checkNotNull(context.contentResolver.openInputStream(uri)) { "无法打开备份文件" }
             input.use { stream ->
@@ -218,7 +206,7 @@ class BackupManager @Inject constructor(
                     require(output.size() + count <= 65 * 1024 * 1024 + 128) { "备份文件过大" }
                     output.write(buffer, 0, count)
                 }
-                decodeArchive(output.toByteArray(), password)
+                decodeArchive(output.toByteArray())
             }
         }
     }
@@ -252,11 +240,10 @@ class BackupManager @Inject constructor(
     suspend fun downloadFromCloud(
         config: BackupWebDavConfig,
         path: String,
-        password: CharArray? = null,
     ): Result<BackupArchive> = withContext(Dispatchers.IO) {
         backupResult {
             val bytes = webDavRepository.downloadFile(config.url, path, config.basicAuthHeader).getOrThrow()
-            decodeArchive(bytes, password)
+            decodeArchive(bytes)
         }
     }
 

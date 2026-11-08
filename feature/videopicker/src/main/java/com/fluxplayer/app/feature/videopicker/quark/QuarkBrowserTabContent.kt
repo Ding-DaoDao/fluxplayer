@@ -6,9 +6,27 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -25,7 +43,6 @@ import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBa
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
-import com.fluxplayer.app.feature.videopicker.composables.SortDropdownMenuContent
 
 /**
  * 夸克网盘浏览器 Tab 内容
@@ -44,6 +61,7 @@ fun QuarkBrowserTabContent(
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -64,7 +82,7 @@ fun QuarkBrowserTabContent(
     var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
     var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showSortMenu by remember { mutableStateOf(false) }
+
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
 
     val cloudFolderPath = remember(navigationStack) { navigationStack.joinToString("/") { it.label } }
@@ -150,27 +168,18 @@ fun QuarkBrowserTabContent(
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = { viewModel.loadMore() },
-            onSortClick = { showSortMenu = true },
-            showSortMenu = showSortMenu,
-            onSortMenuDismiss = { showSortMenu = false },
-            sortMenuContent = {
-                SortDropdownMenuContent(
-                    currentKey = currentSortKey,
-                    onSelect = { option ->
-                        showSortMenu = false
-                        val providerOrderBy = when (option.key) {
-                            "name:asc" -> "file_name:asc"
-                            "name:desc" -> "file_name:desc"
-                            "time:asc" -> "updated_at:asc"
-                            "time:desc" -> "updated_at:desc"
-                            "size:asc" -> "size:asc"
-                            "size:desc" -> "size:desc"
-                            else -> "file_name:asc"
-                        }
-                        viewModel.setSort(providerOrderBy)
-                    },
-                    onDismiss = { showSortMenu = false },
-                )
+            sortKey = currentSortKey,
+            onSortChange = { sortKey ->
+                val providerOrderBy = when (sortKey) {
+                    "name:asc" -> "file_name:asc"
+                    "name:desc" -> "file_name:desc"
+                    "time:asc" -> "updated_at:asc"
+                    "time:desc" -> "updated_at:desc"
+                    "size:asc" -> "size:asc"
+                    "size:desc" -> "size:desc"
+                    else -> "file_name:asc"
+                }
+                viewModel.setSort(providerOrderBy)
             },
             breadcrumbLabel = { it.label },
             loginContent = {
@@ -185,7 +194,7 @@ fun QuarkBrowserTabContent(
             providerName = if (viewModel.isUc) "UC网盘" else "夸克网盘",
             onSettingsClick = onSettingsClick,
             onExitClick = { viewModel.logout() },
-            playedUriSet = state.playedUriSet,
+            playbackHistory = playbackHistory,
             cloudProviderKey = viewModel.provider,
             notificationEvents = viewModel.messageEvents,
             providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient, viewModel.provider) },

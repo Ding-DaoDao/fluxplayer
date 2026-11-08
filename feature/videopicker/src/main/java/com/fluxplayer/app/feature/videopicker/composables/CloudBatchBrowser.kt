@@ -55,7 +55,11 @@ class CloudBatchSelection internal constructor(
     var selectingAll by mutableStateOf(false)
         private set
     private var allIds by mutableStateOf<Set<String>?>(null)
-    val allSelected: Boolean get() = allIds?.let { it.isNotEmpty() && it == selected.keys } == true
+    val allSelected: Boolean
+        get() {
+            val ids = completeListing()?.map { it.path }?.toSet() ?: allIds
+            return ids?.let { it.isNotEmpty() && it == selected.keys } == true
+        }
     private var job: kotlinx.coroutines.Job? = null
 
     fun toggle(item: WebDavResource) {
@@ -153,14 +157,10 @@ fun CloudBatchToolbar(state: CloudBatchSelection) {
     var chooseDestination by remember { mutableStateOf(false) }
     if (state.selected.isNotEmpty()) {
         Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("已选 ${state.selected.size} 项", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("批量操作", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
             if (state.selected.isNotEmpty()) {
-                TextButton(enabled = !state.busy, onClick = state::toggleAll) { Text(if (state.allSelected) "取消全选" else "全选") }
                 TextButton(enabled = !state.busy, onClick = { chooseDestination = true }) { Text("移动") }
                 TextButton(enabled = !state.busy, onClick = { confirmDelete = true }) { Text("删除", color = MaterialTheme.colorScheme.error) }
-                androidx.compose.material3.IconButton(enabled = !state.busy, onClick = state::clear) {
-                    androidx.compose.material3.Icon(com.fluxplayer.app.core.ui.designsystem.NextIcons.Close, "取消选择")
-                }
             }
         }
     }

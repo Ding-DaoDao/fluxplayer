@@ -123,6 +123,9 @@ class AliyunBrowserViewModel @Inject constructor(
 
     init { observeHistory() }
 
+    /** 列表直接观察每个视频的完整进度，返回播放器后自动刷新百分比。 */
+    val playbackHistoryFlow = playbackHistoryRepository.getAllHistoryFlow()
+
     private fun observeHistory() {
         viewModelScope.launch {
             playbackHistoryRepository.getAllHistoryFlow().collect { history ->

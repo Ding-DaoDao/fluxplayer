@@ -193,7 +193,7 @@ class CloudFeaturesDialogTest {
             compose.onNodeWithContentDescription("清除搜索").performClick()
             compose.onNodeWithText("返回目录").performClick()
             compose.onNodeWithText("搜索文件及子文件夹").assertDoesNotExist()
-            compose.onNodeWithText("排序").assertExists()
+            compose.onNodeWithText("名称").assertExists()
         } finally {
             gate.countDown()
         }

@@ -24,7 +24,7 @@ data class BackupData(
     val cloudAccounts: String? = null,
 ) {
     companion object {
-        const val CURRENT_VERSION = 3
+        const val CURRENT_VERSION = 4
     }
 }
 

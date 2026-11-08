@@ -74,6 +74,9 @@ class WebDavBrowserViewModel @Inject constructor(
 
     // endregion
 
+    /** 列表直接观察每个视频的完整进度，返回播放器后自动刷新百分比。 */
+    val playbackHistoryFlow = playbackHistoryRepository.getAllHistoryFlow()
+
     companion object {
         private const val TAG = "WebDavBrowserVM"
         private const val PROVIDER_LABEL = "webdav"

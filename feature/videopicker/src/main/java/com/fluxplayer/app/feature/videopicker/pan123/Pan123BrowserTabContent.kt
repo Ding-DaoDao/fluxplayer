@@ -2,10 +2,34 @@ package com.fluxplayer.app.feature.videopicker.pan123
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
@@ -25,7 +49,6 @@ import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBa
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
-import com.fluxplayer.app.feature.videopicker.composables.SortDropdownMenuContent
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 
 /**
@@ -45,6 +68,7 @@ fun Pan123BrowserTabContent(
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
@@ -72,7 +96,7 @@ fun Pan123BrowserTabContent(
     var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
     var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-    var showSortMenu by remember { mutableStateOf(false) }
+
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
 
     // 排序是本地重排、不重新拉目录，列表不会自己回到顶部，这里发信号让面板滚回第一项。
@@ -158,25 +182,16 @@ fun Pan123BrowserTabContent(
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = { viewModel.loadMore() },
-            onSortClick = { showSortMenu = true },
-            showSortMenu = showSortMenu,
-            onSortMenuDismiss = { showSortMenu = false },
-            sortMenuContent = {
-                SortDropdownMenuContent(
-                    currentKey = currentSortKey,
-                    onSelect = { option ->
-                        showSortMenu = false
-                        val field = when (option.key) {
-                            "name:asc", "name:desc" -> "file_name"
-                            "time:asc", "time:desc" -> "update_time"
-                            "size:asc", "size:desc" -> "size"
-                            else -> "file_name"
-                        }
-                        val dir = if (option.key.endsWith(":desc")) "desc" else "asc"
-                        viewModel.setSort(field, dir)
-                    },
-                    onDismiss = { showSortMenu = false },
-                )
+            sortKey = currentSortKey,
+            onSortChange = { sortKey ->
+                val field = when (sortKey) {
+                    "name:asc", "name:desc" -> "file_name"
+                    "time:asc", "time:desc" -> "update_time"
+                    "size:asc", "size:desc" -> "size"
+                    else -> "file_name"
+                }
+                val dir = if (sortKey.endsWith(":desc")) "desc" else "asc"
+                viewModel.setSort(field, dir)
             },
             breadcrumbLabel = { it.label },
             loginContent = {
@@ -197,7 +212,7 @@ fun Pan123BrowserTabContent(
             providerName = "123云盘",
             onSettingsClick = onSettingsClick,
             onExitClick = { viewModel.logout() },
-            playedUriSet = state.playedUriStrings,
+            playbackHistory = playbackHistory,
             cloudProviderKey = "pan123",
             notificationEvents = viewModel.messageEvents,
             providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient) },
@@ -288,7 +303,6 @@ fun Pan123BrowserTabContent(
                 onClose = { imageViewerIndex = -1 },
             )
         }
-
     }
 }
 
