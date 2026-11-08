@@ -1032,6 +1032,7 @@ class PlayerService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        com.fluxplayer.app.core.mcp.McpPlaybackRegistry.unregister("video")
         com.fluxplayer.app.feature.player.ListeningHistorySessions.unregister(this)
         com.fluxplayer.app.feature.player.PlaybackCoordinator.shared.release(this)
         super.onDestroy()
@@ -1160,6 +1161,7 @@ class PlayerService : MediaSessionService() {
 
     /** 构建 MediaSession，用于初始化或降级重建。 */
     private fun buildMediaSession(player: ExoPlayer) {
+        com.fluxplayer.app.core.mcp.McpPlaybackRegistry.register("video", player)
         try {
             mediaSession = MediaSession.Builder(this, player).apply {
                 // 本地与视频播放器使用独立标识，避免与书源播放服务冲突。

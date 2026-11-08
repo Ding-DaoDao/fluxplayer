@@ -1,0 +1,4 @@
+<resources>
+    <string name="mcp_accessibility_name">Flux Player 智能体界面控制</string>
+    <string name="mcp_accessibility_description">允许已开启的 MCP 连接读取和操作 Flux Player 全部界面，包括搜索、播放、网盘文件管理和设置。无需访问密钥。仅操作本应用，不读取其他应用，不记录辅助功能事件。</string>
+</resources>

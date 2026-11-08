@@ -32,6 +32,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core:mcp"))
 
     implementation(project(":core:ui"))
     implementation(libs.backdrop)

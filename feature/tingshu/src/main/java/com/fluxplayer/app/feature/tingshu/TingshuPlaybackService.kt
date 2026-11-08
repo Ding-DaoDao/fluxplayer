@@ -255,6 +255,7 @@ class TingshuPlaybackService : MediaSessionService() {
         scope.launch {
             headsetPreferences.distinctUntilChanged().collect(player::setHandleAudioBecomingNoisy)
         }
+        com.fluxplayer.app.core.mcp.McpPlaybackRegistry.register("tingshu", player)
         session = MediaSession.Builder(this, player)
             .setId("fluxplayer.tingshu")
             .setShowPlayButtonIfPlaybackIsSuppressed(true)
@@ -596,6 +597,7 @@ class TingshuPlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        com.fluxplayer.app.core.mcp.McpPlaybackRegistry.unregister("tingshu")
         com.fluxplayer.app.feature.player.ListeningHistorySessions.unregister(this)
         com.fluxplayer.app.feature.player.PlaybackCoordinator.shared.release(this)
         destroying = true

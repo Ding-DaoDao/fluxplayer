@@ -49,11 +49,15 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
     @Inject
     lateinit var mediaRepository: MediaRepository
 
+    @Inject
+    lateinit var mcpExecutor: com.fluxplayer.app.mcp.AppMcpExecutor
+
     lateinit var openListManager: OpenListManager
         private set
 
     override fun onCreate() {
         super.onCreate()
+        com.fluxplayer.app.core.mcp.McpServerManager.configure(mcpExecutor, this)
 
         C189AuthProvider.initialize(this)
         registerActivityLifecycleCallbacks(C189SessionKeeper(applicationScope))

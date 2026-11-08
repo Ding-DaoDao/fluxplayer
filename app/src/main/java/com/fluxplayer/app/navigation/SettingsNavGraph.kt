@@ -52,6 +52,7 @@ fun NavGraphBuilder.settingsNavGraph(
             onNavigateUp = navController::navigateUp,
             onItemClick = { setting ->
                 when (setting) {
+                    Setting.MCP -> navController.navigate("mcp_settings_route")
                     Setting.APPEARANCE -> navController.navigateToAppearancePreferences()
                     Setting.MEDIA_LIBRARY -> navController.navigateToMediaLibraryPreferencesScreen()
                     Setting.PLAYER -> navController.navigateToPlayerPreferences()
@@ -66,6 +67,9 @@ fun NavGraphBuilder.settingsNavGraph(
                 }
             },
         )
+        composable("mcp_settings_route") {
+            com.fluxplayer.app.settings.screens.mcp.McpSettingsScreen(onNavigateUp = navController::navigateUp)
+        }
         appearancePreferencesScreen(onNavigateUp = navController::navigateUp)
         mediaLibraryPreferencesScreen(
             onNavigateUp = navController::navigateUp,

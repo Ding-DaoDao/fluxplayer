@@ -51,6 +51,7 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(28.dp),
         ) {
             com.fluxplayer.app.core.ui.avbox.AppInfoHeaderCard(version)
+            SettingsDestination(SettingRow.MCP, first = true, last = true) { onItemClick(Setting.MCP) }
             groups.forEach { (label, rows) ->
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(stringResource(label), Modifier.padding(start = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -94,6 +95,7 @@ private fun SettingsDestination(row: SettingRow, first: Boolean, last: Boolean, 
 }
 
 enum class Setting {
+    MCP,
     APPEARANCE,
     MEDIA_LIBRARY,
     PLAYER,
@@ -113,6 +115,12 @@ private enum class SettingRow(
     val icon: ImageVector,
     val setting: Setting,
 ) {
+    MCP(
+        titleResId = R.string.mcp_settings,
+        descriptionResId = R.string.mcp_settings_description,
+        icon = NextIcons.Link,
+        setting = Setting.MCP,
+    ),
     APPEARANCE(
         titleResId = R.string.appearance_name,
         descriptionResId = R.string.appearance_description,

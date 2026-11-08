@@ -34,6 +34,7 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core:mcp"))
 
     implementation(project(":core:common"))
     implementation(project(":core:ui"))

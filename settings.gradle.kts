@@ -39,6 +39,7 @@ dependencyResolutionManagement {
 rootProject.name = "FluxPlayer"
 include(":app")
 include(":core:common")
+include(":core:mcp")
 include(":core:data")
 include(":core:database")
 include(":core:datastore")

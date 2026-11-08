@@ -1,0 +1,4 @@
+<resources>
+    <string name="mcp_settings">MCP 智能体连接</string>
+    <string name="mcp_settings_description">允许智能体连接并控制播放</string>
+</resources>

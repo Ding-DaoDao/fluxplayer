@@ -19,8 +19,8 @@ android {
         targetSdk = libs.versions.android.targetSdk.get().toInt()
         applicationId = "com.fluxplayer.app"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 65
-        versionName = "0.17.2"
+        versionCode = 66
+        versionName = "0.17.3"
     }
 
     buildFeatures {
@@ -124,6 +124,8 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":core:mcp"))
+    implementation(libs.kotlinx.serialization.json)
 
     implementation(project(":core:common"))
     implementation(project(":core:data"))
@@ -165,6 +167,7 @@ dependencies {
     implementation(libs.github.anilbeesetti.nextlib.mediainfo)
 
     testImplementation(libs.junit4)
+    testImplementation(libs.orgjson)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(project(":feature:tingshu"))
