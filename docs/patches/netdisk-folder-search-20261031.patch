@@ -1,0 +1,77 @@
+--- a/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123.kt
+@@ -445,14 +445,11 @@
+ 
+     override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
+         ensureLogin()
+-        val (files, _) = Pan123Api.listFiles("0", page, keywords, 0)
+-        // 只展示文件夹和音频：图片/文档等不作为"书"出现
+-        val filtered = sortFiles(files.filter { it.isDirectory || it.isAudio })
+-        seedCovers(filtered)
+-        val list = filtered.map { toBook(it) }
+-        // 接口不返回 total，靠满页(100)判断是否有下一页；无法确定总页数时按约定返回 page+1
+-        val maxPage = if (files.size >= 100) page + 1 else page
+-        return Pair(list, maxPage)
++        val (files, total) = Pan123Api.listFiles("0", page, keywords, 0)
++        val result = pan123FolderSearchPage(files, page, total)
++        val folders = sortFiles(result.folders)
++        seedCovers(folders)
++        return Pair(folders.map { toBook(it) }, result.totalPages)
+     }
+ 
+     // ============ 分类 ============
+--- a/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123FolderSearchPage.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_pan123/Pan123FolderSearchPage.kt
+@@ -0,0 +1,11 @@
++package com.github.eprendre.sources_by_pan123
++
++import com.github.eprendre.sources_by_pan123.pan123.Pan123File
++
++internal data class Pan123FolderSearchPage(val folders: List<Pan123File>, val totalPages: Int)
++
++/** 只展示文件夹；后续页取决于原始响应，不能因为这一页只有音频文件就提前结束。 */
++internal fun pan123FolderSearchPage(files: List<Pan123File>, page: Int, reportedTotal: Int): Pan123FolderSearchPage {
++    val hasNext = if (reportedTotal > 0) page * 100L < reportedTotal else files.size >= 100
++    return Pan123FolderSearchPage(files.filter { it.isDirectory }, if (hasNext) page + 1 else page)
++}
+--- a/src/test/kotlin/com/github/eprendre/sources_by_pan123/Pan123FolderSearchPageTest.kt
++++ b/src/test/kotlin/com/github/eprendre/sources_by_pan123/Pan123FolderSearchPageTest.kt
+@@ -0,0 +1,38 @@
++package com.github.eprendre.sources_by_pan123
++
++import com.github.eprendre.sources_by_pan123.pan123.Pan123File
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class Pan123FolderSearchPageTest {
++    private fun item(name: String, directory: Boolean): Pan123File = Pan123File(name, name, if (directory) 1 else 0, 0L, "", "")
++
++    @Test
++    fun mixedResultsKeepFoldersIncludingFoldersWithAudioSuffix() {
++        val page = pan123FolderSearchPage(
++            listOf(item("小说", true), item("合集.mp3", true), item("第001集.mp3", false), item("cover.jpg", false), item("说明.txt", false)),
++            1,
++            5,
++        )
++        assertEquals(listOf("小说", "合集.mp3"), page.folders.map { it.fileName })
++        assertEquals(1, page.totalPages)
++    }
++
++    @Test
++    fun fullPageWithOnlyFilesStillAllowsNextPageWhenTotalIsUnavailable() {
++        val page = pan123FolderSearchPage((1..100).map { item("第${it}集.mp3", false) }, 1, 0)
++        assertTrue(page.folders.isEmpty())
++        assertEquals(2, page.totalPages)
++    }
++
++    @Test
++    fun serverTotalKeepsPaginationAfterFilteringAndStopsAtLastPage() {
++        val first = pan123FolderSearchPage(listOf(item("第001集.mp3", false)), 1, 201)
++        assertTrue(first.folders.isEmpty())
++        assertEquals(2, first.totalPages)
++        val last = pan123FolderSearchPage(listOf(item("小说", true)), 3, 201)
++        assertEquals(3, last.totalPages)
++        assertEquals(1, last.folders.size)
++    }
++}

@@ -1,0 +1,111 @@
+package PACKAGE_NAME
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class NetdiskFolderSearchTest {
+    private data class Entry(val id: String, val name: String, val dir: Boolean = true)
+    private fun engine(
+        scope: () -> String = { "account" },
+        now: () -> Long = { 0L },
+        reads: Int = 10,
+        read: (String, String?) -> FolderSearchSlice<Entry>,
+    ) = NetdiskFolderSearch(scope, Entry::id, Entry::name, Entry::dir, read, now, reads)
+
+    @Test fun nestedFoldersExcludeFilesAndKeepAudioNamedFolders() {
+        val search = engine { directory, _ ->
+            FolderSearchSlice(when (directory) {
+                "root" -> listOf(Entry("child", "其他"), Entry("file", "BOOK.mp3", false))
+                "child" -> listOf(Entry("book", "Book.mp3"))
+                else -> emptyList()
+            }, null)
+        }
+        assertEquals(listOf("book"), search.search("root", " book ", 1).first.map { it.id })
+    }
+
+    @Test fun emptyBatchStillHasNextPageAndRepeatedPageDoesNotReadAgain() {
+        var calls = 0
+        val search = engine(reads = 1) { directory, _ ->
+            calls++
+            FolderSearchSlice(if (directory == "root") listOf(Entry("child", "其他")) else listOf(Entry("book", "目标")), null)
+        }
+        assertEquals(emptyList<Entry>() to 2, search.search("root", "目标", 1))
+        val second = search.search("root", "目标", 2)
+        assertEquals(listOf("book"), second.first.map { it.id })
+        assertEquals(second, search.search("root", "目标", 2))
+        assertEquals(2, calls)
+    }
+
+    @Test fun cacheExpiresAndSeparatesAccountsAndRoots() {
+        var time = 0L
+        var account = "a"
+        var calls = 0
+        val search = engine(scope = { account }, now = { time }) { _, _ -> calls++; FolderSearchSlice(emptyList(), null) }
+        search.search("root", "书", 1)
+        search.search("root", "其他", 1)
+        assertEquals(1, calls)
+        time = 45_000
+        search.search("root", "书", 1)
+        assertEquals(2, calls)
+        account = "b"
+        search.search("root", "书", 1)
+        search.search("another", "书", 1)
+        assertEquals(4, calls)
+    }
+
+    @Test fun cyclesAndDuplicateEntriesDoNotRepeatResults() {
+        val search = engine { directory, _ -> FolderSearchSlice(
+            if (directory == "root") listOf(Entry("a", "书"), Entry("a", "书")) else listOf(Entry("root", "书")), null,
+        ) }
+        assertEquals(listOf("a", "root"), search.search("root", "书", 1).first.map { it.id })
+    }
+
+    @Test fun failureDoesNotLoseEarlierResultsInSameBatch() {
+        var fail = true
+        val search = engine { directory, _ ->
+            if (directory == "a" && fail) throw IllegalStateException("网络错误")
+            FolderSearchSlice(if (directory == "root") listOf(Entry("a", "书")) else emptyList(), null)
+        }
+        try { search.search("root", "书", 1); fail("应当失败") } catch (_: IllegalStateException) { }
+        fail = false
+        assertEquals(listOf("a"), search.search("root", "书", 1).first.map { it.id })
+    }
+
+    @Test fun duplicateCursorFailsInsteadOfLooping() {
+        val search = engine { _, _ -> FolderSearchSlice(listOf(Entry("file", "书", false)), "same") }
+        try { search.search("root", "书", 1); fail("应当检测重复分页") } catch (error: IllegalStateException) {
+            assertTrue(error.message!!.contains("重复分页"))
+        }
+    }
+
+    @Test fun accountChangeDuringReadRejectsResults() {
+        var account = "a"
+        val search = engine(scope = { account }) { _, _ -> account = "b"; FolderSearchSlice(listOf(Entry("book", "书")), null) }
+        try { search.search("root", "书", 1); fail("应当拒绝旧账号结果") } catch (error: IllegalStateException) {
+            assertTrue(error.message!!.contains("账号已切换"))
+        }
+    }
+
+    @Test fun interruptedSearchStopsBeforeNetwork() {
+        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
+        Thread.currentThread().interrupt()
+        try { search.search("root", "书", 1); fail("应当取消") } catch (_: InterruptedException) { } finally { Thread.interrupted() }
+    }
+
+    @Test fun blankKeywordDoesNotReadNetwork() {
+        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
+        assertEquals(emptyList<Entry>() to 0, search.search("root", "  ", 1))
+    }
+    @Test fun numericPagesUseReceivedCountInsteadOfRequestedPageSize() {
+        val next = folderSearchNextPage(null, 20, 45)
+        assertEquals("2:20", next)
+        val last = folderSearchNextPage(next, 20, 45)
+        assertEquals("3:40", last)
+        assertNull(folderSearchNextPage(last, 5, 45))
+    }
+
+    @Test fun numericEarlyEmptyPageIsFailure() {
+        try { folderSearchNextPage("2:20", 0, 45); fail("应当拒绝不完整分页") } catch (_: IllegalStateException) { }
+    }
+
+}

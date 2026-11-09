@@ -175,14 +175,7 @@ class TingshuRepository private constructor(private val context: Context) {
             SourceHost.captureMessages { messages ->
                 source(sourceId).getCategoryList(url).also { category ->
                     if (category.list.isEmpty() && messages.isNotEmpty()) error(messages.last())
-                    // 网盘封面按可见卡片加载，稳定标识让首次加载和缓存命中共用同一图片缓存。
-                    if (_sources.value.any { it.id == sourceId && it.packageEntry in NETDISK_COVER_PACKAGES }) {
-                        category.list.forEach { book ->
-                            val fallback = book.coverUrl.takeIf { "?file=" in book.bookUrl || "&file=" in book.bookUrl }.orEmpty()
-                            val coverScope = runCatching { JSONObject(book.jdrExtras).optString("coverScope") }.getOrDefault("")
-                            book.coverUrl = JarCoverReference.create(book.bookUrl, fallback, coverScope)
-                        }
-                    }
+                    prepareNetdiskCovers(sourceId, category.list)
                 }
             }
         }
@@ -192,7 +185,18 @@ class TingshuRepository private constructor(private val context: Context) {
         if (jdr.handles(sourceId)) return@withContext jdr.search(sourceId, keywords, page)
         val selected = source(sourceId)
         require(selected.isSearchable()) { "该书源不支持搜索" }
-        selected.search(keywords, page)
+        runInterruptible { selected.search(keywords, page) }.also { (books, _) -> prepareNetdiskCovers(sourceId, books) }
+    }
+
+    /** 搜索和分类共用账号隔离的稳定标识，搜索卡片也能补封面并复用磁盘缓存。 */
+    private fun prepareNetdiskCovers(sourceId: String, books: List<Book>) {
+        if (_sources.value.none { it.id == sourceId && it.packageEntry in NETDISK_COVER_PACKAGES }) return
+        books.forEach { book ->
+            if (JarCoverReference.bookUrl(book.coverUrl) != null) return@forEach
+            val fallback = book.coverUrl.takeIf { "?file=" in book.bookUrl || "&file=" in book.bookUrl }.orEmpty()
+            val coverScope = runCatching { JSONObject(book.jdrExtras).optString("coverScope") }.getOrDefault("")
+            book.coverUrl = JarCoverReference.create(book.bookUrl, fallback, coverScope)
+        }
     }
 
     suspend fun detail(sourceId: String, book: Book, refreshMetadata: Boolean = false): ListeningBook = withContext(dispatcher) {

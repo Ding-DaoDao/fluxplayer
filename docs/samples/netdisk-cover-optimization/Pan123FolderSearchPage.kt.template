@@ -1,0 +1,11 @@
+package com.github.eprendre.sources_by_pan123
+
+import com.github.eprendre.sources_by_pan123.pan123.Pan123File
+
+internal data class Pan123FolderSearchPage(val folders: List<Pan123File>, val totalPages: Int)
+
+/** 只展示文件夹；后续页取决于原始响应，不能因为这一页只有音频文件就提前结束。 */
+internal fun pan123FolderSearchPage(files: List<Pan123File>, page: Int, reportedTotal: Int): Pan123FolderSearchPage {
+    val hasNext = if (reportedTotal > 0) page * 100L < reportedTotal else files.size >= 100
+    return Pan123FolderSearchPage(files.filter { it.isDirectory }, if (hasNext) page + 1 else page)
+}

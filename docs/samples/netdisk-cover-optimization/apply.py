@@ -143,6 +143,22 @@ for provider, (cls, file_type, is_dir, file_id, thumbnail, scope, ttl) in specs.
         text = re.sub(r'        cancelCoverPrefetch\(\)\n', '', text)
     text = re.sub(r'preloadCovers\((pageItems|filtered), (?:if \(sub == 0\) 800L else 300L|800L)\)', r'seedCovers(\1)', text)
     text = text.replace('coverCache.clear()', 'coverLoader.invalidate()')
+    if provider == 'pan123':
+        for name, prefix in [('Pan123FolderSearchPage.kt', 'src/main/kotlin'), ('Pan123FolderSearchPageTest.kt', 'src/test/kotlin')]:
+            target = stage / prefix / 'com/github/eprendre/sources_by_pan123' / name
+            target.write_text(Path(__file__).with_name(name + '.template').read_text(encoding='utf-8'), encoding='utf-8')
+        start = text.index('    override fun search(')
+        end = text.index('    // ============ 分类', start)
+        text = text[:start] + '''    override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
+        ensureLogin()
+        val (files, total) = Pan123Api.listFiles("0", page, keywords, 0)
+        val result = pan123FolderSearchPage(files, page, total)
+        val folders = sortFiles(result.folders)
+        seedCovers(folders)
+        return Pair(folders.map { toBook(it) }, result.totalPages)
+    }
+
+''' + text[end:]
     # 复用宿主已经支持的透传字段，图片缓存只携带匿名账号标识。
     text = re.sub(r'(CloudSort\.metadata\((book|this),[^\n]+\))', r'\1\n            \2.jdrExtras = org.json.JSONObject(\2.jdrExtras).put("coverScope", coverLoader.scopeId()).toString()', text)
     if provider in ('aliyun', 'quark'):

@@ -1,0 +1,38 @@
+package com.github.eprendre.sources_by_pan123
+
+import com.github.eprendre.sources_by_pan123.pan123.Pan123File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class Pan123FolderSearchPageTest {
+    private fun item(name: String, directory: Boolean): Pan123File = Pan123File(name, name, if (directory) 1 else 0, 0L, "", "")
+
+    @Test
+    fun mixedResultsKeepFoldersIncludingFoldersWithAudioSuffix() {
+        val page = pan123FolderSearchPage(
+            listOf(item("小说", true), item("合集.mp3", true), item("第001集.mp3", false), item("cover.jpg", false), item("说明.txt", false)),
+            1,
+            5,
+        )
+        assertEquals(listOf("小说", "合集.mp3"), page.folders.map { it.fileName })
+        assertEquals(1, page.totalPages)
+    }
+
+    @Test
+    fun fullPageWithOnlyFilesStillAllowsNextPageWhenTotalIsUnavailable() {
+        val page = pan123FolderSearchPage((1..100).map { item("第${it}集.mp3", false) }, 1, 0)
+        assertTrue(page.folders.isEmpty())
+        assertEquals(2, page.totalPages)
+    }
+
+    @Test
+    fun serverTotalKeepsPaginationAfterFilteringAndStopsAtLastPage() {
+        val first = pan123FolderSearchPage(listOf(item("第001集.mp3", false)), 1, 201)
+        assertTrue(first.folders.isEmpty())
+        assertEquals(2, first.totalPages)
+        val last = pan123FolderSearchPage(listOf(item("小说", true)), 3, 201)
+        assertEquals(3, last.totalPages)
+        assertEquals(1, last.folders.size)
+    }
+}

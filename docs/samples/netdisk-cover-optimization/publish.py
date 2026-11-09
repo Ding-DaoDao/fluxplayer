@@ -22,7 +22,10 @@ def digest(path):
 files = []
 for provider, cls in [('aliyun', 'Aliyun'), ('cloud189', 'Cloud189'), ('quark', 'Quark'), ('yun139', 'Yun139'), ('pan123', 'Pan123')]:
     package = 'com/github/eprendre/sources_by_' + provider
-    for rel in [f'src/main/kotlin/{package}/{cls}.kt', f'src/main/kotlin/{package}/NetdiskCoverLoader.kt', f'src/test/kotlin/{package}/NetdiskCoverLoaderTest.kt']:
+    paths = [f'src/main/kotlin/{package}/{cls}.kt', f'src/main/kotlin/{package}/NetdiskCoverLoader.kt', f'src/test/kotlin/{package}/NetdiskCoverLoaderTest.kt']
+    if provider == 'pan123':
+        paths += [f'src/main/kotlin/{package}/Pan123FolderSearchPage.kt', f'src/test/kotlin/{package}/Pan123FolderSearchPageTest.kt']
+    for rel in paths:
         destination = source / rel
         destination.resolve().relative_to(origin)
         expected_key = str(Path(rel))

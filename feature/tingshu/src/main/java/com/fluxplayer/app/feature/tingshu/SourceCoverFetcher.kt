@@ -1,5 +1,6 @@
 package com.fluxplayer.app.feature.tingshu
 
+import android.net.Uri
 import coil3.Extras
 import coil3.ImageLoader
 import coil3.decode.DataSource
@@ -10,6 +11,7 @@ import coil3.network.NetworkHeaders
 import coil3.network.httpHeaders
 import coil3.request.Options
 import com.fluxplayer.app.core.tingshu.ListeningResource
+import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -46,6 +48,22 @@ internal class SourceCoverFetcher(private val resolve: suspend (Boolean) -> List
         for (attempt in 0..1) {
             try {
                 val resource = resolve(attempt > 0) ?: throw NoCoverException()
+                val uri = Uri.parse(resource.url)
+                if (uri.scheme == "file") {
+                    // Fetcher 已运行在 Coil 的读取线程，直接写入，避免跨协程返回快照时泄漏句柄。
+                    val snapshot = uri.path?.let { path -> SourceCoverDiskCache.cacheFile(disk, key, File(path), options.diskCachePolicy.writeEnabled) }
+                    if (snapshot != null) {
+                        if (data.forceRefresh || attempt > 0) {
+                            com.fluxplayer.app.core.tingshu.ListeningCoverStore.restoredFile(options.context, data.sourceId, data.reference)?.delete()
+                        }
+                        // 下次直接按同一书籍缓存键读取，不再排队调用书源和鉴权逻辑。
+                        return@Fetcher SourceFetchResult(
+                            ImageSource(snapshot.data, disk!!.fileSystem, key, snapshot),
+                            mimeType = null,
+                            dataSource = DataSource.DISK,
+                        )
+                    }
+                }
                 val headers = NetworkHeaders.Builder().apply {
                     resource.headers.forEach { (name, value) -> set(name, value) }
                     if (data.forceRefresh || attempt > 0) set("Cache-Control", "no-cache")

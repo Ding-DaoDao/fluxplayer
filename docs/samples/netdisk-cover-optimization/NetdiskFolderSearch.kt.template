@@ -1,0 +1,138 @@
+package PACKAGE_NAME
+
+import java.io.IOException
+import java.util.ArrayDeque
+
+/** 与浏览页一致：从书库目录广度遍历，只按文件夹名称匹配，不把音频文件当作书籍。 */
+internal class NetdiskFolderSearch<T>(
+    private val scope: () -> String,
+    private val id: (T) -> String,
+    private val name: (T) -> String,
+    private val isDirectory: (T) -> Boolean,
+    private val read: (String, String?) -> FolderSearchSlice<T>,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val batchReads: Int = 10,
+) {
+    private data class Task(val directory: String, val cursor: String?, val depth: Int)
+    private data class Cached<T>(val time: Long, val slice: FolderSearchSlice<T>)
+    private val cache = LinkedHashMap<Triple<String, String, String?>, Cached<T>>(16, .75f, true)
+    private var sessionKey: List<String>? = null
+    private val queue = ArrayDeque<Task>()
+    private val directories = HashSet<String>()
+    private val entries = HashSet<Pair<String, String>>()
+    private val cursors = HashSet<Pair<String, String>>()
+    private val pages = mutableListOf<Pair<List<T>, Int>>()
+    private var examined = 0
+
+    @Synchronized
+    fun search(root: String, query: String, page: Int): Pair<List<T>, Int> {
+        require(page > 0) { "搜索页码无效" }
+        val keyword = query.trim()
+        if (keyword.isEmpty()) return emptyList<T>() to 0
+        val account = scope()
+        checkActive(account)
+        val key = listOf(account, root, keyword.lowercase())
+        if (page == 1 || key != sessionKey) {
+            queue.clear()
+            directories.clear()
+            entries.clear()
+            cursors.clear()
+            pages.clear()
+            examined = 0
+            directories.add(root)
+            queue.add(Task(root, null, 0))
+            sessionKey = key
+        }
+        require(page <= pages.size + 1) { "搜索状态已失效，请重新搜索" }
+        if (page <= pages.size) return pages[page - 1]
+        val savedQueue = queue.toList()
+        val savedDirectories = directories.toSet()
+        val savedEntries = entries.toSet()
+        val savedCursors = cursors.toSet()
+        val savedExamined = examined
+        val found = mutableListOf<T>()
+        try {
+            var reads = 0
+            val started = now()
+            while (queue.isNotEmpty() && reads < batchReads && found.size < 100 && (reads == 0 || now() - started < 6000)) {
+                checkActive(account)
+                val task = queue.first
+                val cacheKey = Triple(account, task.directory, task.cursor)
+                val cached = cache[cacheKey]?.takeIf { now() - it.time in 0 until 45_000 }
+                val slice = cached?.slice ?: readChecked(task, account).also {
+                    if (it.items.size <= 1000) cache[cacheKey] = Cached(now(), it)
+                    while (cache.size > 128 || cache.values.sumOf { value -> value.slice.items.size } > 20_000) {
+                        cache.remove(cache.keys.first())
+                    }
+                }
+                checkActive(account)
+                val fresh = slice.items.distinctBy(id).filter { task.directory to id(it) !in entries }
+                val next = slice.next?.takeIf { it.isNotBlank() }
+                check(next == null || (fresh.isNotEmpty() && task.directory to next !in cursors && next != task.cursor)) {
+                    "网盘返回了重复分页，请稍后重新搜索"
+                }
+                check(next == null || cursors.count { it.first == task.directory } < 199) { "单个目录超过 200 页，请缩小书库目录" }
+                check(examined + fresh.size <= 50_000) { "搜索已达到 50000 个条目上限，请缩小书库目录" }
+                val children = fresh.filter(isDirectory).filter { id(it) !in directories }
+                check(directories.size + children.map(id).distinct().size <= 2000) { "搜索已达到 2000 个目录上限，请缩小书库目录" }
+                check(children.isEmpty() || task.depth < 64) { "搜索目录层级超过 64 层，请缩小书库目录" }
+                // 一页处理成功后才推进游标，失败重试时不会漏掉这一页。
+                queue.removeFirst()
+                fresh.forEach { entries.add(task.directory to id(it)) }
+                examined += fresh.size
+                children.forEach {
+                    if (directories.add(id(it))) queue.add(Task(id(it), null, task.depth + 1))
+                }
+                if (next != null) {
+                    cursors.add(task.directory to next)
+                    queue.addFirst(Task(task.directory, next, task.depth))
+                }
+                val previousHits = (pages.flatMap { it.first } + found).map(id).toHashSet()
+                found.addAll(fresh.filter { isDirectory(it) && id(it) !in previousHits && name(it).contains(keyword, ignoreCase = true) })
+                reads++
+            }
+            check(pages.sumOf { it.first.size } + found.size <= 5000) { "搜索已达到 5000 个结果上限，请缩小书库目录" }
+            checkActive(account)
+            return (found.toList() to if (queue.isEmpty()) page else page + 1).also { pages.add(it) }
+        } catch (error: Exception) {
+            queue.clear()
+            queue.addAll(savedQueue)
+            directories.clear()
+            directories.addAll(savedDirectories)
+            entries.clear()
+            entries.addAll(savedEntries)
+            cursors.clear()
+            cursors.addAll(savedCursors)
+            examined = savedExamined
+            throw error
+        }
+    }
+
+    private fun checkActive(account: String) {
+        if (Thread.currentThread().isInterrupted) throw InterruptedException("搜索已取消")
+        check(scope() == account) { "网盘账号已切换，请重新搜索" }
+    }
+
+    private fun readChecked(task: Task, account: String): FolderSearchSlice<T> {
+        return try {
+            read(task.directory, task.cursor)
+        } catch (error: IOException) {
+            // 只重试明确的网络故障；鉴权和业务错误由各网盘原有逻辑处理。
+            checkActive(account)
+            Thread.sleep(2000)
+            checkActive(account)
+            read(task.directory, task.cursor)
+        }
+    }
+}
+
+internal data class FolderSearchSlice<T>(val items: List<T>, val next: String?)
+
+/** 按实际收到的条数继续翻页，兼容服务端把单页数量限制得比请求值更小。 */
+internal fun folderSearchNextPage(cursor: String?, size: Int, total: Int): String? {
+    val page = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
+    val received = cursor?.substringAfter(':')?.toIntOrNull() ?: 0
+    val count = received + size
+    check(size > 0 || count >= total) { "网盘分页提前结束，请重新搜索" }
+    return if (count < total) "${page + 1}:$count" else null
+}

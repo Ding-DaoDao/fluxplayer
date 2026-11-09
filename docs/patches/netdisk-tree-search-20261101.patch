@@ -1,0 +1,1244 @@
+--- a/src/main/kotlin/com/github/eprendre/sources_by_aliyun/Aliyun.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_aliyun/Aliyun.kt
+@@ -112,16 +112,31 @@
+     /** 解析全程不用 WebView（令牌由用户从浏览器复制），没有 WebView 的设备也能用 */
+     override fun isWebViewNotRequired(): Boolean = true
+ 
+-    /** 网页版接口没有给第三方用的全文搜索 */
+-    override fun isSearchable(): Boolean = false
++    /** 支持配置的书库目录及子目录搜索 */
++    override fun isSearchable(): Boolean = true
+ 
+     override fun isDiscoverable(): Boolean = true
+ 
+     /** 最近一次列表加载失败的原因，供「提示页」展示 */
+     private var helpMessage: String = HELP_TEXT
+ 
++    /** 搜索与浏览页共用列目录接口，账号隔离；每批最多读取十页目录。 */
++    private val folderSearch = NetdiskFolderSearch(
++        scope = { coverLoader.scopeId() + "|" + pref("driveType") },
++        id = { file: AliyunFile -> file.fileId },
++        name = { it.name },
++        isDirectory = { it.isDir },
++        read = { directory, cursor ->
++            val (files, next) = AliyunApi.listFiles(directory, cursor)
++            FolderSearchSlice(files, next)
++        },
++    )
++
+     override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
+-        return Pair(emptyList(), 0)
++        ensureConfigured()
++        val root = getRootDirId()
++        val (files, total) = folderSearch.search(root, keywords, page)
++        return files.map(::toBook) to total
+     }
+ 
+     // ============ 源配置 ============
+--- /dev/null
++++ b/src/main/kotlin/com/github/eprendre/sources_by_aliyun/NetdiskFolderSearch.kt
+@@ -0,0 +1,138 @@
++package com.github.eprendre.sources_by_aliyun
++
++import java.io.IOException
++import java.util.ArrayDeque
++
++/** 与浏览页一致：从书库目录广度遍历，只按文件夹名称匹配，不把音频文件当作书籍。 */
++internal class NetdiskFolderSearch<T>(
++    private val scope: () -> String,
++    private val id: (T) -> String,
++    private val name: (T) -> String,
++    private val isDirectory: (T) -> Boolean,
++    private val read: (String, String?) -> FolderSearchSlice<T>,
++    private val now: () -> Long = System::currentTimeMillis,
++    private val batchReads: Int = 10,
++) {
++    private data class Task(val directory: String, val cursor: String?, val depth: Int)
++    private data class Cached<T>(val time: Long, val slice: FolderSearchSlice<T>)
++    private val cache = LinkedHashMap<Triple<String, String, String?>, Cached<T>>(16, .75f, true)
++    private var sessionKey: List<String>? = null
++    private val queue = ArrayDeque<Task>()
++    private val directories = HashSet<String>()
++    private val entries = HashSet<Pair<String, String>>()
++    private val cursors = HashSet<Pair<String, String>>()
++    private val pages = mutableListOf<Pair<List<T>, Int>>()
++    private var examined = 0
++
++    @Synchronized
++    fun search(root: String, query: String, page: Int): Pair<List<T>, Int> {
++        require(page > 0) { "搜索页码无效" }
++        val keyword = query.trim()
++        if (keyword.isEmpty()) return emptyList<T>() to 0
++        val account = scope()
++        checkActive(account)
++        val key = listOf(account, root, keyword.lowercase())
++        if (page == 1 || key != sessionKey) {
++            queue.clear()
++            directories.clear()
++            entries.clear()
++            cursors.clear()
++            pages.clear()
++            examined = 0
++            directories.add(root)
++            queue.add(Task(root, null, 0))
++            sessionKey = key
++        }
++        require(page <= pages.size + 1) { "搜索状态已失效，请重新搜索" }
++        if (page <= pages.size) return pages[page - 1]
++        val savedQueue = queue.toList()
++        val savedDirectories = directories.toSet()
++        val savedEntries = entries.toSet()
++        val savedCursors = cursors.toSet()
++        val savedExamined = examined
++        val found = mutableListOf<T>()
++        try {
++            var reads = 0
++            val started = now()
++            while (queue.isNotEmpty() && reads < batchReads && found.size < 100 && (reads == 0 || now() - started < 6000)) {
++                checkActive(account)
++                val task = queue.first
++                val cacheKey = Triple(account, task.directory, task.cursor)
++                val cached = cache[cacheKey]?.takeIf { now() - it.time in 0 until 45_000 }
++                val slice = cached?.slice ?: readChecked(task, account).also {
++                    if (it.items.size <= 1000) cache[cacheKey] = Cached(now(), it)
++                    while (cache.size > 128 || cache.values.sumOf { value -> value.slice.items.size } > 20_000) {
++                        cache.remove(cache.keys.first())
++                    }
++                }
++                checkActive(account)
++                val fresh = slice.items.distinctBy(id).filter { task.directory to id(it) !in entries }
++                val next = slice.next?.takeIf { it.isNotBlank() }
++                check(next == null || (fresh.isNotEmpty() && task.directory to next !in cursors && next != task.cursor)) {
++                    "网盘返回了重复分页，请稍后重新搜索"
++                }
++                check(next == null || cursors.count { it.first == task.directory } < 199) { "单个目录超过 200 页，请缩小书库目录" }
++                check(examined + fresh.size <= 50_000) { "搜索已达到 50000 个条目上限，请缩小书库目录" }
++                val children = fresh.filter(isDirectory).filter { id(it) !in directories }
++                check(directories.size + children.map(id).distinct().size <= 2000) { "搜索已达到 2000 个目录上限，请缩小书库目录" }
++                check(children.isEmpty() || task.depth < 64) { "搜索目录层级超过 64 层，请缩小书库目录" }
++                // 一页处理成功后才推进游标，失败重试时不会漏掉这一页。
++                queue.removeFirst()
++                fresh.forEach { entries.add(task.directory to id(it)) }
++                examined += fresh.size
++                children.forEach {
++                    if (directories.add(id(it))) queue.add(Task(id(it), null, task.depth + 1))
++                }
++                if (next != null) {
++                    cursors.add(task.directory to next)
++                    queue.addFirst(Task(task.directory, next, task.depth))
++                }
++                val previousHits = (pages.flatMap { it.first } + found).map(id).toHashSet()
++                found.addAll(fresh.filter { isDirectory(it) && id(it) !in previousHits && name(it).contains(keyword, ignoreCase = true) })
++                reads++
++            }
++            check(pages.sumOf { it.first.size } + found.size <= 5000) { "搜索已达到 5000 个结果上限，请缩小书库目录" }
++            checkActive(account)
++            return (found.toList() to if (queue.isEmpty()) page else page + 1).also { pages.add(it) }
++        } catch (error: Exception) {
++            queue.clear()
++            queue.addAll(savedQueue)
++            directories.clear()
++            directories.addAll(savedDirectories)
++            entries.clear()
++            entries.addAll(savedEntries)
++            cursors.clear()
++            cursors.addAll(savedCursors)
++            examined = savedExamined
++            throw error
++        }
++    }
++
++    private fun checkActive(account: String) {
++        if (Thread.currentThread().isInterrupted) throw InterruptedException("搜索已取消")
++        check(scope() == account) { "网盘账号已切换，请重新搜索" }
++    }
++
++    private fun readChecked(task: Task, account: String): FolderSearchSlice<T> {
++        return try {
++            read(task.directory, task.cursor)
++        } catch (error: IOException) {
++            // 只重试明确的网络故障；鉴权和业务错误由各网盘原有逻辑处理。
++            checkActive(account)
++            Thread.sleep(2000)
++            checkActive(account)
++            read(task.directory, task.cursor)
++        }
++    }
++}
++
++internal data class FolderSearchSlice<T>(val items: List<T>, val next: String?)
++
++/** 按实际收到的条数继续翻页，兼容服务端把单页数量限制得比请求值更小。 */
++internal fun folderSearchNextPage(cursor: String?, size: Int, total: Int): String? {
++    val page = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++    val received = cursor?.substringAfter(':')?.toIntOrNull() ?: 0
++    val count = received + size
++    check(size > 0 || count >= total) { "网盘分页提前结束，请重新搜索" }
++    return if (count < total) "${page + 1}:$count" else null
++}
+--- /dev/null
++++ b/src/test/kotlin/com/github/eprendre/sources_by_aliyun/NetdiskFolderSearchTest.kt
+@@ -0,0 +1,111 @@
++package com.github.eprendre.sources_by_aliyun
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class NetdiskFolderSearchTest {
++    private data class Entry(val id: String, val name: String, val dir: Boolean = true)
++    private fun engine(
++        scope: () -> String = { "account" },
++        now: () -> Long = { 0L },
++        reads: Int = 10,
++        read: (String, String?) -> FolderSearchSlice<Entry>,
++    ) = NetdiskFolderSearch(scope, Entry::id, Entry::name, Entry::dir, read, now, reads)
++
++    @Test fun nestedFoldersExcludeFilesAndKeepAudioNamedFolders() {
++        val search = engine { directory, _ ->
++            FolderSearchSlice(when (directory) {
++                "root" -> listOf(Entry("child", "其他"), Entry("file", "BOOK.mp3", false))
++                "child" -> listOf(Entry("book", "Book.mp3"))
++                else -> emptyList()
++            }, null)
++        }
++        assertEquals(listOf("book"), search.search("root", " book ", 1).first.map { it.id })
++    }
++
++    @Test fun emptyBatchStillHasNextPageAndRepeatedPageDoesNotReadAgain() {
++        var calls = 0
++        val search = engine(reads = 1) { directory, _ ->
++            calls++
++            FolderSearchSlice(if (directory == "root") listOf(Entry("child", "其他")) else listOf(Entry("book", "目标")), null)
++        }
++        assertEquals(emptyList<Entry>() to 2, search.search("root", "目标", 1))
++        val second = search.search("root", "目标", 2)
++        assertEquals(listOf("book"), second.first.map { it.id })
++        assertEquals(second, search.search("root", "目标", 2))
++        assertEquals(2, calls)
++    }
++
++    @Test fun cacheExpiresAndSeparatesAccountsAndRoots() {
++        var time = 0L
++        var account = "a"
++        var calls = 0
++        val search = engine(scope = { account }, now = { time }) { _, _ -> calls++; FolderSearchSlice(emptyList(), null) }
++        search.search("root", "书", 1)
++        search.search("root", "其他", 1)
++        assertEquals(1, calls)
++        time = 45_000
++        search.search("root", "书", 1)
++        assertEquals(2, calls)
++        account = "b"
++        search.search("root", "书", 1)
++        search.search("another", "书", 1)
++        assertEquals(4, calls)
++    }
++
++    @Test fun cyclesAndDuplicateEntriesDoNotRepeatResults() {
++        val search = engine { directory, _ -> FolderSearchSlice(
++            if (directory == "root") listOf(Entry("a", "书"), Entry("a", "书")) else listOf(Entry("root", "书")), null,
++        ) }
++        assertEquals(listOf("a", "root"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun failureDoesNotLoseEarlierResultsInSameBatch() {
++        var fail = true
++        val search = engine { directory, _ ->
++            if (directory == "a" && fail) throw IllegalStateException("网络错误")
++            FolderSearchSlice(if (directory == "root") listOf(Entry("a", "书")) else emptyList(), null)
++        }
++        try { search.search("root", "书", 1); fail("应当失败") } catch (_: IllegalStateException) { }
++        fail = false
++        assertEquals(listOf("a"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun duplicateCursorFailsInsteadOfLooping() {
++        val search = engine { _, _ -> FolderSearchSlice(listOf(Entry("file", "书", false)), "same") }
++        try { search.search("root", "书", 1); fail("应当检测重复分页") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("重复分页"))
++        }
++    }
++
++    @Test fun accountChangeDuringReadRejectsResults() {
++        var account = "a"
++        val search = engine(scope = { account }) { _, _ -> account = "b"; FolderSearchSlice(listOf(Entry("book", "书")), null) }
++        try { search.search("root", "书", 1); fail("应当拒绝旧账号结果") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("账号已切换"))
++        }
++    }
++
++    @Test fun interruptedSearchStopsBeforeNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        Thread.currentThread().interrupt()
++        try { search.search("root", "书", 1); fail("应当取消") } catch (_: InterruptedException) { } finally { Thread.interrupted() }
++    }
++
++    @Test fun blankKeywordDoesNotReadNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        assertEquals(emptyList<Entry>() to 0, search.search("root", "  ", 1))
++    }
++    @Test fun numericPagesUseReceivedCountInsteadOfRequestedPageSize() {
++        val next = folderSearchNextPage(null, 20, 45)
++        assertEquals("2:20", next)
++        val last = folderSearchNextPage(next, 20, 45)
++        assertEquals("3:40", last)
++        assertNull(folderSearchNextPage(last, 5, 45))
++    }
++
++    @Test fun numericEarlyEmptyPageIsFailure() {
++        try { folderSearchNextPage("2:20", 0, 45); fail("应当拒绝不完整分页") } catch (_: IllegalStateException) { }
++    }
++
++}
+--- a/src/main/kotlin/com/github/eprendre/sources_by_cloud189/Cloud189.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_cloud189/Cloud189.kt
+@@ -48,7 +48,7 @@
+  *  2. 源设置里手动填 Cookie（浏览器登录后 Console 输 document.cookie 复制）；
+  *  3. 源设置里填 手机号 + 密码：走 5 步 RSA 登录，可拿 refreshToken 自动续期。
+  *
+- * 无搜索功能（189 无搜索接口，isSearchable=false）。
++ * 支持书库目录树搜索，仅返回文件夹。
+  *
+  * 注：播放直链是 open API 的 `download.cloud.189.cn` 预签名 URL（带 expired+sig），
+  * Range 206 无需任何头，故不实现 AudioUrlExtraHeaders；
+@@ -96,7 +96,7 @@
+     /** 播放/封面走 WebView 无关的纯 HTTP，但登录入口需要 WebView 承载登录页 */
+     override fun isWebViewNotRequired(): Boolean = false
+ 
+-    override fun isSearchable(): Boolean = false
++    override fun isSearchable(): Boolean = true
+ 
+     override fun isDiscoverable(): Boolean = true
+ 
+@@ -105,8 +105,25 @@
+     override fun isCacheable(): Boolean =
+         ExternalSourcePrefs.getString("${getSourceId()}.enable_cache", "true").toBoolean()
+ 
+-    /** 天翼云盘无搜索接口（TingShu.search 是抽象方法必须实现） */
+-    override fun search(keywords: String, page: Int): Pair<List<Book>, Int> = Pair(emptyList(), 0)
++    /** 搜索与浏览页共用列目录接口，账号隔离；每批最多读取十页目录。 */
++    private val folderSearch = NetdiskFolderSearch(
++        scope = { coverLoader.scopeId() },
++        id = { file: C189File -> file.fileId },
++        name = { it.fileName },
++        isDirectory = { it.isDir },
++        read = { directory, cursor ->
++            val pageNumber = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++            val (files, total) = C189Api.listFiles(directory, pageNumber, 100)
++            FolderSearchSlice(files, folderSearchNextPage(cursor, files.size, total))
++        },
++    )
++
++    override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
++        ensureLogin()
++        val root = getRootDirId()
++        val (files, total) = folderSearch.search(root, keywords, page)
++        return files.map(::toBook) to total
++    }
+ 
+     // ============ 登录（ILogin：App 内 WebView 登录，凭证自动抓取） ============
+ 
+--- /dev/null
++++ b/src/main/kotlin/com/github/eprendre/sources_by_cloud189/NetdiskFolderSearch.kt
+@@ -0,0 +1,138 @@
++package com.github.eprendre.sources_by_cloud189
++
++import java.io.IOException
++import java.util.ArrayDeque
++
++/** 与浏览页一致：从书库目录广度遍历，只按文件夹名称匹配，不把音频文件当作书籍。 */
++internal class NetdiskFolderSearch<T>(
++    private val scope: () -> String,
++    private val id: (T) -> String,
++    private val name: (T) -> String,
++    private val isDirectory: (T) -> Boolean,
++    private val read: (String, String?) -> FolderSearchSlice<T>,
++    private val now: () -> Long = System::currentTimeMillis,
++    private val batchReads: Int = 10,
++) {
++    private data class Task(val directory: String, val cursor: String?, val depth: Int)
++    private data class Cached<T>(val time: Long, val slice: FolderSearchSlice<T>)
++    private val cache = LinkedHashMap<Triple<String, String, String?>, Cached<T>>(16, .75f, true)
++    private var sessionKey: List<String>? = null
++    private val queue = ArrayDeque<Task>()
++    private val directories = HashSet<String>()
++    private val entries = HashSet<Pair<String, String>>()
++    private val cursors = HashSet<Pair<String, String>>()
++    private val pages = mutableListOf<Pair<List<T>, Int>>()
++    private var examined = 0
++
++    @Synchronized
++    fun search(root: String, query: String, page: Int): Pair<List<T>, Int> {
++        require(page > 0) { "搜索页码无效" }
++        val keyword = query.trim()
++        if (keyword.isEmpty()) return emptyList<T>() to 0
++        val account = scope()
++        checkActive(account)
++        val key = listOf(account, root, keyword.lowercase())
++        if (page == 1 || key != sessionKey) {
++            queue.clear()
++            directories.clear()
++            entries.clear()
++            cursors.clear()
++            pages.clear()
++            examined = 0
++            directories.add(root)
++            queue.add(Task(root, null, 0))
++            sessionKey = key
++        }
++        require(page <= pages.size + 1) { "搜索状态已失效，请重新搜索" }
++        if (page <= pages.size) return pages[page - 1]
++        val savedQueue = queue.toList()
++        val savedDirectories = directories.toSet()
++        val savedEntries = entries.toSet()
++        val savedCursors = cursors.toSet()
++        val savedExamined = examined
++        val found = mutableListOf<T>()
++        try {
++            var reads = 0
++            val started = now()
++            while (queue.isNotEmpty() && reads < batchReads && found.size < 100 && (reads == 0 || now() - started < 6000)) {
++                checkActive(account)
++                val task = queue.first
++                val cacheKey = Triple(account, task.directory, task.cursor)
++                val cached = cache[cacheKey]?.takeIf { now() - it.time in 0 until 45_000 }
++                val slice = cached?.slice ?: readChecked(task, account).also {
++                    if (it.items.size <= 1000) cache[cacheKey] = Cached(now(), it)
++                    while (cache.size > 128 || cache.values.sumOf { value -> value.slice.items.size } > 20_000) {
++                        cache.remove(cache.keys.first())
++                    }
++                }
++                checkActive(account)
++                val fresh = slice.items.distinctBy(id).filter { task.directory to id(it) !in entries }
++                val next = slice.next?.takeIf { it.isNotBlank() }
++                check(next == null || (fresh.isNotEmpty() && task.directory to next !in cursors && next != task.cursor)) {
++                    "网盘返回了重复分页，请稍后重新搜索"
++                }
++                check(next == null || cursors.count { it.first == task.directory } < 199) { "单个目录超过 200 页，请缩小书库目录" }
++                check(examined + fresh.size <= 50_000) { "搜索已达到 50000 个条目上限，请缩小书库目录" }
++                val children = fresh.filter(isDirectory).filter { id(it) !in directories }
++                check(directories.size + children.map(id).distinct().size <= 2000) { "搜索已达到 2000 个目录上限，请缩小书库目录" }
++                check(children.isEmpty() || task.depth < 64) { "搜索目录层级超过 64 层，请缩小书库目录" }
++                // 一页处理成功后才推进游标，失败重试时不会漏掉这一页。
++                queue.removeFirst()
++                fresh.forEach { entries.add(task.directory to id(it)) }
++                examined += fresh.size
++                children.forEach {
++                    if (directories.add(id(it))) queue.add(Task(id(it), null, task.depth + 1))
++                }
++                if (next != null) {
++                    cursors.add(task.directory to next)
++                    queue.addFirst(Task(task.directory, next, task.depth))
++                }
++                val previousHits = (pages.flatMap { it.first } + found).map(id).toHashSet()
++                found.addAll(fresh.filter { isDirectory(it) && id(it) !in previousHits && name(it).contains(keyword, ignoreCase = true) })
++                reads++
++            }
++            check(pages.sumOf { it.first.size } + found.size <= 5000) { "搜索已达到 5000 个结果上限，请缩小书库目录" }
++            checkActive(account)
++            return (found.toList() to if (queue.isEmpty()) page else page + 1).also { pages.add(it) }
++        } catch (error: Exception) {
++            queue.clear()
++            queue.addAll(savedQueue)
++            directories.clear()
++            directories.addAll(savedDirectories)
++            entries.clear()
++            entries.addAll(savedEntries)
++            cursors.clear()
++            cursors.addAll(savedCursors)
++            examined = savedExamined
++            throw error
++        }
++    }
++
++    private fun checkActive(account: String) {
++        if (Thread.currentThread().isInterrupted) throw InterruptedException("搜索已取消")
++        check(scope() == account) { "网盘账号已切换，请重新搜索" }
++    }
++
++    private fun readChecked(task: Task, account: String): FolderSearchSlice<T> {
++        return try {
++            read(task.directory, task.cursor)
++        } catch (error: IOException) {
++            // 只重试明确的网络故障；鉴权和业务错误由各网盘原有逻辑处理。
++            checkActive(account)
++            Thread.sleep(2000)
++            checkActive(account)
++            read(task.directory, task.cursor)
++        }
++    }
++}
++
++internal data class FolderSearchSlice<T>(val items: List<T>, val next: String?)
++
++/** 按实际收到的条数继续翻页，兼容服务端把单页数量限制得比请求值更小。 */
++internal fun folderSearchNextPage(cursor: String?, size: Int, total: Int): String? {
++    val page = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++    val received = cursor?.substringAfter(':')?.toIntOrNull() ?: 0
++    val count = received + size
++    check(size > 0 || count >= total) { "网盘分页提前结束，请重新搜索" }
++    return if (count < total) "${page + 1}:$count" else null
++}
+--- /dev/null
++++ b/src/test/kotlin/com/github/eprendre/sources_by_cloud189/NetdiskFolderSearchTest.kt
+@@ -0,0 +1,111 @@
++package com.github.eprendre.sources_by_cloud189
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class NetdiskFolderSearchTest {
++    private data class Entry(val id: String, val name: String, val dir: Boolean = true)
++    private fun engine(
++        scope: () -> String = { "account" },
++        now: () -> Long = { 0L },
++        reads: Int = 10,
++        read: (String, String?) -> FolderSearchSlice<Entry>,
++    ) = NetdiskFolderSearch(scope, Entry::id, Entry::name, Entry::dir, read, now, reads)
++
++    @Test fun nestedFoldersExcludeFilesAndKeepAudioNamedFolders() {
++        val search = engine { directory, _ ->
++            FolderSearchSlice(when (directory) {
++                "root" -> listOf(Entry("child", "其他"), Entry("file", "BOOK.mp3", false))
++                "child" -> listOf(Entry("book", "Book.mp3"))
++                else -> emptyList()
++            }, null)
++        }
++        assertEquals(listOf("book"), search.search("root", " book ", 1).first.map { it.id })
++    }
++
++    @Test fun emptyBatchStillHasNextPageAndRepeatedPageDoesNotReadAgain() {
++        var calls = 0
++        val search = engine(reads = 1) { directory, _ ->
++            calls++
++            FolderSearchSlice(if (directory == "root") listOf(Entry("child", "其他")) else listOf(Entry("book", "目标")), null)
++        }
++        assertEquals(emptyList<Entry>() to 2, search.search("root", "目标", 1))
++        val second = search.search("root", "目标", 2)
++        assertEquals(listOf("book"), second.first.map { it.id })
++        assertEquals(second, search.search("root", "目标", 2))
++        assertEquals(2, calls)
++    }
++
++    @Test fun cacheExpiresAndSeparatesAccountsAndRoots() {
++        var time = 0L
++        var account = "a"
++        var calls = 0
++        val search = engine(scope = { account }, now = { time }) { _, _ -> calls++; FolderSearchSlice(emptyList(), null) }
++        search.search("root", "书", 1)
++        search.search("root", "其他", 1)
++        assertEquals(1, calls)
++        time = 45_000
++        search.search("root", "书", 1)
++        assertEquals(2, calls)
++        account = "b"
++        search.search("root", "书", 1)
++        search.search("another", "书", 1)
++        assertEquals(4, calls)
++    }
++
++    @Test fun cyclesAndDuplicateEntriesDoNotRepeatResults() {
++        val search = engine { directory, _ -> FolderSearchSlice(
++            if (directory == "root") listOf(Entry("a", "书"), Entry("a", "书")) else listOf(Entry("root", "书")), null,
++        ) }
++        assertEquals(listOf("a", "root"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun failureDoesNotLoseEarlierResultsInSameBatch() {
++        var fail = true
++        val search = engine { directory, _ ->
++            if (directory == "a" && fail) throw IllegalStateException("网络错误")
++            FolderSearchSlice(if (directory == "root") listOf(Entry("a", "书")) else emptyList(), null)
++        }
++        try { search.search("root", "书", 1); fail("应当失败") } catch (_: IllegalStateException) { }
++        fail = false
++        assertEquals(listOf("a"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun duplicateCursorFailsInsteadOfLooping() {
++        val search = engine { _, _ -> FolderSearchSlice(listOf(Entry("file", "书", false)), "same") }
++        try { search.search("root", "书", 1); fail("应当检测重复分页") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("重复分页"))
++        }
++    }
++
++    @Test fun accountChangeDuringReadRejectsResults() {
++        var account = "a"
++        val search = engine(scope = { account }) { _, _ -> account = "b"; FolderSearchSlice(listOf(Entry("book", "书")), null) }
++        try { search.search("root", "书", 1); fail("应当拒绝旧账号结果") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("账号已切换"))
++        }
++    }
++
++    @Test fun interruptedSearchStopsBeforeNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        Thread.currentThread().interrupt()
++        try { search.search("root", "书", 1); fail("应当取消") } catch (_: InterruptedException) { } finally { Thread.interrupted() }
++    }
++
++    @Test fun blankKeywordDoesNotReadNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        assertEquals(emptyList<Entry>() to 0, search.search("root", "  ", 1))
++    }
++    @Test fun numericPagesUseReceivedCountInsteadOfRequestedPageSize() {
++        val next = folderSearchNextPage(null, 20, 45)
++        assertEquals("2:20", next)
++        val last = folderSearchNextPage(next, 20, 45)
++        assertEquals("3:40", last)
++        assertNull(folderSearchNextPage(last, 5, 45))
++    }
++
++    @Test fun numericEarlyEmptyPageIsFailure() {
++        try { folderSearchNextPage("2:20", 0, 45); fail("应当拒绝不完整分页") } catch (_: IllegalStateException) { }
++    }
++
++}
+--- a/src/main/kotlin/com/github/eprendre/sources_by_quark/Quark.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_quark/Quark.kt
+@@ -142,15 +142,33 @@
+     }
+ 
+     override fun isMultipleEpisodePages(): Boolean = false
+-    override fun isSearchable(): Boolean = false
++    override fun isSearchable(): Boolean = true
+ 
+     override fun isCacheable(): Boolean =
+         ExternalSourcePrefs.getString("${getSourceId()}.enable_cache", "true").toBoolean()
+ 
+-    override fun search(
+-        keywords: String, page: Int
+-    ): Pair<List<Book>, Int> {
+-        throw RuntimeException("夸克网盘不支持搜索功能")
++    /** 搜索与浏览页共用列目录接口，账号隔离；每批最多读取十页目录。 */
++    private val folderSearch = NetdiskFolderSearch(
++        scope = { coverLoader.scopeId() },
++        id = { file: QuarkFile -> file.fid },
++        name = { it.fileName },
++        isDirectory = { it.dir },
++        read = { directory, cursor ->
++            val pageNumber = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++            val response = getFilesByPairFid(directory, pageNumber, 100)
++            val files = response.data
++            val total = response.metadata.total
++            FolderSearchSlice(files, folderSearchNextPage(cursor, files.size, total))
++        },
++    )
++
++    override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
++        ensureAuth()
++        val root = findDirIdByPath(
++            ExternalSourcePrefs.getString("${getSourceId()}.root_dir", "听书")?.takeIf { it.isNotBlank() } ?: "听书"
++        )?.fid ?: error("没有找到书库目录，请检查书源配置")
++        val (files, total) = folderSearch.search(root, keywords, page)
++        return files.map(::toBook) to total
+     }
+ 
+     override fun getCustomConfigItems(): List<ConfigItem> {
+@@ -649,14 +667,30 @@
+         // 异步逐个加载 —— 列表快速出现、封面一张张浮现（App 无列表刷新回调，直链是浮现效果的前提）
+         // 仅记录列表中的缩略图，可见卡片再按需查询和下载。
+ 
+-        val files = pageItems.map { file ->
++        val files = pageItems.map(::toBook)
++
++        // 下一子页优先；子页用完再翻接口下一页。
++        // pdir_fid 恒为当前目录（修正旧逻辑误用最后一条文件 fid 的 bug：
++        // 旧 nextUrl 会把"下一页"变成"列出最后一本书的内容"，书少一页时从未触发）
++        val nextUrl = when {
++            start + SUB_PAGE_SIZE < dirFiles.size -> getFilesByPairFidUrl(fid, page) + "&sub=${sub + 1}"
++            res.metadata.page < totalPage -> getFilesByPairFidUrl(fid, page + 1)
++            else -> ""
++        }
++
++        return Category(
++            files, page, totalPage, url, nextUrl
++        )
++    }
++
++    private fun toBook(file: QuarkFile): Book {
+             // 和网盘的配置一致: `书名_作者_播音`（也可只写书名）
+             val infos = file.fileName.split("_")
+ 
+             // 封面优先级：内存缓存（直链/file://）→ 磁盘缓存（file://）
+             val cachedCover = coverLoader.cached(file.fid)
+ 
+-            Book(
++            return Book(
+                 bookUrl = file.fid,
+                 title = infos.getOrNull(0) ?: "",
+                 coverUrl = cachedCover ?: "",
+@@ -671,20 +705,6 @@
+                 this.isTransientEpisodes = false
+                 this.isCompleted = file.fileName.contains(Regex("已完结|完结|完本|全集|全本"))
+             }
+-        }
+-
+-        // 下一子页优先；子页用完再翻接口下一页。
+-        // pdir_fid 恒为当前目录（修正旧逻辑误用最后一条文件 fid 的 bug：
+-        // 旧 nextUrl 会把"下一页"变成"列出最后一本书的内容"，书少一页时从未触发）
+-        val nextUrl = when {
+-            start + SUB_PAGE_SIZE < dirFiles.size -> getFilesByPairFidUrl(fid, page) + "&sub=${sub + 1}"
+-            res.metadata.page < totalPage -> getFilesByPairFidUrl(fid, page + 1)
+-            else -> ""
+-        }
+-
+-        return Category(
+-            files, page, totalPage, url, nextUrl
+-        )
+     }
+ 
+     /** 从 URL query 提取参数值（子分页/翻页解析用） */
+--- /dev/null
++++ b/src/main/kotlin/com/github/eprendre/sources_by_quark/NetdiskFolderSearch.kt
+@@ -0,0 +1,138 @@
++package com.github.eprendre.sources_by_quark
++
++import java.io.IOException
++import java.util.ArrayDeque
++
++/** 与浏览页一致：从书库目录广度遍历，只按文件夹名称匹配，不把音频文件当作书籍。 */
++internal class NetdiskFolderSearch<T>(
++    private val scope: () -> String,
++    private val id: (T) -> String,
++    private val name: (T) -> String,
++    private val isDirectory: (T) -> Boolean,
++    private val read: (String, String?) -> FolderSearchSlice<T>,
++    private val now: () -> Long = System::currentTimeMillis,
++    private val batchReads: Int = 10,
++) {
++    private data class Task(val directory: String, val cursor: String?, val depth: Int)
++    private data class Cached<T>(val time: Long, val slice: FolderSearchSlice<T>)
++    private val cache = LinkedHashMap<Triple<String, String, String?>, Cached<T>>(16, .75f, true)
++    private var sessionKey: List<String>? = null
++    private val queue = ArrayDeque<Task>()
++    private val directories = HashSet<String>()
++    private val entries = HashSet<Pair<String, String>>()
++    private val cursors = HashSet<Pair<String, String>>()
++    private val pages = mutableListOf<Pair<List<T>, Int>>()
++    private var examined = 0
++
++    @Synchronized
++    fun search(root: String, query: String, page: Int): Pair<List<T>, Int> {
++        require(page > 0) { "搜索页码无效" }
++        val keyword = query.trim()
++        if (keyword.isEmpty()) return emptyList<T>() to 0
++        val account = scope()
++        checkActive(account)
++        val key = listOf(account, root, keyword.lowercase())
++        if (page == 1 || key != sessionKey) {
++            queue.clear()
++            directories.clear()
++            entries.clear()
++            cursors.clear()
++            pages.clear()
++            examined = 0
++            directories.add(root)
++            queue.add(Task(root, null, 0))
++            sessionKey = key
++        }
++        require(page <= pages.size + 1) { "搜索状态已失效，请重新搜索" }
++        if (page <= pages.size) return pages[page - 1]
++        val savedQueue = queue.toList()
++        val savedDirectories = directories.toSet()
++        val savedEntries = entries.toSet()
++        val savedCursors = cursors.toSet()
++        val savedExamined = examined
++        val found = mutableListOf<T>()
++        try {
++            var reads = 0
++            val started = now()
++            while (queue.isNotEmpty() && reads < batchReads && found.size < 100 && (reads == 0 || now() - started < 6000)) {
++                checkActive(account)
++                val task = queue.first
++                val cacheKey = Triple(account, task.directory, task.cursor)
++                val cached = cache[cacheKey]?.takeIf { now() - it.time in 0 until 45_000 }
++                val slice = cached?.slice ?: readChecked(task, account).also {
++                    if (it.items.size <= 1000) cache[cacheKey] = Cached(now(), it)
++                    while (cache.size > 128 || cache.values.sumOf { value -> value.slice.items.size } > 20_000) {
++                        cache.remove(cache.keys.first())
++                    }
++                }
++                checkActive(account)
++                val fresh = slice.items.distinctBy(id).filter { task.directory to id(it) !in entries }
++                val next = slice.next?.takeIf { it.isNotBlank() }
++                check(next == null || (fresh.isNotEmpty() && task.directory to next !in cursors && next != task.cursor)) {
++                    "网盘返回了重复分页，请稍后重新搜索"
++                }
++                check(next == null || cursors.count { it.first == task.directory } < 199) { "单个目录超过 200 页，请缩小书库目录" }
++                check(examined + fresh.size <= 50_000) { "搜索已达到 50000 个条目上限，请缩小书库目录" }
++                val children = fresh.filter(isDirectory).filter { id(it) !in directories }
++                check(directories.size + children.map(id).distinct().size <= 2000) { "搜索已达到 2000 个目录上限，请缩小书库目录" }
++                check(children.isEmpty() || task.depth < 64) { "搜索目录层级超过 64 层，请缩小书库目录" }
++                // 一页处理成功后才推进游标，失败重试时不会漏掉这一页。
++                queue.removeFirst()
++                fresh.forEach { entries.add(task.directory to id(it)) }
++                examined += fresh.size
++                children.forEach {
++                    if (directories.add(id(it))) queue.add(Task(id(it), null, task.depth + 1))
++                }
++                if (next != null) {
++                    cursors.add(task.directory to next)
++                    queue.addFirst(Task(task.directory, next, task.depth))
++                }
++                val previousHits = (pages.flatMap { it.first } + found).map(id).toHashSet()
++                found.addAll(fresh.filter { isDirectory(it) && id(it) !in previousHits && name(it).contains(keyword, ignoreCase = true) })
++                reads++
++            }
++            check(pages.sumOf { it.first.size } + found.size <= 5000) { "搜索已达到 5000 个结果上限，请缩小书库目录" }
++            checkActive(account)
++            return (found.toList() to if (queue.isEmpty()) page else page + 1).also { pages.add(it) }
++        } catch (error: Exception) {
++            queue.clear()
++            queue.addAll(savedQueue)
++            directories.clear()
++            directories.addAll(savedDirectories)
++            entries.clear()
++            entries.addAll(savedEntries)
++            cursors.clear()
++            cursors.addAll(savedCursors)
++            examined = savedExamined
++            throw error
++        }
++    }
++
++    private fun checkActive(account: String) {
++        if (Thread.currentThread().isInterrupted) throw InterruptedException("搜索已取消")
++        check(scope() == account) { "网盘账号已切换，请重新搜索" }
++    }
++
++    private fun readChecked(task: Task, account: String): FolderSearchSlice<T> {
++        return try {
++            read(task.directory, task.cursor)
++        } catch (error: IOException) {
++            // 只重试明确的网络故障；鉴权和业务错误由各网盘原有逻辑处理。
++            checkActive(account)
++            Thread.sleep(2000)
++            checkActive(account)
++            read(task.directory, task.cursor)
++        }
++    }
++}
++
++internal data class FolderSearchSlice<T>(val items: List<T>, val next: String?)
++
++/** 按实际收到的条数继续翻页，兼容服务端把单页数量限制得比请求值更小。 */
++internal fun folderSearchNextPage(cursor: String?, size: Int, total: Int): String? {
++    val page = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++    val received = cursor?.substringAfter(':')?.toIntOrNull() ?: 0
++    val count = received + size
++    check(size > 0 || count >= total) { "网盘分页提前结束，请重新搜索" }
++    return if (count < total) "${page + 1}:$count" else null
++}
+--- /dev/null
++++ b/src/test/kotlin/com/github/eprendre/sources_by_quark/NetdiskFolderSearchTest.kt
+@@ -0,0 +1,111 @@
++package com.github.eprendre.sources_by_quark
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class NetdiskFolderSearchTest {
++    private data class Entry(val id: String, val name: String, val dir: Boolean = true)
++    private fun engine(
++        scope: () -> String = { "account" },
++        now: () -> Long = { 0L },
++        reads: Int = 10,
++        read: (String, String?) -> FolderSearchSlice<Entry>,
++    ) = NetdiskFolderSearch(scope, Entry::id, Entry::name, Entry::dir, read, now, reads)
++
++    @Test fun nestedFoldersExcludeFilesAndKeepAudioNamedFolders() {
++        val search = engine { directory, _ ->
++            FolderSearchSlice(when (directory) {
++                "root" -> listOf(Entry("child", "其他"), Entry("file", "BOOK.mp3", false))
++                "child" -> listOf(Entry("book", "Book.mp3"))
++                else -> emptyList()
++            }, null)
++        }
++        assertEquals(listOf("book"), search.search("root", " book ", 1).first.map { it.id })
++    }
++
++    @Test fun emptyBatchStillHasNextPageAndRepeatedPageDoesNotReadAgain() {
++        var calls = 0
++        val search = engine(reads = 1) { directory, _ ->
++            calls++
++            FolderSearchSlice(if (directory == "root") listOf(Entry("child", "其他")) else listOf(Entry("book", "目标")), null)
++        }
++        assertEquals(emptyList<Entry>() to 2, search.search("root", "目标", 1))
++        val second = search.search("root", "目标", 2)
++        assertEquals(listOf("book"), second.first.map { it.id })
++        assertEquals(second, search.search("root", "目标", 2))
++        assertEquals(2, calls)
++    }
++
++    @Test fun cacheExpiresAndSeparatesAccountsAndRoots() {
++        var time = 0L
++        var account = "a"
++        var calls = 0
++        val search = engine(scope = { account }, now = { time }) { _, _ -> calls++; FolderSearchSlice(emptyList(), null) }
++        search.search("root", "书", 1)
++        search.search("root", "其他", 1)
++        assertEquals(1, calls)
++        time = 45_000
++        search.search("root", "书", 1)
++        assertEquals(2, calls)
++        account = "b"
++        search.search("root", "书", 1)
++        search.search("another", "书", 1)
++        assertEquals(4, calls)
++    }
++
++    @Test fun cyclesAndDuplicateEntriesDoNotRepeatResults() {
++        val search = engine { directory, _ -> FolderSearchSlice(
++            if (directory == "root") listOf(Entry("a", "书"), Entry("a", "书")) else listOf(Entry("root", "书")), null,
++        ) }
++        assertEquals(listOf("a", "root"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun failureDoesNotLoseEarlierResultsInSameBatch() {
++        var fail = true
++        val search = engine { directory, _ ->
++            if (directory == "a" && fail) throw IllegalStateException("网络错误")
++            FolderSearchSlice(if (directory == "root") listOf(Entry("a", "书")) else emptyList(), null)
++        }
++        try { search.search("root", "书", 1); fail("应当失败") } catch (_: IllegalStateException) { }
++        fail = false
++        assertEquals(listOf("a"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun duplicateCursorFailsInsteadOfLooping() {
++        val search = engine { _, _ -> FolderSearchSlice(listOf(Entry("file", "书", false)), "same") }
++        try { search.search("root", "书", 1); fail("应当检测重复分页") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("重复分页"))
++        }
++    }
++
++    @Test fun accountChangeDuringReadRejectsResults() {
++        var account = "a"
++        val search = engine(scope = { account }) { _, _ -> account = "b"; FolderSearchSlice(listOf(Entry("book", "书")), null) }
++        try { search.search("root", "书", 1); fail("应当拒绝旧账号结果") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("账号已切换"))
++        }
++    }
++
++    @Test fun interruptedSearchStopsBeforeNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        Thread.currentThread().interrupt()
++        try { search.search("root", "书", 1); fail("应当取消") } catch (_: InterruptedException) { } finally { Thread.interrupted() }
++    }
++
++    @Test fun blankKeywordDoesNotReadNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        assertEquals(emptyList<Entry>() to 0, search.search("root", "  ", 1))
++    }
++    @Test fun numericPagesUseReceivedCountInsteadOfRequestedPageSize() {
++        val next = folderSearchNextPage(null, 20, 45)
++        assertEquals("2:20", next)
++        val last = folderSearchNextPage(next, 20, 45)
++        assertEquals("3:40", last)
++        assertNull(folderSearchNextPage(last, 5, 45))
++    }
++
++    @Test fun numericEarlyEmptyPageIsFailure() {
++        try { folderSearchNextPage("2:20", 0, 45); fail("应当拒绝不完整分页") } catch (_: IllegalStateException) { }
++    }
++
++}
+--- a/src/main/kotlin/com/github/eprendre/sources_by_yun139/Yun139.kt
++++ b/src/main/kotlin/com/github/eprendre/sources_by_yun139/Yun139.kt
+@@ -43,7 +43,7 @@
+  *     登录后返回，凭证从 CookieManager 自动抓取（ILogin + getCookie）；b) 手动填——浏览器抓
+  *     document.cookie 的 authorization（+ud_id 可选）填入源设置；
+  *  2. 点进源直接展示根目录(rootDir)下的内容：每个文件夹=一本书，进入文件夹听有声书；
+- *  3. 无搜索功能（139 API 无搜索接口，isSearchable=false）。
++ *  3. 支持书库目录树搜索，仅返回文件夹。
+  *
+  * URL 约定（域名保持真实，参数走 query，避免 App 归属判断问题）：
+  *  分类页  https://yun.139.com/yun139cat?dir=..&page=..&cursor=..
+@@ -112,15 +112,27 @@
+         return pattern.find(cookie)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotEmpty() }
+     }
+ 
+-    override fun isSearchable(): Boolean = false
++    override fun isSearchable(): Boolean = true
+ 
+     override fun isDiscoverable(): Boolean = true
+ 
+-    /**
+-     * 移动云盘无搜索接口：搜索永远返回空结果（TingShu.search 是抽象方法必须实现）。
+-     */
++    /** 搜索与浏览页共用列目录接口，账号隔离；每批最多读取十页目录。 */
++    private val folderSearch = NetdiskFolderSearch(
++        scope = { coverLoader.scopeId() },
++        id = { file: Yun139File -> file.fileId },
++        name = { it.fileName },
++        isDirectory = { it.isDir },
++        read = { directory, cursor ->
++            val (files, next) = Yun139Api.listFiles(directory, cursor)
++            FolderSearchSlice(files, next)
++        },
++    )
++
+     override fun search(keywords: String, page: Int): Pair<List<Book>, Int> {
+-        return Pair(emptyList(), 0)
++        ensureLogin()
++        val root = getRootDirId()
++        val (files, total) = folderSearch.search(root, keywords, page)
++        return files.map(::toBook) to total
+     }
+ 
+     // ============ 登录 ============
+--- /dev/null
++++ b/src/main/kotlin/com/github/eprendre/sources_by_yun139/NetdiskFolderSearch.kt
+@@ -0,0 +1,138 @@
++package com.github.eprendre.sources_by_yun139
++
++import java.io.IOException
++import java.util.ArrayDeque
++
++/** 与浏览页一致：从书库目录广度遍历，只按文件夹名称匹配，不把音频文件当作书籍。 */
++internal class NetdiskFolderSearch<T>(
++    private val scope: () -> String,
++    private val id: (T) -> String,
++    private val name: (T) -> String,
++    private val isDirectory: (T) -> Boolean,
++    private val read: (String, String?) -> FolderSearchSlice<T>,
++    private val now: () -> Long = System::currentTimeMillis,
++    private val batchReads: Int = 10,
++) {
++    private data class Task(val directory: String, val cursor: String?, val depth: Int)
++    private data class Cached<T>(val time: Long, val slice: FolderSearchSlice<T>)
++    private val cache = LinkedHashMap<Triple<String, String, String?>, Cached<T>>(16, .75f, true)
++    private var sessionKey: List<String>? = null
++    private val queue = ArrayDeque<Task>()
++    private val directories = HashSet<String>()
++    private val entries = HashSet<Pair<String, String>>()
++    private val cursors = HashSet<Pair<String, String>>()
++    private val pages = mutableListOf<Pair<List<T>, Int>>()
++    private var examined = 0
++
++    @Synchronized
++    fun search(root: String, query: String, page: Int): Pair<List<T>, Int> {
++        require(page > 0) { "搜索页码无效" }
++        val keyword = query.trim()
++        if (keyword.isEmpty()) return emptyList<T>() to 0
++        val account = scope()
++        checkActive(account)
++        val key = listOf(account, root, keyword.lowercase())
++        if (page == 1 || key != sessionKey) {
++            queue.clear()
++            directories.clear()
++            entries.clear()
++            cursors.clear()
++            pages.clear()
++            examined = 0
++            directories.add(root)
++            queue.add(Task(root, null, 0))
++            sessionKey = key
++        }
++        require(page <= pages.size + 1) { "搜索状态已失效，请重新搜索" }
++        if (page <= pages.size) return pages[page - 1]
++        val savedQueue = queue.toList()
++        val savedDirectories = directories.toSet()
++        val savedEntries = entries.toSet()
++        val savedCursors = cursors.toSet()
++        val savedExamined = examined
++        val found = mutableListOf<T>()
++        try {
++            var reads = 0
++            val started = now()
++            while (queue.isNotEmpty() && reads < batchReads && found.size < 100 && (reads == 0 || now() - started < 6000)) {
++                checkActive(account)
++                val task = queue.first
++                val cacheKey = Triple(account, task.directory, task.cursor)
++                val cached = cache[cacheKey]?.takeIf { now() - it.time in 0 until 45_000 }
++                val slice = cached?.slice ?: readChecked(task, account).also {
++                    if (it.items.size <= 1000) cache[cacheKey] = Cached(now(), it)
++                    while (cache.size > 128 || cache.values.sumOf { value -> value.slice.items.size } > 20_000) {
++                        cache.remove(cache.keys.first())
++                    }
++                }
++                checkActive(account)
++                val fresh = slice.items.distinctBy(id).filter { task.directory to id(it) !in entries }
++                val next = slice.next?.takeIf { it.isNotBlank() }
++                check(next == null || (fresh.isNotEmpty() && task.directory to next !in cursors && next != task.cursor)) {
++                    "网盘返回了重复分页，请稍后重新搜索"
++                }
++                check(next == null || cursors.count { it.first == task.directory } < 199) { "单个目录超过 200 页，请缩小书库目录" }
++                check(examined + fresh.size <= 50_000) { "搜索已达到 50000 个条目上限，请缩小书库目录" }
++                val children = fresh.filter(isDirectory).filter { id(it) !in directories }
++                check(directories.size + children.map(id).distinct().size <= 2000) { "搜索已达到 2000 个目录上限，请缩小书库目录" }
++                check(children.isEmpty() || task.depth < 64) { "搜索目录层级超过 64 层，请缩小书库目录" }
++                // 一页处理成功后才推进游标，失败重试时不会漏掉这一页。
++                queue.removeFirst()
++                fresh.forEach { entries.add(task.directory to id(it)) }
++                examined += fresh.size
++                children.forEach {
++                    if (directories.add(id(it))) queue.add(Task(id(it), null, task.depth + 1))
++                }
++                if (next != null) {
++                    cursors.add(task.directory to next)
++                    queue.addFirst(Task(task.directory, next, task.depth))
++                }
++                val previousHits = (pages.flatMap { it.first } + found).map(id).toHashSet()
++                found.addAll(fresh.filter { isDirectory(it) && id(it) !in previousHits && name(it).contains(keyword, ignoreCase = true) })
++                reads++
++            }
++            check(pages.sumOf { it.first.size } + found.size <= 5000) { "搜索已达到 5000 个结果上限，请缩小书库目录" }
++            checkActive(account)
++            return (found.toList() to if (queue.isEmpty()) page else page + 1).also { pages.add(it) }
++        } catch (error: Exception) {
++            queue.clear()
++            queue.addAll(savedQueue)
++            directories.clear()
++            directories.addAll(savedDirectories)
++            entries.clear()
++            entries.addAll(savedEntries)
++            cursors.clear()
++            cursors.addAll(savedCursors)
++            examined = savedExamined
++            throw error
++        }
++    }
++
++    private fun checkActive(account: String) {
++        if (Thread.currentThread().isInterrupted) throw InterruptedException("搜索已取消")
++        check(scope() == account) { "网盘账号已切换，请重新搜索" }
++    }
++
++    private fun readChecked(task: Task, account: String): FolderSearchSlice<T> {
++        return try {
++            read(task.directory, task.cursor)
++        } catch (error: IOException) {
++            // 只重试明确的网络故障；鉴权和业务错误由各网盘原有逻辑处理。
++            checkActive(account)
++            Thread.sleep(2000)
++            checkActive(account)
++            read(task.directory, task.cursor)
++        }
++    }
++}
++
++internal data class FolderSearchSlice<T>(val items: List<T>, val next: String?)
++
++/** 按实际收到的条数继续翻页，兼容服务端把单页数量限制得比请求值更小。 */
++internal fun folderSearchNextPage(cursor: String?, size: Int, total: Int): String? {
++    val page = cursor?.substringBefore(':')?.toIntOrNull() ?: 1
++    val received = cursor?.substringAfter(':')?.toIntOrNull() ?: 0
++    val count = received + size
++    check(size > 0 || count >= total) { "网盘分页提前结束，请重新搜索" }
++    return if (count < total) "${page + 1}:$count" else null
++}
+--- /dev/null
++++ b/src/test/kotlin/com/github/eprendre/sources_by_yun139/NetdiskFolderSearchTest.kt
+@@ -0,0 +1,111 @@
++package com.github.eprendre.sources_by_yun139
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class NetdiskFolderSearchTest {
++    private data class Entry(val id: String, val name: String, val dir: Boolean = true)
++    private fun engine(
++        scope: () -> String = { "account" },
++        now: () -> Long = { 0L },
++        reads: Int = 10,
++        read: (String, String?) -> FolderSearchSlice<Entry>,
++    ) = NetdiskFolderSearch(scope, Entry::id, Entry::name, Entry::dir, read, now, reads)
++
++    @Test fun nestedFoldersExcludeFilesAndKeepAudioNamedFolders() {
++        val search = engine { directory, _ ->
++            FolderSearchSlice(when (directory) {
++                "root" -> listOf(Entry("child", "其他"), Entry("file", "BOOK.mp3", false))
++                "child" -> listOf(Entry("book", "Book.mp3"))
++                else -> emptyList()
++            }, null)
++        }
++        assertEquals(listOf("book"), search.search("root", " book ", 1).first.map { it.id })
++    }
++
++    @Test fun emptyBatchStillHasNextPageAndRepeatedPageDoesNotReadAgain() {
++        var calls = 0
++        val search = engine(reads = 1) { directory, _ ->
++            calls++
++            FolderSearchSlice(if (directory == "root") listOf(Entry("child", "其他")) else listOf(Entry("book", "目标")), null)
++        }
++        assertEquals(emptyList<Entry>() to 2, search.search("root", "目标", 1))
++        val second = search.search("root", "目标", 2)
++        assertEquals(listOf("book"), second.first.map { it.id })
++        assertEquals(second, search.search("root", "目标", 2))
++        assertEquals(2, calls)
++    }
++
++    @Test fun cacheExpiresAndSeparatesAccountsAndRoots() {
++        var time = 0L
++        var account = "a"
++        var calls = 0
++        val search = engine(scope = { account }, now = { time }) { _, _ -> calls++; FolderSearchSlice(emptyList(), null) }
++        search.search("root", "书", 1)
++        search.search("root", "其他", 1)
++        assertEquals(1, calls)
++        time = 45_000
++        search.search("root", "书", 1)
++        assertEquals(2, calls)
++        account = "b"
++        search.search("root", "书", 1)
++        search.search("another", "书", 1)
++        assertEquals(4, calls)
++    }
++
++    @Test fun cyclesAndDuplicateEntriesDoNotRepeatResults() {
++        val search = engine { directory, _ -> FolderSearchSlice(
++            if (directory == "root") listOf(Entry("a", "书"), Entry("a", "书")) else listOf(Entry("root", "书")), null,
++        ) }
++        assertEquals(listOf("a", "root"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun failureDoesNotLoseEarlierResultsInSameBatch() {
++        var fail = true
++        val search = engine { directory, _ ->
++            if (directory == "a" && fail) throw IllegalStateException("网络错误")
++            FolderSearchSlice(if (directory == "root") listOf(Entry("a", "书")) else emptyList(), null)
++        }
++        try { search.search("root", "书", 1); fail("应当失败") } catch (_: IllegalStateException) { }
++        fail = false
++        assertEquals(listOf("a"), search.search("root", "书", 1).first.map { it.id })
++    }
++
++    @Test fun duplicateCursorFailsInsteadOfLooping() {
++        val search = engine { _, _ -> FolderSearchSlice(listOf(Entry("file", "书", false)), "same") }
++        try { search.search("root", "书", 1); fail("应当检测重复分页") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("重复分页"))
++        }
++    }
++
++    @Test fun accountChangeDuringReadRejectsResults() {
++        var account = "a"
++        val search = engine(scope = { account }) { _, _ -> account = "b"; FolderSearchSlice(listOf(Entry("book", "书")), null) }
++        try { search.search("root", "书", 1); fail("应当拒绝旧账号结果") } catch (error: IllegalStateException) {
++            assertTrue(error.message!!.contains("账号已切换"))
++        }
++    }
++
++    @Test fun interruptedSearchStopsBeforeNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        Thread.currentThread().interrupt()
++        try { search.search("root", "书", 1); fail("应当取消") } catch (_: InterruptedException) { } finally { Thread.interrupted() }
++    }
++
++    @Test fun blankKeywordDoesNotReadNetwork() {
++        val search = engine { _, _ -> fail("不应发出请求"); FolderSearchSlice(emptyList(), null) }
++        assertEquals(emptyList<Entry>() to 0, search.search("root", "  ", 1))
++    }
++    @Test fun numericPagesUseReceivedCountInsteadOfRequestedPageSize() {
++        val next = folderSearchNextPage(null, 20, 45)
++        assertEquals("2:20", next)
++        val last = folderSearchNextPage(next, 20, 45)
++        assertEquals("3:40", last)
++        assertNull(folderSearchNextPage(last, 5, 45))
++    }
++
++    @Test fun numericEarlyEmptyPageIsFailure() {
++        try { folderSearchNextPage("2:20", 0, 45); fail("应当拒绝不完整分页") } catch (_: IllegalStateException) { }
++    }
++
++}

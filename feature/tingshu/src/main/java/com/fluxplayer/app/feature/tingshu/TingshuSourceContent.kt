@@ -280,7 +280,7 @@ fun TingshuSourceContent(
                         )
                     }
                 }
-                if (state.books.isEmpty() && state.folders.isEmpty() && !state.loading && state.error == null) {
+                if (state.books.isEmpty() && state.folders.isEmpty() && !state.loading && state.error == null && !(state.searchKeyword != null && state.page < state.totalPages)) {
                     item {
                         Column(
                             Modifier.fillMaxWidth().padding(vertical = 48.dp),
