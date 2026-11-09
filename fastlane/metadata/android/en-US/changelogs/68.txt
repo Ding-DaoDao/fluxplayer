@@ -1,0 +1,6 @@
+Added Guangya, 115 and Xunlei cloud drives with account-isolated browsing and playback.
+Unified all cloud WebView login windows with compact navigation, refresh controls and loading hints.
+Fixed cloud login return navigation and intermittent WebView flickering.
+Updated cloud provider icons and unified the audiobook source login toolbar.
+Improved danmaku color parsing, scheduling and track allocation.
+Fixed cloud playback history grouping across providers and accounts.

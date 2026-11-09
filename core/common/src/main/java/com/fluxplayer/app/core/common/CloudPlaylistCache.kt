@@ -8,6 +8,7 @@ object CloudPlaylistCache {
         val s3keyFlag: String? = null,
         val downloadUrl: String? = null,
         val parentPath: String? = null,
+        val pickCode: String? = null,
     )
 
     private data class CachedUrl(val url: String, val timestamp: Long)

@@ -1,24 +1,10 @@
 package com.fluxplayer.app.feature.videopicker.quark
 
-import android.annotation.SuppressLint
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -29,13 +15,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.fluxplayer.app.feature.videopicker.cloudlogin.CloudWebLoginLauncher
+import com.fluxplayer.app.feature.videopicker.cloudlogin.rememberCloudLoginLaunchState
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
-import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
@@ -53,6 +38,7 @@ fun QuarkBrowserTabContent(
     onPlayVideos: (List<Uri>, Uri, Boolean) -> Unit,
     onLogoutReady: (() -> Unit) -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    onBackToBrowse: (() -> Unit)? = null,
     navigateToDirParam: Pair<String, String>? = null,
     onNavigateToDirConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
@@ -60,6 +46,7 @@ fun QuarkBrowserTabContent(
 ) {
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
+    val loginLaunchState = rememberCloudLoginLaunchState(viewModel.provider)
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
@@ -183,11 +170,13 @@ fun QuarkBrowserTabContent(
             },
             breadcrumbLabel = { it.label },
             loginContent = {
-                QuarkLoginScreen(
+                CloudWebLoginLauncher(
                     provider = viewModel.provider,
-                    onLoginWithCookie = { cookie -> viewModel.loginWithCookie(cookie) },
-                    loginUrl = if (viewModel.isUc) "https://drive.uc.cn/" else "https://pan.quark.cn/",
-                    cookieDomains = if (viewModel.isUc) listOf("drive.uc.cn", "pc-api.uc.cn") else listOf("pan.quark.cn", "drive-pc.quark.cn"),
+                    launchState = loginLaunchState,
+                    busy = state.isLoading,
+                    error = state.error,
+                    onBackToBrowse = onBackToBrowse,
+                    onCredentials = { cookie -> viewModel.loginWithCookie(cookie); true },
                 )
             },
             onCreateFolder = { showCreateFolderDialog = true },
@@ -264,91 +253,5 @@ fun QuarkBrowserTabContent(
                 onClose = { imageViewerIndex = -1 },
             )
         }
-    }
-}
-
-/**
- * 夸克网盘登录界面 —— 纯 WebView 登录
- *
- * 加载夸克网盘 PC 版页面，用户扫码或账号登录后自动提取 cookie 凭证
- */
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-fun QuarkLoginScreen(
-    provider: String,
-    onLoginWithCookie: (String) -> Unit,
-    loginUrl: String = "https://pan.quark.cn/",
-    cookieDomains: List<String> = listOf("pan.quark.cn", "drive-pc.quark.cn"),
-    modifier: Modifier = Modifier,
-) {
-    val providerName = if (provider == "uc") "UC网盘" else "夸克网盘"
-    var statusText by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(true) }
-    var loginTriggered by remember { mutableStateOf(false) }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        // 顶部状态提示
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isLoading && !loginTriggered) {
-                    MediaLoadingIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = statusText.ifEmpty { "正在加载${providerName}登录页面..." },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-
-        // WebView 登录
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    settings.userAgentString = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    // 清除所有旧 Cookie，确保夸克/UC 登录凭证完全隔离
-                    val cm = CookieManager.getInstance()
-                    cm.removeAllCookies(null)
-                    cm.flush()
-
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                            isLoading = true
-                            statusText = "正在加载..."
-                        }
-
-                        override fun onPageFinished(view: WebView, url: String) {
-                            if (loginTriggered) return
-                            isLoading = false
-                            statusText = "请在页面中完成登录（扫码或账号密码）"
-
-                            val allCookies = cookieDomains
-                                .map { domain ->
-                                    CookieManager.getInstance().getCookie("https://$domain") ?: ""
-                                }
-                                .filter { it.isNotBlank() }
-                                .joinToString("; ")
-
-                            if (allCookies.isNotBlank() && allCookies.contains("__uid=")) {
-                                loginTriggered = true
-                                statusText = "登录成功，正在获取凭证..."
-                                onLoginWithCookie(allCookies)
-                            }
-                        }
-                    }
-                    loadUrl(loginUrl)
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
     }
 }

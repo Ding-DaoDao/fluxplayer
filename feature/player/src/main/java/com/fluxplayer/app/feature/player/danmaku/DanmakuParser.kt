@@ -6,6 +6,7 @@ import android.util.Log
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import java.io.InputStream
+import java.io.PushbackInputStream
 
 private const val TAG = "DanmakuParser"
 
@@ -42,19 +43,32 @@ object DanmakuParser {
     suspend fun loadFromUri(context: Context, uri: Uri): List<Danmaku>? {
         return try {
             context.contentResolver.openInputStream(uri)?.use { stream ->
-                // 根据文件扩展名选择解析器
-                val path = uri.toString().lowercase()
-                if (path.endsWith(".json")) {
-                    Log.d(TAG, "Detected JSON format: $uri")
-                    DanmakuJsonParser.parse(stream)
-                } else {
-                    Log.d(TAG, "Detected XML format: $uri")
-                    parseBilibiliXml(stream)
-                }
+                parseStream(stream)
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load danmaku from URI: $uri", e)
             null
+        }
+    }
+
+    /** 根据实际内容识别格式，兼容不含扩展名的 content URI 和 UTF-8 BOM。 */
+    fun parseStream(inputStream: InputStream): List<Danmaku> {
+        val stream = PushbackInputStream(inputStream.buffered(), 3)
+        var first = stream.read()
+        if (first == 0xEF) {
+            val second = stream.read()
+            val third = stream.read()
+            require(second == 0xBB && third == 0xBF) { "不支持的弹幕文件编码" }
+            first = stream.read()
+        }
+        while (first == ' '.code || first == '\t'.code || first == '\r'.code || first == '\n'.code) {
+            first = stream.read()
+        }
+        if (first >= 0) stream.unread(first)
+        return when (first) {
+            '{'.code, '['.code -> DanmakuJsonParser.parse(stream)
+            '<'.code -> parseBilibiliXml(stream)
+            else -> error("无法识别弹幕文件格式")
         }
     }
 

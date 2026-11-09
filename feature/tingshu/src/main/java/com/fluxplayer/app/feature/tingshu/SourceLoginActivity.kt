@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
@@ -24,15 +25,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,11 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.fluxplayer.app.core.tingshu.AliyunWebLogin
 import com.fluxplayer.app.core.tingshu.SourceHost
-import com.fluxplayer.app.core.ui.components.MediaLoadingRow
+import com.fluxplayer.app.core.ui.components.CloudLoginChrome
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -185,41 +182,47 @@ class SourceLoginActivity : ComponentActivity() {
         }
 
         Column(modifier = Modifier.fillMaxSize().systemBarsPadding()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = if (sourceName.isBlank()) "登录网盘" else "$sourceName 登录",
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(onClick = onClose) { Text("完成") }
-            }
-            Row {
-                TextButton(onClick = {
-                    pageError = null
-                    webView?.reload()
-                }) { Text("重新加载") }
-                TextButton(onClick = {
-                    desktop = !desktop
-                    pageError = null
-                    webView?.apply {
-                        settings.userAgentString = if (desktop) SourceHost.DESKTOP_UA else WebSettings.getDefaultUserAgent(context)
-                        loadUrl(url)
+            AndroidView(
+                modifier = Modifier.fillMaxWidth(),
+                factory = { context ->
+                    CloudLoginChrome(
+                        context = context,
+                        providerName = sourceName.ifBlank { "网盘登录" },
+                        backLabel = "返回书源",
+                        onBack = {
+                            CookieManager.getInstance().flush()
+                            finish()
+                        },
+                        onReload = {
+                            pageError = null
+                            webView?.reload()
+                        },
+                    ).apply {
+                        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     }
-                }) { Text(if (desktop) "切换手机版" else "切换电脑版") }
-            }
-            if (AliyunWebLogin.isLoginUrl(url)) {
-                Text("完成阿里云盘网页登录后会自动获取凭证并返回，无需复制 Token。", modifier = Modifier.padding(horizontal = 8.dp))
-            }
-            pageError?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(8.dp)) }
-
-            if (loading) {
-                MediaLoadingRow(modifier = Modifier.fillMaxWidth())
-            }
+                },
+                update = { chrome ->
+                    chrome.status.text = pageError ?: when {
+                        loading -> "正在加载官网登录页面…"
+                        AliyunWebLogin.isLoginUrl(url) -> "完成网页登录后会自动获取凭证并返回。"
+                        else -> "登录后，请在右上角更多选项中选择完成登录。"
+                    }
+                    chrome.progress.visibility = if (loading) View.VISIBLE else View.INVISIBLE
+                    chrome.setExtraActions(
+                        listOf(
+                            "完成登录" to onClose,
+                            (if (desktop) "切换手机版" else "切换电脑版") to {
+                                desktop = !desktop
+                                pageError = null
+                                webView?.apply {
+                                    settings.userAgentString = if (desktop) SourceHost.DESKTOP_UA else WebSettings.getDefaultUserAgent(context)
+                                    loadUrl(url)
+                                }
+                            },
+                        ),
+                    )
+                },
+            )
 
             if (webViewReady) {
                 LoginWebView(

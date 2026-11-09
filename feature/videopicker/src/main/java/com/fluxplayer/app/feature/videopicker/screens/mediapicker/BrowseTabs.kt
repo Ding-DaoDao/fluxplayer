@@ -55,6 +55,10 @@ import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.R as UiR
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import com.fluxplayer.app.feature.videopicker.persondrive.PersonalDriveBrowserTabContent
+import com.fluxplayer.app.feature.videopicker.persondrive.Pan115BrowserViewModel
+import com.fluxplayer.app.feature.videopicker.persondrive.XunleiBrowserViewModel
+import com.fluxplayer.app.feature.videopicker.guangya.GuangyaBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.aliyun.AliyunBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.cloud189.C189BrowserTabContent
 import com.fluxplayer.app.feature.videopicker.openlist.OpenListBrowserTabContent
@@ -81,6 +85,9 @@ private val defaultProviders = listOf(
     BrowseProvider("pan123", "123云盘", "123云盘文件浏览", UiR.drawable.ic_provider_pan123),
     BrowseProvider("quark", "夸克网盘", "夸克网盘文件浏览", UiR.drawable.ic_provider_quark),
     BrowseProvider("cloud189", "天翼云盘", "天翼云盘文件浏览", UiR.drawable.ic_provider_cloud189),
+    BrowseProvider("pan115", "115 网盘", "115 网盘文件浏览", UiR.drawable.ic_provider_115),
+    BrowseProvider("xunlei", "迅雷网盘", "迅雷网盘文件浏览", UiR.drawable.ic_provider_xunlei),
+    BrowseProvider("guangya", "光鸭云盘", "光鸭云盘文件浏览", UiR.drawable.ic_provider_guangya),
     BrowseProvider("uc", "UC网盘", "UC网盘文件浏览", UiR.drawable.ic_provider_uc),
 )
 
@@ -231,7 +238,38 @@ fun BrowseTabs(
 
             Box(modifier = Modifier.fillMaxSize()) {
                 when (provider) {
+                    "pan115" -> PersonalDriveBrowserTabContent(
+                        viewModel = hiltViewModel<Pan115BrowserViewModel>(key = "pan115_browser"),
+                        onBackToBrowse = { onProviderSelected(null) },
+                        onPlayVideos = onPlayVideos,
+                        onLogoutReady = onProviderLogoutChanged,
+                        onSettingsClick = onSettingsClick,
+                        navigateToDirParam = navigateToDirParam,
+                        onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    "xunlei" -> PersonalDriveBrowserTabContent(
+                        viewModel = hiltViewModel<XunleiBrowserViewModel>(key = "xunlei_browser"),
+                        onBackToBrowse = { onProviderSelected(null) },
+                        onPlayVideos = onPlayVideos,
+                        onLogoutReady = onProviderLogoutChanged,
+                        onSettingsClick = onSettingsClick,
+                        navigateToDirParam = navigateToDirParam,
+                        onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                    "guangya" -> GuangyaBrowserTabContent(
+                        onBackToBrowse = { onProviderSelected(null) },
+                        modifier = Modifier.fillMaxSize(),
+                        onPlayVideo = onPlayVideo,
+                        onPlayVideos = onPlayVideos,
+                        onLogoutReady = onProviderLogoutChanged,
+                        onSettingsClick = onSettingsClick,
+                        navigateToDirParam = navigateToDirParam,
+                        onNavigateToDirConsumed = onNavigateToDirConsumed,
+                    )
                     "alipan" -> AliyunBrowserTabContent(
+                        onBackToBrowse = { onProviderSelected(null) },
                         modifier = Modifier.fillMaxSize(),
                         onPlayVideo = onPlayVideo,
                         onPlayVideos = onPlayVideos,
@@ -243,6 +281,7 @@ fun BrowseTabs(
                     // quark/uc 各自独立 ViewModel 类与实例：各自的客户端、偏好文件、播放鉴权，
                     // 不再靠一个 VM 内部切 driveType（那会把列表和凭据一起带过去）。
                     "quark" -> QuarkBrowserTabContent(
+                        onBackToBrowse = { onProviderSelected(null) },
                         viewModel = hiltViewModel<QuarkBrowserViewModel>(key = "quark_browser"),
                         modifier = Modifier.fillMaxSize(),
                         onPlayVideo = onPlayVideo,
@@ -253,6 +292,7 @@ fun BrowseTabs(
                         onNavigateToDirConsumed = onNavigateToDirConsumed,
                     )
                     "uc" -> QuarkBrowserTabContent(
+                        onBackToBrowse = { onProviderSelected(null) },
                         viewModel = hiltViewModel<UcBrowserViewModel>(key = "uc_browser"),
                         modifier = Modifier.fillMaxSize(),
                         onPlayVideo = onPlayVideo,
@@ -281,6 +321,7 @@ fun BrowseTabs(
                         onNavigateToDirConsumed = onNavigateToDirConsumed,
                     )
                     "yun139" -> Yun139BrowserTabContent(
+                        onBackToBrowse = { onProviderSelected(null) },
                         modifier = Modifier.fillMaxSize(),
                         onPlayVideo = onPlayVideo,
                         onPlayVideos = onPlayVideos,

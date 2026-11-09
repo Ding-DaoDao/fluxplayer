@@ -53,7 +53,7 @@ class ActiveDanmaku(
 
     /** 检查顶部/底部弹幕是否已到过期时间。 */
     fun checkExpiry(currentTimeMs: Long, durationMs: Long): Boolean {
-        if (currentTimeMs - startTimeMs > durationMs) {
+        if (currentTimeMs - startTimeMs >= durationMs) {
             isExpired = true
             return false
         }

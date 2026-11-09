@@ -335,7 +335,7 @@ class DanmakuApiClient(
             if (commentsArray != null) {
                 for (i in 0 until commentsArray.length()) {
                     val item = commentsArray.optJSONObject(i) ?: continue
-                    val line = formatCommentAsXml(item)
+                    val line = formatCommentAsXml(item, root.optString("timeUnit", root.optString("time_unit", "")))
                     appendLine(line)
                 }
             }
@@ -356,17 +356,25 @@ class DanmakuApiClient(
      * | fontSize  | fontSize/size/font_size             |
      * | color     | color/c                             |
      */
-    private fun formatCommentAsXml(item: JSONObject): String {
+    internal fun formatCommentAsXml(item: JSONObject, defaultUnit: String? = null): String {
         // 弹弹 play API 返回的 p 字段是 Bilibili 格式 "time,mode,color,pool"
-        val time = parsePFieldTime(item.optString("p", ""))
-            ?: item.optDouble("progress", -1.0).takeIf { it >= 0 }
-            ?: item.optDouble("time", -1.0).takeIf { it >= 0 }
-            ?: item.optDouble("start", 0.0)
-        val mode = item.optInt("mode", 1).takeIf { it in 1..6 }
-            ?: item.optInt("type", 1)
+        val packed = DanmakuJsonMetadata.parsePacked(item.optString("p", ""))
+        val time = packed?.timeSeconds
+            ?: listOf("time_ms", "timeMs", "progress", "time", "start")
+                .firstNotNullOfOrNull { DanmakuJsonMetadata.parseTimeMs(item, it, defaultUnit) }
+                ?.div(1000.0)
+            ?: 0.0
+        val mode = item.optInt("mode", -1).takeIf { it in 1..6 }
+            ?: item.optInt("type", -1).takeIf { it in 1..6 }
+            ?: packed?.mode
+            ?: 1
         val fontSize = item.optInt("fontSize", -1).takeIf { it > 0 }
-            ?: item.optInt("size", 25)
-        val color = item.optInt("color", 0xFFFFFF)
+            ?: item.optInt("size", -1).takeIf { it > 0 }
+            ?: packed?.fontSize?.toInt()
+            ?: 25
+        val color = DanmakuJsonMetadata.colorFrom(item, "color", "c", "colour")
+            ?: packed?.color
+            ?: 0xFFFFFF
         val text = item.optString("text", "")
             .ifEmpty { item.optString("content", "") }
             .ifEmpty { item.optString("m", "") }
@@ -388,20 +396,6 @@ class DanmakuApiClient(
             append(escapeXml(text))
             append("</d>")
         }
-    }
-
-    /**
-     * 解析 Bilibili 格式的 p 属性字符串，提取时间（秒）。
-     *
-     * p 格式： "time,mode,color,pool,uid,rowId"
-     * 示例： "1.00,1,16777215,0"
-     *
-     * @return 时间（秒），失败返回 null
-     */
-    private fun parsePFieldTime(pAttr: String): Double? {
-        if (pAttr.isBlank()) return null
-        val first = pAttr.split(",").firstOrNull()?.trim() ?: return null
-        return first.toDoubleOrNull()
     }
 
     private fun escapeXml(text: String): String = buildString {

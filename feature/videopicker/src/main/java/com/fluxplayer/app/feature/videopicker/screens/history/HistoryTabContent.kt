@@ -63,6 +63,9 @@ private fun cloudSourceToProvider(source: VideoSource): String? = when (source) 
     VideoSource.UC -> "uc"
     VideoSource.CLOUD189 -> "cloud189"
     VideoSource.YUN139 -> "yun139"
+    VideoSource.GUANGYA -> "guangya"
+    VideoSource.PAN115 -> "pan115"
+    VideoSource.XUNLEI -> "xunlei"
     VideoSource.WEBDAV -> "webdav"
     VideoSource.OPENLIST -> "openlist"
     else -> null
@@ -88,6 +91,9 @@ private val cloudSources = setOf(
     VideoSource.UC,
     VideoSource.CLOUD189,
     VideoSource.YUN139,
+    VideoSource.GUANGYA,
+    VideoSource.PAN115,
+    VideoSource.XUNLEI,
     VideoSource.WEBDAV,
     VideoSource.OPENLIST,
 )
@@ -157,7 +163,7 @@ fun HistoryTabContent(
                 ) { _, historyItem ->
                     HistoryCard(
                         history = historyItem,
-                        onClick = {
+                        onClick = historyClick@ {
                             // 解析 parentPath：新格式 "fileId|label"，旧格式为纯 label（无 "|"）
                             val hasParentFileId = historyItem.parentPath?.contains("|") == true
                             val parentFileId: String?
@@ -172,6 +178,11 @@ fun HistoryTabContent(
                             }
 
                             val providerId = cloudSourceToProvider(historyItem.source)
+                            if (providerId in setOf("guangya", "pan115", "xunlei") && !com.fluxplayer.app.core.common.CloudAccountIdentity.isCurrentCloudUri(historyItem.uriString)) {
+                                // 其他账号的历史直接按原 URI 播放，不能把目录 ID 交给当前账号。
+                                onPlayVideo(Uri.parse(historyItem.uriString), null)
+                                return@historyClick
+                            }
                             if (providerId != null) {
                                 if (parentFileId != null) {
                                     // 云盘播放记录（新格式）→ 跳转到所在目录
@@ -323,6 +334,9 @@ private fun sourceIcon(source: VideoSource) = when (source) {
     VideoSource.UC,
     VideoSource.CLOUD189,
     VideoSource.YUN139,
+    VideoSource.GUANGYA,
+    VideoSource.PAN115,
+    VideoSource.XUNLEI,
     -> NextIcons.Storage
     VideoSource.OTHER -> NextIcons.Play
 }
@@ -338,6 +352,9 @@ private fun sourceColor(source: VideoSource) = when (source) {
     VideoSource.UC,
     VideoSource.CLOUD189,
     VideoSource.YUN139,
+    VideoSource.GUANGYA,
+    VideoSource.PAN115,
+    VideoSource.XUNLEI,
     -> MaterialTheme.colorScheme.primaryContainer
     VideoSource.OTHER -> MaterialTheme.colorScheme.onSurfaceVariant
 }
@@ -352,6 +369,9 @@ private fun sourceLabel(source: VideoSource) = when (source) {
     VideoSource.UC -> "UC"
     VideoSource.CLOUD189 -> "天翼云盘"
     VideoSource.YUN139 -> "移动云盘"
+    VideoSource.GUANGYA -> "光鸭云盘"
+    VideoSource.PAN115 -> "115 网盘"
+    VideoSource.XUNLEI -> "迅雷网盘"
     VideoSource.OTHER -> "其他"
 }
 

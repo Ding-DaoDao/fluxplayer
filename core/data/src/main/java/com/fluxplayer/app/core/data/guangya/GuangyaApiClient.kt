@@ -1,0 +1,189 @@
+package com.fluxplayer.app.core.data.guangya
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.fluxplayer.app.core.common.CloudAccountIdentity
+import com.fluxplayer.app.core.data.CloudHttpClient
+import com.fluxplayer.app.core.data.cloud.CloudAccountScope
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
+import com.fluxplayer.app.core.data.security.CloudSessionFence
+import com.fluxplayer.app.core.data.security.CloudTokenExpiry
+import com.fluxplayer.app.core.data.security.getSecret
+import com.fluxplayer.app.core.data.security.putSecret
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
+import okhttp3.CookieJar
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URLEncoder
+import java.util.UUID
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+/** 每次请求绑定账号和会话版本，退出后的旧响应不能写回凭证。 */
+class GuangyaApiClient(private val context: Context) {
+    private val http = CloudHttpClient.NO_REDIRECT.newBuilder().cookieJar(CookieJar.NO_COOKIES).followSslRedirects(false).build()
+    private val provider = GuangyaProtocol.PROVIDER
+    private data class Session(val prefs: SharedPreferences, val revision: Long)
+
+    private suspend fun <T> owned(block: suspend (Session) -> T): T {
+        val account = CloudAccountIdentity.active(provider)
+        return CloudAccountScope.withAccount(context, provider, account) {
+            withContext(Dispatchers.IO) {
+                val session = Session(context.cloudPreferences(provider), CloudSessionFence.current(provider))
+                block(session).also { CloudSessionFence.checkCurrent(provider, session.revision) }
+            }
+        }
+    }
+
+    private fun headers(prefs: SharedPreferences, account: Boolean): Map<String, String> {
+        val device = prefs.getSecret(provider, "device_id").orEmpty()
+        val sign = prefs.getSecret(provider, "device_sign").orEmpty()
+        return buildMap {
+            putAll(GuangyaProtocol.playbackHeaders)
+            put("Origin", GuangyaProtocol.WEB)
+            put("Accept", "application/json, text/plain, */*")
+            if (account) {
+                val accountDevice = sign.substringAfter('.', "").take(32).takeIf { it.length == 32 } ?: device
+                put("X-Client-Id", GuangyaProtocol.CLIENT_ID)
+                put("X-Client-Version", "0.0.1")
+                put("X-Device-Id", URLEncoder.encode(accountDevice, "UTF-8"))
+                put("X-Device-Sign", URLEncoder.encode(sign, "UTF-8"))
+                put("X-Device-Model", "chrome%2F131.0.0.0")
+                put("X-Device-Name", "PC-Chrome")
+                put("X-Os-Version", "Win32")
+                put("X-Platform-Version", "1")
+                put("X-Protocol-Version", "301")
+                put("X-Sdk-Version", "9.1.3")
+            } else {
+                put("did", device)
+                put("dt", "4")
+                put("traceparent", "00-${UUID.randomUUID().toString().replace("-", "")}-${UUID.randomUUID().toString().replace("-", "").take(16)}-01")
+            }
+        }
+    }
+
+    private suspend fun raw(url: String, body: JSONObject?, headers: Map<String, String>): Pair<Int, JSONObject> {
+        val builder = Request.Builder().url(url)
+        headers.forEach { (key, value) -> builder.header(key, value) }
+        if (body != null) builder.post(body.toString().toRequestBody("application/json".toMediaType()))
+        return suspendCancellableCoroutine { continuation ->
+            val call = http.newCall(builder.build())
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use {
+                            val text = it.body?.string().orEmpty()
+                            it.code to if (it.code == 401) JSONObject().put("code", 401) else JSONObject(text)
+                        }
+                    }
+                    if (continuation.isActive) result.fold(continuation::resume, continuation::resumeWithException)
+                }
+            })
+        }
+    }
+
+    private suspend fun refresh(session: Session, rejected: String? = null) = CloudSessionFence.refreshMutex(provider).withLock {
+        CloudSessionFence.checkCurrent(provider, session.revision)
+        val access = session.prefs.getSecret(provider, "accessToken").orEmpty()
+        if (rejected != null && access != rejected) return@withLock
+        if (rejected == null && !CloudTokenExpiry.needsRefresh(session.prefs.getLong("expires_at", 0))) return@withLock
+        val refresh = session.prefs.getSecret(provider, "refresh_token").orEmpty()
+        if (refresh.isBlank()) throw GuangyaLoginRequired()
+        val response = raw(
+            "${GuangyaProtocol.ACCOUNT}/v1/auth/token",
+            JSONObject().put("client_id", GuangyaProtocol.CLIENT_ID).put("grant_type", "refresh_token").put("refresh_token", refresh),
+            headers(session.prefs, true) + ("X-Action" to "401"),
+        )
+        if (response.first == 400 || response.first == 401) throw GuangyaLoginRequired()
+        val data = GuangyaProtocol.checked(response.first, response.second)
+        val token = GuangyaProtocol.first(data, "access_token", "accessToken")
+        check(token.isNotBlank()) { "光鸭续期未返回凭据" }
+        check(CloudSessionFence.commit(provider, session.revision) {
+            session.prefs.edit().putSecret(provider, "accessToken", token)
+                .putSecret(provider, "refresh_token", GuangyaProtocol.first(data, "refresh_token", "refreshToken").ifBlank { refresh })
+                .putLong("expires_at", CloudTokenExpiry.fromResponse(data, token)).apply()
+        }) { "账号已变化，请重新操作" }
+    }
+
+    private suspend fun request(session: Session, path: String, body: JSONObject?, account: Boolean = false): JSONObject {
+        refresh(session)
+        repeat(2) { attempt ->
+            CloudSessionFence.checkCurrent(provider, session.revision)
+            val token = session.prefs.getSecret(provider, "accessToken").orEmpty()
+            if (token.isBlank()) throw GuangyaLoginRequired()
+            val response = raw((if (account) GuangyaProtocol.ACCOUNT else GuangyaProtocol.API) + path, body,
+                headers(session.prefs, account) + ("Authorization" to "Bearer $token"))
+            CloudSessionFence.checkCurrent(provider, session.revision)
+            try {
+                return GuangyaProtocol.checked(response.first, response.second)
+            } catch (error: GuangyaLoginRequired) {
+                if (attempt == 1) throw error
+                refresh(session, token)
+            }
+        }
+        throw GuangyaLoginRequired()
+    }
+
+    fun isConfigured(): Boolean = context.cloudPreferences(provider).getSecret(provider, "accessToken").orEmpty().isNotBlank()
+
+    suspend fun login(rawCredentials: String) {
+        val account = CloudAccountIdentity.active(provider)
+        CloudAccountScope.withAccount(context, provider, account) {
+            CloudSessionFence.advance(provider)
+            loginOwned(rawCredentials)
+        }
+    }
+
+    private suspend fun loginOwned(rawCredentials: String) = owned { session ->
+        val data = GuangyaProtocol.credentials(rawCredentials)
+        val access = GuangyaProtocol.first(data, "access_token", "accessToken")
+        val refresh = GuangyaProtocol.first(data, "refresh_token", "refreshToken")
+        require(access.isNotBlank() && refresh.isNotBlank()) { "网页登录尚未完成，请继续登录" }
+        val device = GuangyaProtocol.first(data, "device_id", "deviceId").ifBlank { UUID.randomUUID().toString().replace("-", "") }
+        val sign = GuangyaProtocol.first(data, "device_sign", "deviceSign").ifBlank { "wdi10.${UUID.randomUUID().toString().replace("-", "")}xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx" }
+        // 候选凭证先向服务器验证，通过后才替换现有账号配置。
+        val accountDevice = sign.substringAfter('.', "").take(32).takeIf { it.length == 32 } ?: device
+        val loginHeaders = headers(session.prefs, true) + mapOf(
+            "Authorization" to "Bearer $access", "X-Device-Id" to URLEncoder.encode(accountDevice, "UTF-8"),
+            "X-Device-Sign" to URLEncoder.encode(sign, "UTF-8"),
+        )
+        val response = raw("${GuangyaProtocol.ACCOUNT}/v1/user/me", null, loginHeaders)
+        val user = GuangyaProtocol.checked(response.first, response.second)
+        check(GuangyaProtocol.first(user, "sub", "user_id", "userId").isNotBlank()) { "光鸭未返回有效账号信息" }
+        val rawExpiry = GuangyaProtocol.first(data, "expires_at", "expiresAt").toLongOrNull() ?: 0
+        val expiresAt = when {
+            rawExpiry in 1..9999999999L -> rawExpiry * 1000
+            rawExpiry >= 10000000000L -> rawExpiry
+            else -> CloudTokenExpiry.fromResponse(data, access)
+        }
+        check(CloudSessionFence.commit(provider, session.revision) {
+            session.prefs.edit().putSecret(provider, "accessToken", access).putSecret(provider, "refresh_token", refresh)
+                .putSecret(provider, "device_id", device).putSecret(provider, "device_sign", sign)
+                .putLong("expires_at", expiresAt).apply()
+        }) { "账号已变化，请重新登录" }
+    }
+
+    suspend fun list(parent: String, page: Int): GuangyaProtocol.Page = owned { session ->
+        val data = request(session, "/userres/v1/file/get_file_list", JSONObject()
+            .put("parentId", parent.takeUnless { it in setOf("root", "0", "/") }.orEmpty())
+            .put("page", page).put("pageSize", 100).put("orderBy", 0).put("sortType", 0))
+        GuangyaProtocol.page(data, page)
+    }
+
+    suspend fun downloadUrl(fileId: String): String = owned { session ->
+        GuangyaProtocol.downloadUrl(request(session, "/userres/v1/get_res_download_url", JSONObject().put("fileId", fileId)))
+    }
+}

@@ -1,0 +1,198 @@
+package com.fluxplayer.app.feature.videopicker.guangya
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.fluxplayer.app.core.common.CloudAccountIdentity
+import com.fluxplayer.app.core.common.CloudPlaylistCache
+import com.fluxplayer.app.core.common.CloudUriScheme
+import com.fluxplayer.app.core.common.FluxNotificationDelegate
+import com.fluxplayer.app.core.data.cloud.CloudAccountScope
+import com.fluxplayer.app.core.data.cloud.CloudAccountStore
+import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
+import com.fluxplayer.app.core.data.guangya.GuangyaApiClient
+import com.fluxplayer.app.core.data.guangya.GuangyaLoginRequired
+import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
+import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
+import com.fluxplayer.app.core.data.security.CloudSessionFence
+import com.fluxplayer.app.core.model.WebDavResource
+import dagger.hilt.android.lifecycle.HiltViewModel
+import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+internal data class GuangyaFolder(val id: String, val name: String)
+internal data class GuangyaBrowserState(
+    val loggedIn: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val error: String? = null,
+    val files: List<WebDavResource> = emptyList(),
+    val folders: List<GuangyaFolder> = listOf(GuangyaFolder("root", "根目录")),
+    val hasMore: Boolean = false,
+    val sort: String = "name:asc",
+)
+
+@HiltViewModel
+class GuangyaBrowserViewModel @Inject constructor(
+    application: Application,
+    private val resolver: CloudUriResolver,
+    history: PlaybackHistoryRepository,
+) : AndroidViewModel(application) {
+    private val provider = "guangya"
+    private val api = GuangyaApiClient(application)
+    private val mutableState = MutableStateFlow(GuangyaBrowserState())
+    internal val state = mutableState.asStateFlow()
+    val playbackHistory = history.getAllHistoryFlow()
+    val notifier = FluxNotificationDelegate(viewModelScope)
+    private var job: Job? = null
+    private var generation = 0
+    private var page = 0
+
+    init { reloadAccount() }
+
+    fun reloadAccount() {
+        job?.cancel()
+        generation++
+        mutableState.value = GuangyaBrowserState()
+        runCatching {
+            val newLogin = CloudAccountStore.consumeLogin(provider)
+            if (!newLogin && api.isConfigured()) {
+                mutableState.update { it.copy(loggedIn = true) }
+                load()
+            }
+        }.onFailure { mutableState.update { state -> state.copy(error = it.message) } }
+    }
+
+    fun login(credentials: String): Boolean {
+        if (mutableState.value.loading) return false
+        val account = CloudAccountIdentity.active(provider)
+        val version = ++generation
+        mutableState.update { it.copy(loading = true, error = null) }
+        job = viewModelScope.launch {
+            try {
+                CloudAccountScope.withAccount(getApplication(), provider, account) { api.login(credentials) }
+                if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
+                mutableState.update { it.copy(loggedIn = true, loading = false) }
+                load()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (version == generation) mutableState.update { it.copy(loading = false, error = error.message ?: "光鸭登录失败") }
+            }
+        }
+        return true
+    }
+
+    fun logout() {
+        job?.cancel()
+        generation++
+        CloudSessionFence.advance(provider)
+        getApplication<Application>().cloudPreferences(provider).edit().clear().apply()
+        CloudPlaylistCache.clearResolvedUrls(provider)
+        mutableState.value = GuangyaBrowserState()
+    }
+
+    internal fun open(folder: WebDavResource) {
+        if (!folder.isDirectory) return
+        mutableState.update { it.copy(folders = it.folders + GuangyaFolder(folder.path, folder.name)) }
+        load()
+    }
+
+    fun breadcrumb(index: Int) {
+        if (index !in mutableState.value.folders.indices) return
+        mutableState.update { it.copy(folders = it.folders.take(index + 1)) }
+        load()
+    }
+
+    fun jumpToFolder(id: String, name: String) {
+        mutableState.update { it.copy(folders = listOf(GuangyaFolder("root", "根目录")) +
+            if (id in setOf("root", "", "/")) emptyList() else listOf(GuangyaFolder(id, name.trimEnd('/').substringAfterLast('/').ifBlank { "目录" }))) }
+        load()
+    }
+
+    fun sort(key: String) {
+        mutableState.update { it.copy(sort = key, files = sorted(it.files, key)) }
+    }
+
+    private fun sorted(files: List<WebDavResource>, key: String): List<WebDavResource> {
+        val comparator = when (key.substringBefore(':')) {
+            "size" -> compareBy<WebDavResource> { it.size }
+            "time" -> compareBy<WebDavResource> { GuangyaProtocol.modifiedTime(it.lastModified) ?: 0L }
+            else -> compareBy<WebDavResource> { it.name.lowercase() }
+        }.let { if (key.endsWith(":desc")) it.reversed() else it }
+        return files.sortedWith(compareByDescending<WebDavResource> { it.isDirectory }.then(comparator))
+    }
+
+    fun load(more: Boolean = false) {
+        val state = mutableState.value
+        if (!state.loggedIn || more && (!state.hasMore || state.loading || state.loadingMore)) return
+        job?.cancel()
+        val version = ++generation
+        val account = CloudAccountIdentity.active(provider)
+        val parent = state.folders.last().id
+        val requestedPage = if (more) page + 1 else 0
+        mutableState.update { it.copy(loading = !more, loadingMore = more, error = null,
+            files = if (more) it.files else emptyList(), hasMore = if (more) it.hasMore else false) }
+        job = viewModelScope.launch {
+            try {
+                val result = CloudAccountScope.withAccount(getApplication(), provider, account) { api.list(parent, requestedPage) }
+                if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
+                val old = if (more) mutableState.value.files else emptyList()
+                val merged = GuangyaProtocol.appendPage(old, result)
+                val files = merged.files
+                val parentLabel = mutableState.value.folders.joinToString("/") { it.name }
+                files.forEach {
+                    CloudPlaylistCache.putFileMetadata(provider, it.path,
+                        CloudPlaylistCache.FileMetadata(it.name, size = it.size, parentPath = GuangyaProtocol.historyParent(parent, parentLabel)))
+                }
+                page = requestedPage
+                mutableState.update { it.copy(files = sorted(files, it.sort), loading = false, loadingMore = false, hasMore = merged.hasMore) }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (version != generation) return@launch
+                mutableState.update { it.copy(loading = false, loadingMore = false,
+                    loggedIn = if (error is GuangyaLoginRequired) false else it.loggedIn,
+                    error = error.message ?: "光鸭目录加载失败") }
+            }
+        }
+    }
+
+    internal fun play(item: WebDavResource, callback: (List<Uri>, Uri, Boolean) -> Unit) {
+        if (!item.isVideo && !item.isAudio) return
+        val snapshot = mutableState.value
+        val version = generation
+        val account = CloudAccountIdentity.active(provider)
+        viewModelScope.launch {
+            try {
+                val playlist = CloudAccountScope.withAccount(getApplication(), provider, account) {
+                    val folder = snapshot.folders.joinToString("/") { it.name }
+                    val files = snapshot.files.filter { if (item.isAudio) it.isAudio else it.isVideo }
+                    val uris = files.map { file ->
+                        CloudUriScheme.buildCloudUri(provider, file.path, folder).buildUpon()
+                            .appendQueryParameter("file_name", file.name)
+                            .appendQueryParameter("parent_id", snapshot.folders.last().id)
+                            .appendQueryParameter("parent_name", folder)
+                            .appendQueryParameter("size", file.size.toString())
+                            .build()
+                    }
+                    val start = uris[files.indexOf(item)]
+                    checkNotNull(resolver.resolve(start)) { "无法获取光鸭播放地址" }
+                    uris to start
+                }
+                if (generation == version && account == CloudAccountIdentity.active(provider)) callback(playlist.first, playlist.second, item.isAudio)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (generation == version) notifier.error(error.message ?: "光鸭播放失败")
+            }
+        }
+    }
+}

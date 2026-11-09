@@ -64,6 +64,11 @@ class DanmakuView @JvmOverloads constructor(
 
     /** 时间轴偏移（ms），负=提前，正=延后 */
     var timeOffsetMs: Long = 0L
+        set(value) {
+            if (field == value) return
+            field = value
+            seekTo(currentTimeMs)
+        }
 
     /** 目标帧率（0=自动跟随屏幕） */
     var targetFps: Int = 0
@@ -97,6 +102,18 @@ class DanmakuView @JvmOverloads constructor(
         isAntiAlias = true
         typeface = Typeface.DEFAULT_BOLD
     }
+
+    private data class LayoutConfig(
+        val width: Int,
+        val height: Int,
+        val fontSize: Float,
+        val spacing: Int,
+        val bottom: Int,
+        val mode: Int,
+        val density: Float,
+    )
+
+    private var lastLayoutConfig: LayoutConfig? = null
 
     private var frameCount = 0
     private var fpsTimer = 0L
@@ -137,7 +154,7 @@ class DanmakuView @JvmOverloads constructor(
         var hi = allDanmaku.size
         while (lo < hi) {
             val mid = (lo + hi) / 2
-            if (allDanmaku[mid].timeMs < timeMs) lo = mid + 1 else hi = mid
+            if (allDanmaku[mid].timeMs < timelineTimeMs(timeMs)) lo = mid + 1 else hi = mid
         }
         nextEmitIndex = lo
         requestRender()
@@ -160,14 +177,20 @@ class DanmakuView @JvmOverloads constructor(
         val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
         val viewW = width.toFloat()
 
-        if (danmaku.mode != Danmaku.MODE_SCROLL) return
+        if (displayMode <= 0) return
+        if (danmaku.mode != Danmaku.MODE_SCROLL) {
+            addFixedDanmaku(danmaku.copy(timeMs = timelineTimeMs(currentTimeMs)), timelineTimeMs(currentTimeMs))
+            requestRender()
+            return
+        }
 
         val track = trackAllocator.allocateScrollTrack(
             textWidth,
             viewW,
             scrollSpeedPxPerSec,
-            currentTimeMs,
+            timelineTimeMs(currentTimeMs),
             pendingDanmaku = danmaku,
+            canOccupy = { fixedLaneAvailable(trackY(it), danmaku.fontSize) },
         )
         if (track < 0) return
         val active = ActiveDanmaku(
@@ -254,14 +277,18 @@ class DanmakuView @JvmOverloads constructor(
         val iter = activeDanmaku.listIterator()
         while (iter.hasNext()) {
             val ad = iter.next()
-            ad.move(deltaMs, scrollSpeedPxPerSec, viewW)
-            if (ad.isOffScreen) {
+            if (ad.mode == Danmaku.MODE_SCROLL) {
+                ad.move(deltaMs, scrollSpeedPxPerSec, viewW)
+            } else {
+                ad.checkExpiry(timelineTimeMs(currentTimeMs), ActiveDanmaku.FIXED_DURATION_MS)
+            }
+            if (ad.isOffScreen || ad.isExpired) {
                 iter.remove()
             }
         }
 
         // 2) 同步移动 trackAllocator（基于时间差的像素跟踪）
-        trackAllocator.moveTrackItems(scrollSpeedPxPerSec, deltaMs, currentTimeMs)
+        trackAllocator.moveTrackItems(scrollSpeedPxPerSec, deltaMs, timelineTimeMs(currentTimeMs))
 
         // 3) 发放新弹幕
         emitNewDanmaku()
@@ -288,7 +315,6 @@ class DanmakuView @JvmOverloads constructor(
         const val DEFAULT_FRAME_DELTA_MS = 16f
         const val MIN_FRAME_DELTA_MS = 1f
         const val MAX_FRAME_DELTA_MS = 100f
-        const val EMIT_AHEAD_WINDOW_MS = 1000L
         const val MAX_EMIT_AGE_MS = 30_000L
         const val DENSITY_HASH_MASK = 0xFFFF
         const val DENSITY_HASH_NORMALIZER = 65535f
@@ -306,6 +332,61 @@ class DanmakuView @JvmOverloads constructor(
         trackAllocator.topPadding + track * trackAllocator.trackHeight +
             trackAllocator.trackHeight * TRACK_TEXT_VERTICAL_OFFSET
 
+    /** 偏移量表示弹幕实际显示时间的增量：正数延后，负数提前。 */
+    private fun timelineTimeMs(playerTimeMs: Long): Long = when {
+        timeOffsetMs < 0 && playerTimeMs > Long.MAX_VALUE + timeOffsetMs -> Long.MAX_VALUE
+        timeOffsetMs > 0 && playerTimeMs < Long.MIN_VALUE + timeOffsetMs -> Long.MIN_VALUE
+        else -> playerTimeMs - timeOffsetMs
+    }
+
+    /** 固定弹幕占据的垂直区域不能与滚动轨道重叠。 */
+    private fun fixedLaneAvailable(y: Float, fontSize: Float): Boolean {
+        val metrics = getOrCreatePaint(fontSize, Color.WHITE, 1f).fontMetrics
+        return activeDanmaku.none { active ->
+            if (active.mode == Danmaku.MODE_SCROLL) return@none false
+            val other = getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).fontMetrics
+            y + metrics.descent > active.y + other.ascent &&
+                y + metrics.ascent < active.y + other.descent
+        }
+    }
+
+    /** 固定弹幕水平居中，顶部向下分配，底部在安全区上方向上分配。 */
+    private fun addFixedDanmaku(danmaku: Danmaku, nowMs: Long): Boolean {
+        if (trackAllocator.trackCount == 0 ||
+            nowMs - danmaku.timeMs >= ActiveDanmaku.FIXED_DURATION_MS
+        ) return false
+        val metrics = getOrCreatePaint(danmaku.fontSize, danmaku.color, danmakuOpacity).fontMetrics
+        val laneHeight = max(trackAllocator.trackHeight, metrics.descent - metrics.ascent)
+        val top = trackAllocator.topPadding.toFloat()
+        val bottom = height.toFloat() - bottomMargin
+        for (slot in 0 until trackAllocator.trackCount) {
+            val y = if (danmaku.mode == Danmaku.MODE_BOTTOM) {
+                bottom - metrics.descent - slot * laneHeight
+            } else {
+                top - metrics.ascent + slot * laneHeight
+            }
+            if (y + metrics.ascent < top || y + metrics.descent > bottom) continue
+            val occupied = activeDanmaku.any { active ->
+                val other = getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).fontMetrics
+                y + metrics.descent > active.y + other.ascent &&
+                    y + metrics.ascent < active.y + other.descent
+            }
+            if (occupied) continue
+            val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
+            activeDanmaku.add(
+                ActiveDanmaku(
+                    danmaku = danmaku,
+                    startTimeMs = danmaku.timeMs,
+                    textWidth = textWidth,
+                    y = y,
+                    mode = danmaku.mode,
+                ).also { it.x = ((width - textWidth) / 2f).coerceAtLeast(0f) },
+            )
+            return true
+        }
+        return false
+    }
+
     /** 发放当前时间点应该显示的弹幕 */
     private fun emitNewDanmaku() {
         if (nextEmitIndex >= allDanmaku.size) {
@@ -321,7 +402,7 @@ class DanmakuView @JvmOverloads constructor(
 
         val viewW = width.toFloat().coerceAtLeast(1f)
         // 应用时间轴偏移后的播放时间
-        val adjustedTimeMs = currentTimeMs + timeOffsetMs
+        val adjustedTimeMs = timelineTimeMs(currentTimeMs)
 
         scrollEmittedThisFrame = 0
         var scanned = 0
@@ -331,12 +412,10 @@ class DanmakuView @JvmOverloads constructor(
             scrollEmittedThisFrame < MAX_SCROLL_EMIT_PER_FRAME && activeDanmaku.size < maxActiveDanmaku
         ) {
             val danmaku = allDanmaku[nextEmitIndex]
-            if (danmaku.timeMs > adjustedTimeMs + EMIT_AHEAD_WINDOW_MS) break
+            if (danmaku.timeMs > adjustedTimeMs) break
             nextEmitIndex++
             scanned++
 
-            // 非滚动弹幕跳过
-            if (danmaku.mode != Danmaku.MODE_SCROLL) continue
             // 超过 30s 的弹幕跳过
             if (adjustedTimeMs - danmaku.timeMs > MAX_EMIT_AGE_MS) continue
 
@@ -355,6 +434,11 @@ class DanmakuView @JvmOverloads constructor(
             }
 
             try {
+                if (displayMode <= 0) continue
+                if (danmaku.mode != Danmaku.MODE_SCROLL) {
+                    if (addFixedDanmaku(danmaku, adjustedTimeMs)) scrollEmittedThisFrame++
+                    continue
+                }
                 val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
 
                 val scrollTrack = trackAllocator.allocateScrollTrack(
@@ -364,8 +448,9 @@ class DanmakuView @JvmOverloads constructor(
                     adjustedTimeMs,
                     pendingDanmaku = danmaku,
                     canOccupy = { track ->
-                        activeDanmaku.none {
-                            it.trackIndex == track && kotlin.math.abs(it.startTimeMs - danmaku.timeMs) < 100L
+                        fixedLaneAvailable(trackY(track), danmaku.fontSize) && activeDanmaku.none {
+                            it.mode == Danmaku.MODE_SCROLL && it.trackIndex == track &&
+                                kotlin.math.abs(it.startTimeMs - danmaku.timeMs) < 100L
                         }
                     },
                 )
@@ -395,7 +480,7 @@ class DanmakuView @JvmOverloads constructor(
     private fun drainPendingDanmaku(viewW: Float) {
         if (!trackAllocator.hasPending() || activeDanmaku.size >= maxActiveDanmaku) return
 
-        val adjustedTimeMs = currentTimeMs + timeOffsetMs
+        val adjustedTimeMs = timelineTimeMs(currentTimeMs)
         var drained = 0
 
         while (drained < MAX_DRAIN_PER_FRAME && activeDanmaku.size < maxActiveDanmaku) {
@@ -403,6 +488,7 @@ class DanmakuView @JvmOverloads constructor(
                 scrollSpeedPxPerSec,
                 adjustedTimeMs,
                 viewW,
+                canOccupy = { track, pending -> fixedLaneAvailable(trackY(track), pending.danmaku.fontSize) },
             ) ?: break
 
             val (track, pending) = result
@@ -429,11 +515,7 @@ class DanmakuView @JvmOverloads constructor(
         try {
             canvas = holder.lockCanvas()
             if (canvas == null) return
-            canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-            surfaceCleared = true
-            for (ad in activeDanmaku) {
-                drawDanmaku(canvas, ad)
-            }
+            renderCanvas(canvas)
         } catch (e: Exception) {
             Log.e(TAG, "drawFrame error", e)
         } finally {
@@ -443,6 +525,16 @@ class DanmakuView @JvmOverloads constructor(
                 } catch (_: Exception) { }
             }
         }
+    }
+
+    /** 绘制完整一帧；空白状态必须反映最终画面，而非仅表示清过背景。 */
+    internal fun renderCanvas(canvas: Canvas) {
+        surfaceCleared = false
+        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        for (ad in activeDanmaku) {
+            drawDanmaku(canvas, ad)
+        }
+        surfaceCleared = activeDanmaku.isEmpty()
     }
 
     private fun drawDanmaku(canvas: Canvas, ad: ActiveDanmaku) {
@@ -519,6 +611,19 @@ class DanmakuView @JvmOverloads constructor(
         trackAllocator.bottomMargin = bottomMargin
         trackAllocator.trackSpacingPx = trackSpacingPx
         trackAllocator.reconfigure(viewW, viewH, baseFontSizePx, displayMode)
+        val layout = LayoutConfig(width, height, baseFontSizePx, trackSpacingPx, bottomMargin, displayMode, displayDensity)
+        if (displayMode <= 0) {
+            activeDanmaku.clear()
+            trackAllocator.clear()
+        } else if (lastLayoutConfig != layout) {
+            // 尺寸和安全区改变时重排固定弹幕，同时保留原显示起点，不延长寿命。
+            val fixed = activeDanmaku.filter { it.mode != Danmaku.MODE_SCROLL }
+            activeDanmaku.removeAll(fixed.toSet())
+            for (active in fixed) {
+                addFixedDanmaku(active.danmaku.copy(timeMs = active.startTimeMs), timelineTimeMs(currentTimeMs))
+            }
+        }
+        lastLayoutConfig = layout
         requestRender()
     }
 }

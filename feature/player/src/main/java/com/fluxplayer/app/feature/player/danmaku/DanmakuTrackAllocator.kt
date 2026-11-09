@@ -165,6 +165,7 @@ class DanmakuTrackAllocator {
         speedPxPerSec: Float,
         currentTimeMs: Long,
         viewWidth: Float,
+        canOccupy: (Int, PendingDanmaku) -> Boolean = { _, _ -> true },
     ): Pair<Int, PendingDanmaku>? {
         if (pendingQueue.isEmpty() || trackCount == 0) return null
 
@@ -173,6 +174,8 @@ class DanmakuTrackAllocator {
 
         for (i in 0 until trackCount) {
             val track = (i + nextTrackOffset) % trackCount
+
+            if (!canOccupy(track, pending)) continue
 
             if (trackItemWidth[track] < 0f) {
                 // 轨道空闲

@@ -115,6 +115,12 @@ private class AuthAwareDataSource(
                 if (!CloudPlayHeaders.isSelfAuthenticatingUrl(uri.toString()) && !CloudPlayHeaders.isExplicitlyAnonymous(uri.host.orEmpty())) {
                     applyHttpAuth(httpDelegate, uri)
                     applyCloudPlayHeaders(httpDelegate, uri)
+                } else if ((cloudProvider ?: CloudPlayHeaders.activeProvider) in setOf("pan115", "xunlei")) {
+                    // 签名链接也保留网盘要求的播放 UA；注册表不含账号令牌或 115 账号 Cookie。
+                    val headers = CloudPlayHeaders.getHeaders(uri.host.orEmpty())
+                    for ((key, value) in headers) {
+                        if (key.equals("User-Agent", true) || key.equals("Referer", true)) httpDelegate.setRequestProperty(key, value)
+                    }
                 }
                 val strippedSpec = stripUserInfo(dataSpec, uri)
                 httpDelegate to strippedSpec

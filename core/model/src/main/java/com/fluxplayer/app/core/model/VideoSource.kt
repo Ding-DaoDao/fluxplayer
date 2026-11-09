@@ -11,6 +11,9 @@ enum class VideoSource {
     ALIYUN,
     YUN139,
     OTHER,
+    GUANGYA,
+    PAN115,
+    XUNLEI,
     ;
 
     companion object

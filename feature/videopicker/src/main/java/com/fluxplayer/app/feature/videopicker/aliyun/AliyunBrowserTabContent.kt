@@ -1,10 +1,6 @@
 package com.fluxplayer.app.feature.videopicker.aliyun
 
-import android.annotation.SuppressLint
 import android.net.Uri
-import android.webkit.CookieManager
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,10 +30,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import com.fluxplayer.app.feature.videopicker.cloudlogin.CloudWebLoginLauncher
+import com.fluxplayer.app.feature.videopicker.cloudlogin.rememberCloudLoginLaunchState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudUriScheme
@@ -51,7 +48,6 @@ import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBa
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
-import org.json.JSONObject
 
 /**
  * 阿里云盘浏览器 Tab 内容
@@ -62,11 +58,13 @@ fun AliyunBrowserTabContent(
     onPlayVideos: (List<Uri>, Uri, Boolean) -> Unit,
     onLogoutReady: (() -> Unit) -> Unit = {},
     onSettingsClick: () -> Unit = {},
+    onBackToBrowse: (() -> Unit)? = null,
     navigateToDirParam: Pair<String, String>? = null,
     onNavigateToDirConsumed: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: AliyunBrowserViewModel = hiltViewModel(),
 ) {
+    val loginLaunchState = rememberCloudLoginLaunchState("alipan")
     LaunchedEffect(Unit) { viewModel.tryRestoreSession() }
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
@@ -242,6 +240,10 @@ fun AliyunBrowserTabContent(
             },
             loginContent = {
                 AliyunLoginScreen(
+                    loginLaunchState = loginLaunchState,
+                    busy = state.isLoading,
+                    error = state.error,
+                    onBackToBrowse = onBackToBrowse,
                     onLoginWithAuthorization = { auth -> viewModel.loginWithAuthorization(auth) },
                     onLoginWithTokenJson = { json -> viewModel.loginWithTokenJson(json) },
                     autoOpenWebView = state.reLoginRequired,
@@ -324,133 +326,21 @@ fun AliyunBrowserTabContent(
     }
 }
 
-/**
- * 阿里云盘登录界面 —— 纯 WebView 登录
- *
- * 加载 PC 版阿里云盘页面，用户扫码或账号登录后
- * 自动从 localStorage / URL 参数中提取 refresh_token
- */
-@SuppressLint("SetJavaScriptEnabled")
+/** 阿里网页登录入口；原生窗口负责网页渲染和取消返回，不参与浏览页动画。 */
 @Composable
 fun AliyunLoginScreen(
     onLoginWithAuthorization: (String) -> Unit,
     onLoginWithTokenJson: (String) -> Unit,
     modifier: Modifier = Modifier,
     autoOpenWebView: Boolean = false,
+    busy: Boolean = false,
+    error: String? = null,
+    onBackToBrowse: (() -> Unit)? = null,
+    loginLaunchState: com.fluxplayer.app.feature.videopicker.cloudlogin.CloudLoginLaunchState = rememberCloudLoginLaunchState("alipan"),
 ) {
-    var statusText by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(true) }
-    var loginTriggered by remember { mutableStateOf(false) }
-
-    Column(modifier = modifier.fillMaxSize()) {
-        // 顶部状态提示
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            color = MaterialTheme.colorScheme.primaryContainer,
-        ) {
-            Row(
-                modifier = Modifier.padding(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (isLoading && !loginTriggered) {
-                    MediaLoadingIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(
-                    text = statusText.ifEmpty {
-                        if (autoOpenWebView) "正在尝试自动续期..." else "正在加载阿里云盘登录页面..."
-                    },
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
-        }
-
-        // WebView 登录
-        AndroidView(
-            factory = { ctx ->
-                WebView(ctx).apply {
-                    settings.javaScriptEnabled = true
-                    settings.domStorageEnabled = true
-                    // PC 端 User-Agent
-                    settings.userAgentString =
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    // 桌面模式渲染
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    // 禁用移动端适配
-                    settings.setSupportMultipleWindows(false)
-                    settings.allowFileAccess = false
-                    settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                    // 自动续期模式下不清除 Cookie，保留已有登录会话
-                    if (!autoOpenWebView) {
-                        CookieManager.getInstance().removeAllCookies(null)
-                    }
-
-                    webViewClient = object : WebViewClient() {
-                        override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
-                            isLoading = true
-                            statusText = if (autoOpenWebView) "正在检测登录状态..." else "正在加载..."
-                        }
-
-                        override fun onPageFinished(view: WebView, url: String) {
-                            if (loginTriggered) return
-                            isLoading = false
-                            statusText = when {
-                                autoOpenWebView && url.contains("alipan.com/drive") -> "正在获取凭证..."
-                                autoOpenWebView -> "会话已过期，请在页面中完成登录（扫码或账号密码）"
-                                else -> "请在页面中完成登录（扫码或账号密码）"
-                            }
-
-                            // 参考海阔视界：仅在登录成功跳转到 alipan.com/drive 后提取 token
-                            if (!url.contains("alipan.com/drive")) return
-
-                            view.evaluateJavascript(
-                                "(function(){" +
-                                    " try{var t=localStorage.getItem('token');if(t)return t;}catch(e){}" +
-                                    " return'';" +
-                                    "})()",
-                            ) { result ->
-                                if (loginTriggered) return@evaluateJavascript
-                                // evaluateJavascript 将返回值包装为 JSON 字符串，需正确解码
-                                val raw = try {
-                                    JSONObject("{ \"_v\": $result }").optString("_v", "")
-                                } catch (_: Exception) {
-                                    result?.trim('"') ?: ""
-                                }
-                                if (raw.isNotBlank() && raw != "null" && raw.length > 50) {
-                                    try {
-                                        val json = JSONObject(raw)
-                                        val at = json.optString("access_token", "")
-                                        if (at.isNotBlank()) {
-                                            loginTriggered = true
-                                            statusText = "登录成功，正在获取凭证..."
-                                            onLoginWithTokenJson(raw)
-                                        } else {
-                                            statusText = "未能获取access_token，请返回重试"
-                                            loginTriggered = false
-                                        }
-                                    } catch (_: Exception) {
-                                        statusText = "登录信息解析失败，请返回重试"
-                                        loginTriggered = false
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // 自动续期模式：先尝试 /drive 页面（利用 WebView 已有会话自动提取 token）
-                    // 首次登录模式：直接跳到登录页
-                    if (autoOpenWebView) {
-                        loadUrl("https://www.alipan.com/drive")
-                    } else {
-                        loadUrl("https://www.alipan.com/sign/in?spm=aliyundrive.index.0.0.7db16f60GgbJVZ")
-                    }
-                }
-            },
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
+    CloudWebLoginLauncher(
+        provider = "alipan", launchState = loginLaunchState, restore = autoOpenWebView, busy = busy, error = error,
+        onBackToBrowse = onBackToBrowse,
+        onCredentials = { raw -> onLoginWithTokenJson(raw); true }, modifier = modifier,
+    )
 }

@@ -116,6 +116,9 @@ class PlaybackPersistence(
             VideoSource.PAN123,
             VideoSource.CLOUD189,
             VideoSource.YUN139,
+            VideoSource.GUANGYA,
+            VideoSource.PAN115,
+            VideoSource.XUNLEI,
             -> {
                 val provider = CloudUriScheme.getProvider(uri) ?: return null
                 val fileId = CloudUriScheme.getFileId(uri) ?: return null

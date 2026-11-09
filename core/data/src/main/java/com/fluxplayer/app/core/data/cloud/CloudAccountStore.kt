@@ -11,7 +11,7 @@ import org.json.JSONObject
 
 /** 每个账号使用独立配置文件；首次账号沿用旧文件，升级不搬动原始凭证。 */
 object CloudAccountStore {
-    private val secretFields = setOf("authorization", "refresh_token", "device_id", "signature", "device_private_key", "user_id", "cookies", "token", "passport", "password", "username", "cookie", "phoneNumber", "userDomainId", "accessToken", "sessionKey", "sessionSecret", "refreshToken", "tv_access_token", "tv_refresh_token", "previous_token", "previous_authorization")
+    private val secretFields = setOf("authorization", "refresh_token", "device_id", "signature", "device_private_key", "device_sign", "captcha_token", "user_id", "cookies", "token", "passport", "password", "username", "cookie", "phoneNumber", "userDomainId", "accessToken", "sessionKey", "sessionSecret", "refreshToken", "tv_access_token", "tv_refresh_token", "previous_token", "previous_authorization")
     private val pendingLogin = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     fun consumeLogin(provider: String): Boolean = pendingLogin.remove(provider)
 
@@ -22,7 +22,7 @@ object CloudAccountStore {
     }
     val recoveryRequired = kotlinx.coroutines.flow.MutableStateFlow<Set<String>>(emptySet())
     val revisions = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Long>>(emptyMap())
-    val providers = setOf("alipan", "pan123", "quark", "uc", "yun139", "cloud189")
+    val providers = setOf("alipan", "pan123", "quark", "uc", "yun139", "cloud189", "guangya", "pan115", "xunlei")
     data class Account(val id: String, val name: String, val active: Boolean, val readable: Boolean, val configured: Boolean)
     private fun validateState(state: JSONObject): JSONObject {
         val rows = state.getJSONArray("accounts")
@@ -219,7 +219,7 @@ object CloudAccountStore {
         val root = JSONObject(data)
         require(root.getInt("version") == 1) { "不支持的账号备份版本" }
         val platforms = root.getJSONArray("platforms")
-        require(platforms.length() == providers.size) { "账号备份不完整" }
+        require(platforms.length() in 6..providers.size) { "账号备份不完整" }
         val seen = mutableSetOf<String>()
         return (0 until platforms.length()).map { index ->
             val platform = platforms.getJSONObject(index)
@@ -257,10 +257,13 @@ object CloudAccountStore {
                 valuesByAccount[id] = values
             }
             ImportPlatform(provider, state, valuesByAccount)
+        }.also {
+            // 旧版六家、七家账号备份仍可恢复；未包含的新网盘保留当前配置。
+            require(seen.containsAll(providers - setOf("guangya", "pan115", "xunlei"))) { "账号备份不完整" }
         }
     }
 
-    /** 凭证先写入全新文件，最后用一次原子配置提交发布六家指针，崩溃时只会看到完整旧版或新版。 */
+    /** 凭证先写入全新文件，最后用一次原子配置提交发布各网盘指针，崩溃时只会看到完整旧版或新版。 */
     @Synchronized fun importData(context: Context, data: String) {
         val plans = parseImport(data)
         val targetRegistry = registry(context).all.filterValues { it != null }.mapValues { it.value!! }.toMutableMap()

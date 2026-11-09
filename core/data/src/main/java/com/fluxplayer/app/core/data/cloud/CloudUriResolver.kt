@@ -71,6 +71,19 @@ class CloudUriResolver @Inject constructor(
     private suspend fun resolveOwned(uri: Uri): Uri? {
         val provider = checkNotNull(CloudUriScheme.getProvider(uri))
         val fileId = CloudUriScheme.getFileId(uri) ?: return null
+        if (provider in setOf("guangya", "pan115", "xunlei") && CloudPlaylistCache.getFileMetadata(provider, fileId) == null) {
+            val name = uri.getQueryParameter("file_name")
+            val parent = uri.getQueryParameter("parent_id")
+            if (!name.isNullOrBlank() && parent != null) {
+                // 重启后仍能从持久化播放 URI 恢复标题和返回目录信息。
+                CloudPlaylistCache.putFileMetadata(provider, fileId, CloudPlaylistCache.FileMetadata(
+                    fileName = name,
+                    size = uri.getQueryParameter("size")?.toLongOrNull(),
+                    pickCode = uri.getQueryParameter("pick_code"),
+                    parentPath = com.fluxplayer.app.core.data.guangya.GuangyaProtocol.historyParent(parent, uri.getQueryParameter("parent_name").orEmpty()),
+                ))
+            }
+        }
         val prefs = context.cloudPreferences(provider)
         when (provider) {
             "cloud189" -> C189AuthProvider.initialize(context)
@@ -217,13 +230,34 @@ class CloudUriResolver @Inject constructor(
                 "uc" -> resolveUC(fileId)
                 "cloud189" -> resolveCloud189(fileId)
                 "yun139" -> resolveYun139(fileId)
+                "guangya" -> resolveGuangya(fileId)
+                "pan115", "xunlei" -> resolvePersonalDrive(provider, fileId)
                 else -> null
             }
         } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException || provider == "pan123") throw e
+            if (e is kotlinx.coroutines.CancellationException || provider in setOf("pan123", "guangya", "pan115", "xunlei")) throw e
             Log.e(TAG, "resolveUrl failed: provider=$provider fileId=$fileId error=${e.message}", e)
             null
         }
+    }
+
+    private suspend fun resolvePersonalDrive(provider: String, fileId: String): String {
+        val client: com.fluxplayer.app.core.data.persondrive.PersonalDriveClient = if (provider == "pan115") {
+            com.fluxplayer.app.core.data.persondrive.Pan115ApiClient(context)
+        } else {
+            com.fluxplayer.app.core.data.persondrive.XunleiApiClient(context)
+        }
+        val metadata = CloudPlaylistCache.getFileMetadata(provider, fileId)
+        val playback = client.playback(fileId, metadata?.pickCode.orEmpty(), metadata?.size ?: -1)
+        CloudPlayHeaders.registerFor(provider, java.net.URI(playback.url).host, playback.headers)
+        return playback.url
+    }
+
+    private suspend fun resolveGuangya(fileId: String): String {
+        val url = com.fluxplayer.app.core.data.guangya.GuangyaApiClient(context).downloadUrl(fileId)
+        val host = java.net.URI(url).host
+        CloudPlayHeaders.registerFor("guangya", host, com.fluxplayer.app.core.data.guangya.GuangyaProtocol.playbackHeaders)
+        return url
     }
 
     private suspend fun resolvePan123(fileId: String): String? {

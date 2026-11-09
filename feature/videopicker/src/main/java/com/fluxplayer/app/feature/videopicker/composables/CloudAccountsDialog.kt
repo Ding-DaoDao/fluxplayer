@@ -121,7 +121,7 @@ fun CloudAccountsDialog(provider: String, onDismiss: () -> Unit) {
     }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        title = { Text(if (recoveryVisible) "账号备份与恢复" else (mapOf("alipan" to "阿里云盘", "pan123" to "123 云盘", "quark" to "夸克云盘", "uc" to "UC 网盘", "yun139" to "移动云盘", "cloud189" to "天翼云盘")[provider] ?: "网盘") + "账号管理") },
+        title = { Text(if (recoveryVisible) "账号备份与恢复" else (mapOf("guangya" to "光鸭云盘", "pan115" to "115 网盘", "xunlei" to "迅雷网盘", "alipan" to "阿里云盘", "pan123" to "123 云盘", "quark" to "夸克云盘", "uc" to "UC 网盘", "yun139" to "移动云盘", "cloud189" to "天翼云盘")[provider] ?: "网盘") + "账号管理") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (!recoveryVisible) {
@@ -260,7 +260,7 @@ fun CloudAccountsDialog(provider: String, onDismiss: () -> Unit) {
             },
             text = {
                 Column {
-                    Text(if (creating) "密码至少 8 位，请妥善保管。" else "恢复将替换六家网盘的账号配置，原配置会先在本机存档。")
+                    Text(if (creating) "密码至少 8 位，请妥善保管。" else "恢复将替换备份中各网盘的账号配置，原配置会先在本机存档。")
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(password, { password = it }, label = { Text("恢复密码") }, singleLine = true, visualTransformation = PasswordVisualTransformation())
                     if (creating) OutlinedTextField(confirmation, { confirmation = it }, label = { Text("确认密码") }, singleLine = true, visualTransformation = PasswordVisualTransformation())

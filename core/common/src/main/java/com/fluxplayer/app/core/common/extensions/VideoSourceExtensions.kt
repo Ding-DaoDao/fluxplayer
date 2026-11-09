@@ -22,6 +22,9 @@ fun VideoSource.Companion.fromUri(uriString: String): VideoSource {
             "quark" -> VideoSource.QUARK
             "cloud189" -> VideoSource.CLOUD189
             "yun139" -> VideoSource.YUN139
+            "guangya" -> VideoSource.GUANGYA
+            "pan115" -> VideoSource.PAN115
+            "xunlei" -> VideoSource.XUNLEI
             else -> VideoSource.OTHER
         }
     }

@@ -1,6 +1,7 @@
 package com.fluxplayer.app.feature.player.danmaku
 
 import android.util.Log
+import com.fluxplayer.app.core.data.danmaku.DanmakuJsonMetadata
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -23,10 +24,8 @@ private const val TAG = "DanmakuJsonParser"
  */
 object DanmakuJsonParser {
 
-    private const val SECONDS_MS_THRESHOLD = 500.0
     private const val DEFAULT_COLOR = 0xFFFFFF
     private const val DEFAULT_FONT_SIZE = 25f
-    private const val FONT_SIZE_MAX = 100f
     private const val ALPHA_MASK = 0xFF shl 24
 
     private class FieldNames(
@@ -39,7 +38,7 @@ object DanmakuJsonParser {
 
     fun parse(inputStream: InputStream): List<Danmaku> {
         val text = inputStream.bufferedReader().use { it.readText() }
-        val trimmed = text.trim()
+        val trimmed = text.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
 
         return when {
             trimmed.startsWith("[") -> parseArray(JSONArray(trimmed))
@@ -51,7 +50,7 @@ object DanmakuJsonParser {
         }
     }
 
-    private fun parseArray(jsonArray: JSONArray): List<Danmaku> {
+    private fun parseArray(jsonArray: JSONArray, defaultUnit: String? = null): List<Danmaku> {
         val len = jsonArray.length()
         Log.d(TAG, "parseArray: length=$len")
         if (len == 0) return emptyList()
@@ -70,7 +69,7 @@ object DanmakuJsonParser {
                 if (i < 3) Log.d(TAG, "parseArray: item[$i] is not JSONObject")
                 continue
             }
-            val item = parseItem(obj, fields)
+            val item = parseItem(obj, fields, defaultUnit)
             if (item != null) {
                 result.add(item)
             } else {
@@ -84,10 +83,11 @@ object DanmakuJsonParser {
     }
 
     private fun parseObject(jsonObject: JSONObject): List<Danmaku> {
+        val defaultUnit = jsonObject.optString("timeUnit", jsonObject.optString("time_unit", ""))
         // 先检查自身是否为一条弹幕
         val selfFields = detectFields(jsonObject)
         if (selfFields != null) {
-            val item = parseItem(jsonObject, selfFields)
+            val item = parseItem(jsonObject, selfFields, defaultUnit)
             if (item != null) {
                 Log.d(TAG, "JSON parsed: 1 item (single object)")
                 return listOf(item)
@@ -95,7 +95,7 @@ object DanmakuJsonParser {
         }
 
         // 递归搜索：遍历所有值，找到 JSONArray 优先解析
-        val result = recursiveFindArray(jsonObject)
+        val result = recursiveFindArray(jsonObject, defaultUnit)
         if (result.isNotEmpty()) {
             Log.d(TAG, "JSON parsed: ${result.size} items (nested object)")
             return result
@@ -107,7 +107,7 @@ object DanmakuJsonParser {
             val nested = jsonObject.optJSONObject(key)
             if (nested != null) {
                 val arr = nested.optJSONArray("item") ?: nested.optJSONArray("list") ?: continue
-                return parseArray(arr)
+                return parseArray(arr, nested.optString("timeUnit", nested.optString("time_unit", defaultUnit)))
             }
         }
 
@@ -116,7 +116,8 @@ object DanmakuJsonParser {
     }
 
     /** 递归遍历 JSONObject 的所有值，找到第一个 JSONArray 并尝试解析 */
-    private fun recursiveFindArray(obj: JSONObject): List<Danmaku> {
+    private fun recursiveFindArray(obj: JSONObject, inheritedUnit: String): List<Danmaku> {
+        val defaultUnit = obj.optString("timeUnit", obj.optString("time_unit", inheritedUnit))
         val iter = obj.keys()
         while (iter.hasNext()) {
             val key = iter.next()
@@ -126,13 +127,13 @@ object DanmakuJsonParser {
                         if (value.length() > 0 && value.get(0) is JSONObject) {
                             val fields = detectFields(value.getJSONObject(0))
                             if (fields != null) {
-                                return parseArray(value)
+                                return parseArray(value, defaultUnit)
                             }
                         }
                     }
                     is JSONObject -> {
                         // 递归
-                        val sub = recursiveFindArray(value)
+                        val sub = recursiveFindArray(value, defaultUnit)
                         if (sub.isNotEmpty()) return sub
                     }
                 }
@@ -157,11 +158,12 @@ object DanmakuJsonParser {
         // 检测 B站 JSON 格式（"p" + "m"）
         if (BILIBILI_JSON_KEYS.all { it in keysLower }) {
             Log.d(TAG, "detectFields: detected Bilibili JSON format (p+m)")
-            return FieldNames("p", "m", "p", "p", "p")
+            val p = findOriginalKey(obj, "p")
+            return FieldNames(p, findOriginalKey(obj, "m"), p, p, p)
         }
 
-        val timeKey = pickKey(keysLower, listOf("time", "showtime", "prog",
-            "timeoffset", "offset", "starttime", "startTime"))
+        val timeKey = pickKey(keysLower, listOf("time_ms", "timems", "offset_ms", "progress", "prog", "time", "t", "showtime",
+            "time_offset", "timeoffset", "offset", "starttime"))
         val textKey = pickKey(keysLower, listOf("content", "m", "text", "message",
             "words", "danmaku", "data", "info"))
         if (timeKey == null || textKey == null) {
@@ -183,23 +185,20 @@ object DanmakuJsonParser {
         return FieldNames(rawTime, rawText, rawMode, rawColor, rawSize)
     }
 
-    private fun parseItem(obj: JSONObject, fields: FieldNames): Danmaku? {
+    private fun parseItem(obj: JSONObject, fields: FieldNames, defaultUnit: String?): Danmaku? {
         return try {
             // B站 JSON 格式："p" 字段包含逗号分隔的位置信息
-            if (fields.time == "p" && fields.mode == "p") {
+            if (fields.time.equals("p", ignoreCase = true) && fields.mode == fields.time) {
                 return parseBilibiliJsonItem(obj, fields)
             }
 
-            val rawTime = obj.optDouble(fields.time, -1.0)
-            if (rawTime < 0) return null
-            // 自动检测单位：> 500 的视为毫秒，否则视为秒
-            val timeMs = if (rawTime > SECONDS_MS_THRESHOLD) rawTime.toLong() else (rawTime * 1000).toLong()
+            val timeMs = DanmakuJsonMetadata.parseTimeMs(obj, fields.time, defaultUnit) ?: return null
 
             val text = obj.optString(fields.text, "").trim()
             if (text.isEmpty()) return null
 
             val mode = obj.optInt(fields.mode, 1)
-            val colorRgb = obj.optInt(fields.color, DEFAULT_COLOR)
+            val colorRgb = DanmakuJsonMetadata.parseColor(obj.opt(fields.color)) ?: DEFAULT_COLOR
             val fontSize = obj.optDouble(fields.size, DEFAULT_FONT_SIZE.toDouble()).toFloat()
 
             Danmaku(
@@ -235,38 +234,11 @@ object DanmakuJsonParser {
         if (text.isEmpty()) return null
 
         return try {
-            val timeMs = (parts[0].toFloat() * 1000).toLong()
-            val mode = parts[1].toInt()
-
-            // 自适应 p 字段格式：
-            //   标准 B站 XML:    time,mode,fontSize,color,...
-            //   iQiyi JSON 变体:  time,mode,color,platform,...
-            // 判断方法：parts[2] <= 100 视为 fontSize，否则视为 color
-            val (fontSize, rgb) = if (parts.size >= 4) {
-                val v2 = parts[2].toFloatOrNull()
-                val v3 = parts[3].toFloatOrNull()
-                if (v2 != null && v2 <= FONT_SIZE_MAX && v3 != null) {
-                    // 标准 B站：parts[2]=fontSize, parts[3]=color
-                    v2 to v3.toInt()
-                } else if (v2 != null && v2 > FONT_SIZE_MAX && v3 == null) {
-                    // iQiyi 变体：parts[2]=color，无 fontSize
-                    DEFAULT_FONT_SIZE to v2.toInt()
-                } else if (v2 != null && v2 > FONT_SIZE_MAX) {
-                    // iQiyi 变体：parts[2]=color, parts[3] 非数字或未知
-                    DEFAULT_FONT_SIZE to v2.toInt()
-                } else {
-                    // fallback
-                    DEFAULT_FONT_SIZE to DEFAULT_COLOR
-                }
-            } else {
-                // 只有 3 段：time,mode,color
-                val v2 = parts[2].toFloatOrNull()
-                if (v2 != null && v2 > FONT_SIZE_MAX) {
-                    DEFAULT_FONT_SIZE to v2.toInt()
-                } else {
-                    DEFAULT_FONT_SIZE to DEFAULT_COLOR
-                }
-            }
+            val packed = DanmakuJsonMetadata.parsePacked(pStr) ?: return null
+            val timeMs = ((packed.timeSeconds ?: return null) * 1000).toLong()
+            val mode = packed.mode ?: 1
+            val fontSize = packed.fontSize ?: DEFAULT_FONT_SIZE
+            val rgb = packed.color ?: DEFAULT_COLOR
 
             val color = rgb or ALPHA_MASK
             Log.d(TAG, "parseBilibiliJsonItem: OK time=${timeMs}ms mode=$mode fontSize=$fontSize color=#${rgb.toString(16)}")

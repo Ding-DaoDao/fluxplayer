@@ -78,6 +78,9 @@ class ThumbnailExtractor @Inject constructor(
                 VideoSource.ALIYUN,
                 VideoSource.CLOUD189,
                 VideoSource.YUN139,
+                VideoSource.GUANGYA,
+                VideoSource.PAN115,
+                VideoSource.XUNLEI,
                 VideoSource.OTHER -> return@withContext null
             }
 
