@@ -167,13 +167,24 @@ class PlayerService : MediaSessionService() {
     private var nextAfterAudioSleep = false
     private var speedSaveJob: Job? = null
 
-    private var loudnessEnhancer: LoudnessEnhancer? = null
+    private val decoderPolicy = RuntimeDecoderPolicy()
+    private val volumeBoost = VolumeBoostController { audioSessionId ->
+        val enhancer = LoudnessEnhancer(audioSessionId)
+        object : VolumeBoostEffect {
+            override fun setGain(gain: Int) {
+                enhancer.setTargetGain(gain)
+                enhancer.enabled = gain > 0
+            }
+
+            override fun release() = enhancer.release()
+        }
+    }
 
     companion object {
         private const val TAG = "PlayerService"
         private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "ogg", "wav", "flac", "wma", "opus")
     }
-    private var currentVolumeGain: Int = 0
+    private val currentVolumeGain: Int get() = volumeBoost.gain
 
     private val playbackStateListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
@@ -479,18 +490,7 @@ class PlayerService : MediaSessionService() {
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             super.onAudioSessionIdChanged(audioSessionId)
-            if (!playerPreferences.enableVolumeBoost) return
-            if (audioSessionId == C.AUDIO_SESSION_ID_UNSET) return
-            try {
-                loudnessEnhancer?.release()
-                loudnessEnhancer = LoudnessEnhancer(audioSessionId)
-                if (currentVolumeGain > 0) {
-                    setEnhancerTargetGain(currentVolumeGain)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                loudnessEnhancer = null
-            }
+            updateVolumeBoost(playerPreferences.enableVolumeBoost, audioSessionId)
         }
 
         /** 捕获播放错误并详细记录 */
@@ -558,15 +558,21 @@ class PlayerService : MediaSessionService() {
     }
 
     private fun setEnhancerTargetGain(gain: Int) {
-        val enhancer = loudnessEnhancer ?: return
-
         try {
-            enhancer.setTargetGain(gain)
-            enhancer.enabled = gain > 0
-            currentVolumeGain = enhancer.targetGain.toInt()
-        } catch (e: Exception) {
-            e.printStackTrace()
+            volumeBoost.setGain(gain)
+        } catch (error: Exception) {
+            Log.w(TAG, "设置音量增强失败", error)
         }
+    }
+
+    private fun updateVolumeBoost(enabled: Boolean, audioSessionId: Int) {
+        try {
+            volumeBoost.configure(enabled, audioSessionId)
+        } catch (error: Exception) {
+            Log.w(TAG, "更新音量增强器失败", error)
+            runCatching { volumeBoost.configure(false, 0) }
+        }
+        VolumeBoostAvailability.supported.value = volumeBoost.supported
     }
 
     private val mediaSessionCallback = object : MediaSession.Callback {
@@ -724,7 +730,7 @@ class PlayerService : MediaSessionService() {
                 }
 
                 CustomCommands.IS_LOUDNESS_GAIN_SUPPORTED -> {
-                    val isSupported = loudnessEnhancer != null
+                    val isSupported = volumeBoost.supported
                     return@future SessionResult(
                         SessionResult.RESULT_SUCCESS,
                         Bundle().apply {
@@ -885,14 +891,26 @@ class PlayerService : MediaSessionService() {
         serviceScope.launch {
             preferencesRepository.persistedPlayerPreferences
                 .onEach { loadedPlayerPreferences = it }
-                .map { it.tunneledPlayback to it.preferAacAudio }
+                .map { TrackPreferences(it.tunneledPlayback, it.preferAacAudio, it.preferredAudioLanguage, it.preferredSubtitleLanguage) }
                 .distinctUntilChanged()
-                .collect { (tunneling, aac) ->
+                .collect { (tunneling, aac, audioLanguage, subtitleLanguage) ->
                     trackSelector.setParameters(
                         trackSelector.buildUponParameters()
+                            .setPreferredAudioLanguage(audioLanguage)
+                            .setPreferredTextLanguage(subtitleLanguage)
                             .setTunnelingEnabled(tunneling)
                             .setPreferredAudioMimeTypes(*if (aac) arrayOf(androidx.media3.common.MimeTypes.AUDIO_AAC) else emptyArray()),
                     )
+                }
+        }
+
+        serviceScope.launch {
+            preferencesRepository.persistedPlayerPreferences
+                .map { it.enableVolumeBoost }
+                .distinctUntilChanged()
+                .collect { enabled ->
+                    val sessionId = (mediaSession?.player as? ExoPlayer)?.audioSessionId ?: C.AUDIO_SESSION_ID_UNSET
+                    updateVolumeBoost(enabled, sessionId)
                 }
         }
 
@@ -1073,8 +1091,7 @@ class PlayerService : MediaSessionService() {
         }
 
         artworkLoadJob?.cancel()
-        loudnessEnhancer?.release()
-        loudnessEnhancer = null
+        updateVolumeBoost(false, 0)
         mediaSession?.run {
             player.clearMediaItems()
             player.stop()
@@ -1092,6 +1109,7 @@ class PlayerService : MediaSessionService() {
      * 创建 ExoPlayer 实例，接受 [decoderPriority] 以支持解码失败时软件解码降级重试。
      */
     private fun createExoPlayer(decoderPriority: DecoderPriority): ExoPlayer {
+        decoderPolicy.created(decoderPriority)
         val renderersFactory = NextRenderersFactory(applicationContext)
             .setEnableDecoderFallback(true)
             .setExtensionRendererMode(
@@ -1225,8 +1243,8 @@ class PlayerService : MediaSessionService() {
     private fun handleDecoderFallback() {
         val currentPlayer = mediaSession?.player ?: return
 
-        if (playerPreferences.decoderPriority == DecoderPriority.PREFER_APP) {
-            Log.e(TAG, "handleDecoderFallback: already using software decoder, giving up")
+        if (!decoderPolicy.beginSoftwareFallback()) {
+            Log.e(TAG, "handleDecoderFallback: current decoder policy does not allow software retry")
             return
         }
 
@@ -1240,14 +1258,10 @@ class PlayerService : MediaSessionService() {
 
         // 投递到主线程执行 player/MediaSession 的重建，避免在监听器线程中 release
         serviceScope.launch {
-            // 持久化切换为软件解码优先
-            preferencesRepository.updatePlayerPreferences {
-                it.copy(decoderPriority = DecoderPriority.PREFER_APP)
-            }
-
+            // 软件回退仅用于本次实例，不改动用户保存的偏好。
+            if (mediaSession?.player !== currentPlayer) return@launch
             // 清理旧播放器和 MediaSession
-            loudnessEnhancer?.release()
-            loudnessEnhancer = null
+            updateVolumeBoost(false, 0)
             currentPlayer.removeListener(playbackStateListener)
             currentPlayer.stop()
             currentPlayer.release()
@@ -1345,3 +1359,10 @@ private var Player.playerSpecificSubtitleSpeed: Float
             is ExoPlayer -> this.subtitleSpeed = value
         }
     }
+
+private data class TrackPreferences(
+    val tunneling: Boolean,
+    val aac: Boolean,
+    val audioLanguage: String?,
+    val subtitleLanguage: String?,
+)

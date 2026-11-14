@@ -14,6 +14,10 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface MediumDao {
 
+    /** 只清除应用截图目录的引用，保留媒体目录里的原始封面。 */
+    @Query("UPDATE media SET thumbnail_path = NULL WHERE substr(thumbnail_path, 1, length(:directoryPrefix)) = :directoryPrefix")
+    suspend fun clearGeneratedThumbnailPaths(directoryPrefix: String)
+
     @Upsert
     suspend fun upsert(medium: MediumEntity)
 

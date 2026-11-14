@@ -53,7 +53,6 @@ import com.fluxplayer.app.core.ui.components.CancelButton
 import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.components.NextDialog
-import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
@@ -63,6 +62,7 @@ import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareBrowseDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareTargetPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
+import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 
 /**
  * 天翼云盘浏览器 Tab 内容
@@ -380,6 +380,7 @@ fun C189BrowserTabContent(
         if (state.showShareBrowse) {
             SharedShareBrowseDialog(
                 title = "分享: ${state.shareName}",
+                sourceDirectoryKey = "${state.shareBrowseShareId}:${state.shareCurrentFileId}",
                 items = state.shareItems,
                 targetBreadcrumbs = state.shareSaveTargetBreadcrumbs,
                 breadcrumbLabel = { it.label },

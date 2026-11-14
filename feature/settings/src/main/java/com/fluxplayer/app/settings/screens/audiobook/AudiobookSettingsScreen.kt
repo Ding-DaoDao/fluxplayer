@@ -43,26 +43,26 @@ fun AudiobookSettingsScreen(onNavigateUp: () -> Unit, onAudioSettingsClick: () -
                 viewModel.setRootUri(uri.toString())
                 error = null
             } catch (_: SecurityException) {
-                error = "无法读取该目录，请重新选择有读取权限的文件夹"
+                error = context.getString(R.string.audiobook_directory_error)
             }
         }
     }
-    FluxSettingsScaffold(title = "听书配置", onNavigateUp = onNavigateUp) { padding ->
+    FluxSettingsScaffold(title = stringResource(R.string.audiobook_settings_title), onNavigateUp = onNavigateUp) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            ListeningSettingsCard("本地书库", "选择存放有声书的文件夹，自动整理章节与封面。") {
+            ListeningSettingsCard(stringResource(R.string.audiobook_local_library), stringResource(R.string.audiobook_library_hint)) {
                 ClickablePreferenceItem(
-                    title = "书库路径",
-                    description = preferences.audiobookRootUri.takeIf { it.isNotBlank() }?.let { Uri.decode(it.substringAfterLast('/')) } ?: "尚未选择，点击设置",
+                    title = stringResource(R.string.audiobook_library_path),
+                    description = preferences.audiobookRootUri.takeIf { it.isNotBlank() }?.let { Uri.decode(it.substringAfterLast('/')) } ?: stringResource(R.string.audiobook_library_unset),
                     icon = NextIcons.Folder,
                     onClick = { picker.launch(preferences.audiobookRootUri.takeIf { it.isNotBlank() }?.let(Uri::parse)) },
                     isFirstItem = true,
                     isLastItem = true,
                 )
-                Text("每本书放在独立的子文件夹中。", style = FluxTheme.typography.bodySmall, color = FluxTheme.colorScheme.onSurfaceVariant)
-                if (preferences.audiobookRootUri.isNotBlank()) TextButton(onClick = { viewModel.setRootUri("") }) { Text("清除书库路径") }
+                Text(stringResource(R.string.audiobook_folder_hint), style = FluxTheme.typography.bodySmall, color = FluxTheme.colorScheme.onSurfaceVariant)
+                if (preferences.audiobookRootUri.isNotBlank()) TextButton(onClick = { viewModel.setRootUri("") }) { Text(stringResource(R.string.audiobook_clear_path)) }
                 error?.let { Text(it, color = FluxTheme.colorScheme.error) }
             }
-            ListeningSettingsCard("播放", "视频、本地听书和在线听书共用音频设置。") {
+            ListeningSettingsCard(stringResource(R.string.audiobook_playback), stringResource(R.string.audiobook_shared_audio_hint)) {
                 ClickablePreferenceItem(
                     title = stringResource(R.string.audio),
                     description = stringResource(R.string.shared_audio_settings_description),
@@ -73,7 +73,7 @@ fun AudiobookSettingsScreen(onNavigateUp: () -> Unit, onAudioSettingsClick: () -
                 )
             }
             TingshuConfigContent()
-            ListeningSettingsCard("缓存与空间", "分别管理封面、在线播放缓存与离线音频的空间。") {
+            ListeningSettingsCard(stringResource(R.string.audiobook_cache_storage), stringResource(R.string.audiobook_cache_hint)) {
                 com.fluxplayer.app.feature.tingshu.AppListeningCacheSettings()
             }
         }

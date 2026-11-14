@@ -32,7 +32,7 @@ fun rememberSubtitleOptionsState(
     onEvent: (SubtitleOptionsEvent) -> Unit = {},
 ): SubtitleOptionsState {
     val scope = rememberCoroutineScope()
-    val subtitleOptionsState = remember { SubtitleOptionsState(player, scope, onEvent) }
+    val subtitleOptionsState = remember(player) { SubtitleOptionsState(player, scope, onEvent) }
     LaunchedEffect(player) { subtitleOptionsState.observe() }
     return subtitleOptionsState
 }

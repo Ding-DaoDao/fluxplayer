@@ -22,7 +22,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun rememberPlaybackParametersState(player: Player): PlaybackParametersState {
     val scope = rememberCoroutineScope()
-    val playbackParametersState = remember { PlaybackParametersState(player, scope) }
+    val playbackParametersState = remember(player) { PlaybackParametersState(player, scope) }
     LaunchedEffect(player) { playbackParametersState.observe() }
     return playbackParametersState
 }

@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.data.repository
 import androidx.core.net.toUri
 import androidx.datastore.core.DataStore
 import com.fluxplayer.app.core.common.extensions.fromUri
+import com.fluxplayer.app.core.data.cache.ThumbnailCacheAccess
 import com.fluxplayer.app.core.data.extractor.ThumbnailExtractor
 import com.fluxplayer.app.core.database.dao.MediumStateDao
 import com.fluxplayer.app.core.database.dao.PlaybackHistoryDao
@@ -27,6 +28,7 @@ class LocalPlaybackHistoryRepository @Inject constructor(
     private val mediumStateDao: MediumStateDao,
     private val thumbnailExtractor: ThumbnailExtractor,
     private val preferences: DataStore<ApplicationPreferences>,
+    private val thumbnailCacheAccess: ThumbnailCacheAccess,
 ) : PlaybackHistoryRepository {
 
     private val migrationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -99,46 +101,55 @@ class LocalPlaybackHistoryRepository @Inject constructor(
         if (preferences.data.first().videoIncognito) return
         // 原子写入：thumbnailPath 为 null 时由 SQL 层保留现有值，
         // 避免退出时多次 recordHistory 并发读-改-写把缩略图覆盖成 null
-        playbackHistoryDao.upsertPreservingThumbnail(
-            uriString = uriString,
-            title = title,
-            source = source.name,
-            lastPlayedTime = System.currentTimeMillis(),
-            playbackPosition = position,
-            duration = duration,
-            originalUriString = originalUriString,
-            thumbnailPath = thumbnailPath,
-            parentPath = parentPath,
-        )
+        val validThumbnail = thumbnailCacheAccess.locked {
+            val validThumbnail = thumbnailExtractor.existingPath(thumbnailPath)
+            playbackHistoryDao.upsertPreservingThumbnail(
+                uriString = uriString,
+                title = title,
+                source = source.name,
+                lastPlayedTime = System.currentTimeMillis(),
+                playbackPosition = position,
+                duration = duration,
+                originalUriString = originalUriString,
+                thumbnailPath = validThumbnail,
+                parentPath = parentPath,
+            )
+            validThumbnail
+        }
         // 只有完全没有缩略图时才异步提取
-        if (thumbnailPath == null &&
+        if (validThumbnail == null &&
             playbackHistoryDao.getByUri(uriString)?.thumbnailPath == null
         ) {
+            val generation = thumbnailCacheAccess.generation
             thumbnailScope.launch {
+                if (generation != thumbnailCacheAccess.generation) return@launch
                 val path = thumbnailExtractor.extract(
                     uriString = uriString,
                     source = source,
                     positionMs = position.coerceAtLeast(0),
                 )
-                if (path != null) {
-                    playbackHistoryDao.updateThumbnailPath(
-                        uriString = uriString,
-                        path = path,
-                    )
+                thumbnailCacheAccess.ifCurrent(generation) {
+                    thumbnailExtractor.existingPath(path)?.let { existing ->
+                        playbackHistoryDao.updateThumbnailPath(uriString, existing)
+                    }
                 }
             }
         }
     }
 
     override suspend fun deleteItem(uriString: String) {
-        playbackHistoryDao.delete(uriString)
-        thumbnailExtractor.deleteThumbnail(uriString)
+        thumbnailCacheAccess.locked {
+            playbackHistoryDao.delete(uriString)
+            thumbnailExtractor.deleteThumbnail(uriString)
+        }
     }
 
     override suspend fun clearAll() {
-        playbackHistoryDao.clearAll()
-        mediumStateDao.clearPlayedTimestamps()
-        thumbnailExtractor.clearAll()
+        thumbnailCacheAccess.clear {
+            playbackHistoryDao.clearAll()
+            mediumStateDao.clearPlayedTimestamps()
+            thumbnailExtractor.clearAll()
+        }
     }
 
     private fun PlaybackHistoryEntity.toPlaybackHistory(): PlaybackHistory {

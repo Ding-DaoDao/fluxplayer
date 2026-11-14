@@ -32,7 +32,7 @@ fun rememberTapGestureState(
     dynamicLongPressMultiplier: Float = 2.0f,
 ): TapGestureState {
     val coroutineScope = rememberCoroutineScope()
-    val tapGestureState = remember {
+    val tapGestureState = remember(player, doubleTapGesture, seekIncrementMillis, longPressSpeed, useDynamicLongPressSpeed, dynamicLongPressMultiplier) {
         TapGestureState(
             player = player,
             doubleTapGesture = doubleTapGesture,
@@ -42,6 +42,9 @@ fun rememberTapGestureState(
             dynamicLongPressMultiplier = dynamicLongPressMultiplier,
             coroutineScope = coroutineScope,
         )
+    }
+    androidx.compose.runtime.DisposableEffect(tapGestureState) {
+        onDispose { tapGestureState.dispose() }
     }
     return tapGestureState
 }
@@ -128,7 +131,7 @@ class TapGestureState(
 
     fun handleLongPress(offset: Offset) {
         if (!player.isPlaying) return
-        if (isLongPressGestureInAction) return  // 已处于长按状态，防止重复叠加
+        if (isLongPressGestureInAction) return // 已处于长按状态，防止重复叠加
 
         isLongPressGestureInAction = true
         currentSpeed = player.playbackParameters.speed
@@ -148,6 +151,12 @@ class TapGestureState(
             delay(750.milliseconds)
             seekMillis = 0L
         }
+    }
+
+    /** 设置或播放器变化时恢复长按前速度，清除旧手势任务。 */
+    fun dispose() {
+        resetJob?.cancel()
+        handleOnLongPressRelease()
     }
 }
 

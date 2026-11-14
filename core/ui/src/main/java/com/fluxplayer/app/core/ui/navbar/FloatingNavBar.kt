@@ -461,7 +461,7 @@ fun FloatingNavBar(
                         effects = {
                             if (isBlurEnabled) {
                                 val progress = dampedDragAnimation.pressProgress
-                                lens(10f.dp.toPx() * progress, 14f.dp.toPx() * progress, true)
+                                lens(config.indicatorHeightDp(progress).dp.toPx(), config.indicatorAmountDp(progress).dp.toPx(), config.dispersion)
                             }
                         },
                         highlight = {

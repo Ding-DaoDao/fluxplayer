@@ -19,7 +19,7 @@ fun rememberTracksState(
     player: Player,
     trackType: @C.TrackType Int,
 ): TracksState {
-    val tracksState = remember { TracksState(player, trackType) }
+    val tracksState = remember(player, trackType) { TracksState(player, trackType) }
     LaunchedEffect(player) { tracksState.observe() }
     return tracksState
 }

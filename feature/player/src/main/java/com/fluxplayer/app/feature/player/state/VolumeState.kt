@@ -23,7 +23,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat.getSystemService
 import androidx.media3.common.Player
-import androidx.media3.common.listen
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import com.fluxplayer.app.feature.player.service.getIsLoudnessGainSupported
@@ -49,7 +48,8 @@ fun rememberVolumeState(
         )
     }
     LaunchedEffect(player) { volumeState.initialize() }
-    DisposableEffect(context) { volumeState.handleLifecycle(this) }
+    androidx.compose.runtime.SideEffect { volumeState.showVolumePanelIfHeadsetIsOn = showVolumePanelIfHeadsetIsOn }
+    DisposableEffect(context, volumeState) { volumeState.handleLifecycle(this) }
     return volumeState
 }
 
@@ -57,7 +57,7 @@ fun rememberVolumeState(
 class VolumeState(
     private val player: Player?,
     private val context: Context,
-    private val showVolumePanelIfHeadsetIsOn: Boolean,
+    var showVolumePanelIfHeadsetIsOn: Boolean,
     private val scope: CoroutineScope,
 ) {
     private val audioManager = getSystemService(context, AudioManager::class.java)!!
@@ -132,12 +132,17 @@ class VolumeState(
             }
         }
 
-        player.listen { events ->
-            if (events.contains(Player.EVENT_AUDIO_SESSION_ID)) {
-                scope.launch {
-                    isLoudnessGainSupported = player.getIsLoudnessGainSupported()
+        com.fluxplayer.app.feature.player.service.VolumeBoostAvailability.supported.collect { supported ->
+            isLoudnessGainSupported = supported
+            if (!supported) {
+                currentVolume = audioManager.currentStreamVolume
+            } else {
+                val gain = player.getLoudnessGain()
+                if (com.fluxplayer.app.feature.player.service.VolumeBoostAvailability.supported.value) {
+                    currentVolume = if (gain > 0) systemMaxVolume + gain * systemMaxVolume / MAX_BOOST_GAIN_MB else audioManager.currentStreamVolume
                 }
             }
+            volumePercentage = calculateVolumePercentage()
         }
     }
 

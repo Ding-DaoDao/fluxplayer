@@ -33,11 +33,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,6 +62,7 @@ import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.isFlatSurface
 import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 import com.fluxplayer.app.core.ui.theme.onAccent
 import com.fluxplayer.app.core.ui.theme.sectionDivider
 import kotlin.math.roundToInt
@@ -124,7 +125,7 @@ fun FullWidthNavBar(
         label = "nav-bar-label-idle",
     )
 
-    Column(modifier = modifier.fillMaxWidth().shadow(shadowElevation, RectangleShape)) {
+    Column(modifier = modifier.fillMaxWidth().shadow(shadowElevation, RectangleShape).background(containerColor)) {
         // 扁平质感下卡面与画布已有色差，发丝线隐去；玻璃质感才靠它分界
         if (!flat) {
             Box(
@@ -308,7 +309,7 @@ fun CapsuleDockBar(
                 ) {
                     Box(
                         Modifier.offset(x = slotWidth * (draggedIndex ?: animatedIndex)).width(slotWidth)
-                            .height(56.dp).mediaGlass(FluxRadius.PillShape, enabled = preferences.useLiquidGlass).clip(FluxRadius.PillShape).background(indicator.copy(alpha = if (preferences.useLiquidGlass) 0.28f else 0.75f)),
+                            .height(56.dp).mediaGlass(FluxRadius.PillShape, enabled = preferences.useLiquidGlass).clip(FluxRadius.PillShape).background(indicator.copy(alpha = if (mediaGlassEnabled(preferences.useLiquidGlass)) 0.28f else 0.75f)),
                     )
                     Row(Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {
                         items.forEach { DockItem(it, Modifier.weight(1f)) }

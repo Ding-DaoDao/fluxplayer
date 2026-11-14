@@ -14,7 +14,7 @@ import androidx.media3.common.util.UnstableApi
 @UnstableApi
 @Composable
 fun rememberCuesState(player: Player): CuesState {
-    val cuesState = remember { CuesState(player) }
+    val cuesState = remember(player) { CuesState(player) }
     LaunchedEffect(player) { cuesState.observe() }
     return cuesState
 }

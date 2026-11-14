@@ -36,12 +36,12 @@ import com.fluxplayer.app.core.ui.components.CancelButton
 import com.fluxplayer.app.core.ui.components.ClickablePreferenceItem
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.components.ListSectionTitle
-import com.fluxplayer.app.core.ui.components.MediaGroupSpacer as HorizontalDivider
 import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.components.PreferenceSlider
 import com.fluxplayer.app.core.ui.components.PreferenceSwitch
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import kotlin.math.roundToInt
+import com.fluxplayer.app.core.ui.components.MediaGroupSpacer as HorizontalDivider
 
 @Composable
 fun GeneralPreferencesScreen(
@@ -80,39 +80,39 @@ private fun GeneralPreferencesContent(
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
         ) {
-            ListSectionTitle(text = "浏览与记录")
+            ListSectionTitle(text = stringResource(R.string.general_browsing_history))
             Column {
                 ClickablePreferenceItem(
-                    title = "应用语言",
-                    description = "跟随系统或单独选择应用语言（Android 13 及以上）",
+                    title = stringResource(R.string.general_app_language),
+                    description = stringResource(R.string.general_app_language_hint),
                     icon = NextIcons.Appearance,
                     enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU,
                     onClick = {
                         try {
                             context.startActivity(Intent(Settings.ACTION_APP_LOCALE_SETTINGS, "package:${context.packageName}".toUri()))
                         } catch (_: ActivityNotFoundException) {
-                            Toast.makeText(context, "当前系统未提供单独的应用语言设置", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, context.getString(R.string.general_language_unavailable), Toast.LENGTH_SHORT).show()
                         }
                     },
                     isFirstItem = true,
                 )
                 PreferenceSwitch(
-                    title = "合并同名历史",
-                    description = "同名视频只显示最近一条；原始记录仍保留",
+                    title = stringResource(R.string.general_merge_history),
+                    description = stringResource(R.string.general_merge_history_hint),
                     icon = NextIcons.History,
                     isChecked = p.historyMergeEnabled,
                     onClick = { onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(historyMergeEnabled = !it.historyMergeEnabled) }) },
                 )
                 PreferenceSwitch(
-                    title = "视频无痕播放",
-                    description = "不保存新的视频历史和续播位置，已有记录保留",
+                    title = stringResource(R.string.general_incognito),
+                    description = stringResource(R.string.general_incognito_hint),
                     icon = NextIcons.History,
                     isChecked = p.videoIncognito,
                     onClick = { onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(videoIncognito = !it.videoIncognito) }) },
                 )
                 PreferenceSlider(
-                    title = "历史显示上限",
-                    description = "最多显示 ${p.historyLimit} 条，超出部分保留在本地",
+                    title = stringResource(R.string.general_history_limit),
+                    description = stringResource(R.string.general_history_limit_hint, p.historyLimit),
                     icon = NextIcons.History,
                     value = p.historyLimit.toFloat(),
                     valueRange = 50f..1000f,
@@ -121,7 +121,7 @@ private fun GeneralPreferencesContent(
                     onValueChange = { value -> onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(historyLimit = value.roundToInt().coerceIn(50, 1000)) }) },
                 )
                 PreferenceSlider(
-                    title = "媒体网格列数", description = if (p.mediaGridColumns == 0) "自动适应屏幕" else "${p.mediaGridColumns} 列（切换到网格布局后生效）", icon = NextIcons.Folder,
+                    title = stringResource(R.string.general_grid_columns), description = if (p.mediaGridColumns == 0) stringResource(R.string.general_grid_auto) else stringResource(R.string.general_grid_columns_hint, p.mediaGridColumns), icon = NextIcons.Folder,
                     value = p.mediaGridColumns.toFloat(), valueRange = 0f..6f, steps = 5, saveOnRelease = true,
                     onValueChange = { value -> onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(mediaGridColumns = value.roundToInt().coerceIn(0, 6)) }) }, isLastItem = true,
                 )

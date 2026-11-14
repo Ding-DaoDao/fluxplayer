@@ -18,6 +18,7 @@ import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.LocalHazeState
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
+import com.fluxplayer.app.core.ui.theme.MediaControlsBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import dev.chrisbanes.haze.HazeState
@@ -60,8 +61,8 @@ fun FluxSettingsScaffold(
             containerColor = containerColor,
             content = { padding ->
                 Box(Modifier.layerBackdrop(backdrop)) {
-                    // 被录入的内容不能再采样同一背景，否则绘图层会循环引用。
-                    CompositionLocalProvider(LocalMediaBackdrop provides null) {
+                    // 正文使用独立底层采样，不回读包含自身的完整录入层。
+                    MediaControlsBackdrop(containerColor) {
                         content(padding)
                     }
                 }

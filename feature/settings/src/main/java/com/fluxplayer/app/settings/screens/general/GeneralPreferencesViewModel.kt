@@ -4,7 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
-import com.fluxplayer.app.core.media.sync.MediaInfoSynchronizer
+import com.fluxplayer.app.core.data.cache.ThumbnailCacheManager
 import com.fluxplayer.app.core.model.ApplicationPreferences
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class GeneralPreferencesViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
-    private val mediaInfoSynchronizer: MediaInfoSynchronizer,
+    private val thumbnailCacheManager: ThumbnailCacheManager,
     private val audiobookProgressRepository: AudiobookProgressRepository,
 ) : ViewModel() {
 
@@ -50,7 +50,7 @@ class GeneralPreferencesViewModel @Inject constructor(
 
     private fun clearThumbnailCache() {
         viewModelScope.launch {
-            mediaInfoSynchronizer.clearThumbnailsCache()
+            thumbnailCacheManager.clear()
         }
     }
 

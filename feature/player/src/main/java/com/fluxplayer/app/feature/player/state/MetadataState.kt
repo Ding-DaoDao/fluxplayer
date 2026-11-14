@@ -12,7 +12,7 @@ import androidx.media3.common.listen
 
 @Composable
 fun rememberMetadataState(player: Player): MetadataState {
-    val metadataState = remember { MetadataState(player) }
+    val metadataState = remember(player) { MetadataState(player) }
     LaunchedEffect(player) { metadataState.observe() }
     return metadataState
 }

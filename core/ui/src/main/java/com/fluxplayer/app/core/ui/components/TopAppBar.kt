@@ -13,10 +13,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -29,7 +29,7 @@ fun NextTopAppBar(
         containerColor = MaterialTheme.colorScheme.background,
     ),
 ) {
-    val glass = LocalMediaShell.current && LocalMediaPreferences.current.glassControlsEnabled && LocalMediaBackdrop.current != null
+    val glass = mediaGlassEnabled()
     TopAppBar(
         title = title,
         navigationIcon = navigationIcon,

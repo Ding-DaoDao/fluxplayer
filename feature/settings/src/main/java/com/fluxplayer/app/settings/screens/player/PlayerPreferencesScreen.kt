@@ -95,7 +95,7 @@ private fun PlayerPreferencesContent(
             Column {
                 ClickablePreferenceItem(
                     title = stringResource(R.string.decoder_priority),
-                    description = uiState.preferences.decoderPriority.name(),
+                    description = stringResource(R.string.decoder_priority_apply_hint, uiState.preferences.decoderPriority.name()),
                     icon = NextIcons.Priority,
                     onClick = { onEvent(PlayerPreferencesUiEvent.ShowDialog(PlayerPreferenceDialog.DecoderPriorityDialog)) },
                     isFirstItem = true,

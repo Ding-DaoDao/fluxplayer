@@ -42,7 +42,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
-import kotlinx.coroutines.launch
 
 /**
  * 全屏图片查看器
@@ -68,44 +67,15 @@ fun ImageViewerScreen(
         initialPage = initialIndex.coerceIn(0, images.lastIndex),
     ) { images.size }
 
-    // URL 缓存：path → (url, headers)
-    val urlCache = remember { mutableStateMapOf<String, Pair<String, Map<String, String>>>() }
-    // 加载状态：path → loading
-    val loadingSet = remember { mutableStateMapOf<String, Boolean>() }
-    // 错误状态：path → true
-    val errorSet = remember { mutableStateMapOf<String, Boolean>() }
-
     val scope = rememberCoroutineScope()
+    val resolver by androidx.compose.runtime.rememberUpdatedState(imageResolver)
+    val loader = remember { ImageUrlLoader(scope) { resolver(it) } }
+    val zoomedPages = remember { mutableStateMapOf<String, Boolean>() }
 
-    // 加载当前页 URL
-    LaunchedEffect(pagerState.currentPage) {
-        val item = images.getOrNull(pagerState.currentPage) ?: return@LaunchedEffect
-        if (urlCache.containsKey(item.path) || loadingSet[item.path] == true) return@LaunchedEffect
-        loadingSet[item.path] = true
-        errorSet.remove(item.path)
-        val result = imageResolver(item)
-        loadingSet.remove(item.path)
-        if (result != null) {
-            urlCache[item.path] = result
-        } else {
-            errorSet[item.path] = true
-        }
-    }
-
-    // 预加载相邻页
-    LaunchedEffect(pagerState.currentPage) {
-        listOf(-1, 1).forEach { offset ->
-            val adjIndex = pagerState.currentPage + offset
-            val adj = images.getOrNull(adjIndex) ?: return@forEach
-            if (urlCache.containsKey(adj.path) || loadingSet[adj.path] == true) return@forEach
-            scope.launch {
-                loadingSet[adj.path] = true
-                val result = imageResolver(adj)
-                loadingSet.remove(adj.path)
-                if (result != null) {
-                    urlCache[adj.path] = result
-                }
-            }
+    // 当前页与预加载共享请求，失败后统一显示重试入口。
+    LaunchedEffect(pagerState.currentPage, images) {
+        listOf(0, -1, 1).forEach { offset ->
+            images.getOrNull(pagerState.currentPage + offset)?.let { loader.load(it) }
         }
     }
 
@@ -126,18 +96,22 @@ fun ImageViewerScreen(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
             key = { images[it].path },
+            userScrollEnabled = zoomedPages[currentItem?.path] != true,
         ) { page ->
             val item = images[page]
-            val cached = urlCache[item.path]
-            val isLoading = loadingSet[item.path] == true
-            val isError = errorSet[item.path] == true
+            val cached = loader.urls[item.path]
+            val revision = loader.revision(item)
+            val isLoading = loader.loading[item.path] == true
+            val isError = loader.errors[item.path] == true
 
             when {
                 cached != null -> {
                     ZoomableImage(
                         imageUrl = cached.first,
                         headers = cached.second,
-                        onScaleChanged = { /* HorizontalPager userScrollEnabled 由手势冲突自行处理 */ },
+                        onScaleChanged = { zoomedPages[item.path] = it > 1f },
+                        onTap = { showTopBar = !showTopBar },
+                        onImageError = { loader.imageFailed(item, cached, revision) },
                     )
                 }
                 isLoading -> {
@@ -159,17 +133,7 @@ fun ImageViewerScreen(
                         Spacer(Modifier.size(12.dp))
                         androidx.compose.material3.TextButton(
                             onClick = {
-                                errorSet.remove(item.path)
-                                scope.launch {
-                                    loadingSet[item.path] = true
-                                    val result = imageResolver(item)
-                                    loadingSet.remove(item.path)
-                                    if (result != null) {
-                                        urlCache[item.path] = result
-                                    } else {
-                                        errorSet[item.path] = true
-                                    }
-                                }
+                                loader.load(item, retry = true)
                             },
                         ) {
                             Text("重试", color = Color.White)

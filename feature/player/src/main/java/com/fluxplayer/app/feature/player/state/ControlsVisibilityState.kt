@@ -22,8 +22,12 @@ import kotlinx.coroutines.launch
 fun rememberControlsVisibilityState(player: Player, hideAfter: Duration): ControlsVisibilityState {
     val activity = LocalActivity.current
     val coroutineScope = rememberCoroutineScope()
-    val controlsVisibilityState = remember { ControlsVisibilityState(player, hideAfter, coroutineScope) }
-    LaunchedEffect(player) { controlsVisibilityState.observe() }
+    val controlsVisibilityState = remember(player) { ControlsVisibilityState(player, hideAfter, coroutineScope) }
+    LaunchedEffect(controlsVisibilityState) { controlsVisibilityState.observe() }
+    LaunchedEffect(controlsVisibilityState, hideAfter) { controlsVisibilityState.updateTimeout(hideAfter) }
+    androidx.compose.runtime.DisposableEffect(controlsVisibilityState) {
+        onDispose { controlsVisibilityState.dispose() }
+    }
     LaunchedEffect(controlsVisibilityState.controlsVisible, controlsVisibilityState.controlsLocked) {
         if (controlsVisibilityState.controlsLocked) {
             activity?.toggleSystemBars(showBars = false)
@@ -41,7 +45,7 @@ fun rememberControlsVisibilityState(player: Player, hideAfter: Duration): Contro
 @Stable
 class ControlsVisibilityState(
     private val player: Player,
-    private val hideAfter: Duration,
+    private var hideAfter: Duration,
     private val scope: CoroutineScope,
 ) {
     private var autoHideControlsJob: Job? = null
@@ -100,5 +104,14 @@ class ControlsVisibilityState(
                 controlsVisible = false
             }
         }
+    }
+
+    fun updateTimeout(duration: Duration) {
+        hideAfter = duration
+        if (controlsVisible && !controlsLocked) autoHideControls()
+    }
+
+    fun dispose() {
+        autoHideControlsJob?.cancel()
     }
 }

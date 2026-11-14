@@ -8,6 +8,10 @@ object NavMetrics {
 }
 
 data class NavGlassConfig(val navbarEnabled: Boolean, val blurDp: Float, val distortionDp: Float, val translucency: Float, val dispersion: Boolean) {
+    /** 保持默认强度，用户设为零时所有交互折射也归零。 */
+    fun indicatorHeightDp(progress: Float): Float = distortionDp.coerceIn(0f, 30f) / 3f * progress.coerceIn(0f, 1f)
+    fun indicatorAmountDp(progress: Float): Float = distortionDp.coerceIn(0f, 30f) * (14f / 30f) * progress.coerceIn(0f, 1f)
+
     val containerAlphaScale: Float get() = 2f - translucency * 2f
     val contentBrightness: Float get() = (0.5f - translucency) * 0.24f
     val contentContrast: Float get() = 1f + (translucency - 0.5f) * 0.5f

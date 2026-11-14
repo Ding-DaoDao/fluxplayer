@@ -14,7 +14,7 @@ import androidx.media3.common.util.UnstableApi
 @UnstableApi
 @Composable
 fun rememberPlaylistState(player: Player): PlaylistState {
-    val playlistState = remember { PlaylistState(player) }
+    val playlistState = remember(player) { PlaylistState(player) }
     LaunchedEffect(player) { playlistState.observe() }
     return playlistState
 }

@@ -8,7 +8,6 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -44,15 +43,15 @@ fun rememberPictureInPictureState(
     autoEnter: Boolean = true,
 ): PictureInPictureState {
     val activity = LocalActivity.current
-    val pictureInPictureState = remember {
+    val pictureInPictureState = remember(activity, player, autoEnter) {
         PictureInPictureState(
             player = player,
             activity = activity as ComponentActivity,
             autoEnter = autoEnter,
         )
     }
-    DisposableEffect(activity) { pictureInPictureState.handleListeners(this) }
-    LaunchedEffect(player) { pictureInPictureState.observe() }
+    DisposableEffect(pictureInPictureState) { pictureInPictureState.handleListeners(this) }
+    LaunchedEffect(pictureInPictureState) { pictureInPictureState.observe() }
     return pictureInPictureState
 }
 

@@ -105,6 +105,7 @@ import com.fluxplayer.app.core.ui.preview.DayNightPreview
 import com.fluxplayer.app.core.ui.preview.VideoPickerPreviewParameterProvider
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalHazeState
+import com.fluxplayer.app.core.ui.theme.MediaControlsBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
@@ -530,8 +531,8 @@ internal fun MediaPickerScreen(
                     animationSpec = tween(if (uiState.preferences.navAnimationsEnabled) 280 else 0, easing = EaseOutCubic),
                     label = "TabTransition",
                 ) { tab ->
-                    // 录入区域内屏蔽同一背景，玻璃底栏和外层顶栏在区域外采样。
-                    CompositionLocalProvider(LocalMediaBackdrop provides null) {
+                    // 正文控件采样独立页面底层，外层导航仍采样完整页面。
+                    MediaControlsBackdrop(MaterialTheme.colorScheme.background) {
                         tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
                             when (tab) {
                                 0 -> {

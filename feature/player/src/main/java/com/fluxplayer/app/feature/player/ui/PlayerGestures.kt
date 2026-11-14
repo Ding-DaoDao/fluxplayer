@@ -31,7 +31,7 @@ fun PlayerGestures(
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .pointerInput(pictureInPictureState.isInPictureInPictureMode) {
+                .pointerInput(tapGestureState, controlsVisibilityState, pictureInPictureState, pictureInPictureState.isInPictureInPictureMode) {
                     if (pictureInPictureState.isInPictureInPictureMode) return@pointerInput
 
                     detectTapGestures(
@@ -44,8 +44,11 @@ fun PlayerGestures(
                             tapGestureState.handleDoubleTap(offset = it, size = size)
                         },
                         onPress = {
-                            tryAwaitRelease()
-                            tapGestureState.handleOnLongPressRelease()
+                            try {
+                                tryAwaitRelease()
+                            } finally {
+                                tapGestureState.handleOnLongPressRelease()
+                            }
                         },
                         onLongPress = {
                             if (controlsVisibilityState.controlsLocked) return@detectTapGestures
@@ -54,7 +57,9 @@ fun PlayerGestures(
                     )
                 }
                 .pointerInput(
+                    seekGestureState,
                     controlsVisibilityState.controlsLocked,
+                    pictureInPictureState,
                     pictureInPictureState.isInPictureInPictureMode,
                 ) {
                     if (controlsVisibilityState.controlsLocked) return@pointerInput
@@ -68,7 +73,9 @@ fun PlayerGestures(
                     )
                 }
                 .pointerInput(
+                    volumeAndBrightnessGestureState,
                     controlsVisibilityState.controlsLocked,
+                    pictureInPictureState,
                     pictureInPictureState.isInPictureInPictureMode,
                 ) {
                     if (controlsVisibilityState.controlsLocked) return@pointerInput
@@ -82,7 +89,10 @@ fun PlayerGestures(
                     )
                 }
                 .pointerInput(
+                    videoZoomAndContentScaleState,
+                    tapGestureState,
                     controlsVisibilityState.controlsLocked,
+                    pictureInPictureState,
                     pictureInPictureState.isInPictureInPictureMode,
                 ) {
                     if (controlsVisibilityState.controlsLocked) return@pointerInput

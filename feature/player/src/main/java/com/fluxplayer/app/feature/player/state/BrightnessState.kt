@@ -20,7 +20,7 @@ import com.fluxplayer.app.feature.player.extensions.currentBrightness
 @Composable
 fun rememberBrightnessState(): BrightnessState {
     val activity = LocalActivity.current
-    val brightnessState = remember { BrightnessState(activity as PlayerActivity) }
+    val brightnessState = remember(activity) { BrightnessState(activity as PlayerActivity) }
     DisposableEffect(activity) { brightnessState.handleListeners(this) }
     return brightnessState
 }

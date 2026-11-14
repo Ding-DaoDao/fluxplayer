@@ -6,6 +6,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
 import android.util.Log
+import com.fluxplayer.app.core.data.cache.ThumbnailCacheAccess
 import com.fluxplayer.app.core.data.openlist.OpenListTokenProvider
 import com.fluxplayer.app.core.model.VideoSource
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -28,6 +29,7 @@ import kotlinx.coroutines.withContext
 @Singleton
 class ThumbnailExtractor @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val cacheAccess: ThumbnailCacheAccess,
 ) {
 
     /**
@@ -42,57 +44,62 @@ class ThumbnailExtractor @Inject constructor(
         uriString: String,
         source: VideoSource,
         positionMs: Long,
-    ): String? = withContext(Dispatchers.IO) {
-        val thumbnailsDir = getThumbnailsDir()
-        val outputFile = File(thumbnailsDir, "${hashUri(uriString)}.jpg")
+    ): String? {
+        val generation = cacheAccess.generation
+        return withContext(Dispatchers.IO) {
+            val thumbnailsDir = getThumbnailsDir()
+            val outputFile = File(thumbnailsDir, "${hashUri(uriString)}.jpg")
 
-        // 如果已有缓存且文件有效，直接返回
-        if (outputFile.exists() && outputFile.length() > 0) {
-            return@withContext outputFile.absolutePath
-        }
-
-        val retriever = MediaMetadataRetriever()
-        try {
-            when (source) {
-                VideoSource.LOCAL -> {
-                    retriever.setDataSource(context, Uri.parse(uriString))
-                }
-                VideoSource.WEBDAV -> {
-                    val uri = Uri.parse(uriString)
-                    val userInfo = uri.userInfo ?: return@withContext null
-                    val encoded = Base64.encodeToString(
-                        userInfo.toByteArray(Charsets.UTF_8),
-                        Base64.NO_WRAP,
-                    )
-                    val cleanUrl = stripUserInfo(uri)
-                    retriever.setDataSource(cleanUrl, mapOf("Authorization" to "Basic $encoded"))
-                }
-                VideoSource.OPENLIST -> {
-                    val token = OpenListTokenProvider.bearerToken
-                    if (token == null) return@withContext null
-                    retriever.setDataSource(uriString, mapOf("Authorization" to "Bearer $token"))
-                }
-                VideoSource.PAN123,
-                VideoSource.QUARK,
-                VideoSource.UC,
-                VideoSource.ALIYUN,
-                VideoSource.CLOUD189,
-                VideoSource.YUN139,
-                VideoSource.GUANGYA,
-                VideoSource.PAN115,
-                VideoSource.XUNLEI,
-                VideoSource.OTHER -> return@withContext null
+            // 如果已有缓存且文件有效，直接返回
+            if (outputFile.exists() && outputFile.length() > 0) {
+                return@withContext outputFile.absolutePath
             }
 
-            val bitmap = retriever.getFrameAtTime(positionMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: return@withContext null
+            val retriever = MediaMetadataRetriever()
+            try {
+                when (source) {
+                    VideoSource.LOCAL -> {
+                        retriever.setDataSource(context, Uri.parse(uriString))
+                    }
+                    VideoSource.WEBDAV -> {
+                        val uri = Uri.parse(uriString)
+                        val userInfo = uri.userInfo ?: return@withContext null
+                        val encoded = Base64.encodeToString(
+                            userInfo.toByteArray(Charsets.UTF_8),
+                            Base64.NO_WRAP,
+                        )
+                        val cleanUrl = stripUserInfo(uri)
+                        retriever.setDataSource(cleanUrl, mapOf("Authorization" to "Basic $encoded"))
+                    }
+                    VideoSource.OPENLIST -> {
+                        val token = OpenListTokenProvider.bearerToken
+                        if (token == null) return@withContext null
+                        retriever.setDataSource(uriString, mapOf("Authorization" to "Bearer $token"))
+                    }
+                    VideoSource.PAN123,
+                    VideoSource.QUARK,
+                    VideoSource.UC,
+                    VideoSource.ALIYUN,
+                    VideoSource.CLOUD189,
+                    VideoSource.YUN139,
+                    VideoSource.GUANGYA,
+                    VideoSource.PAN115,
+                    VideoSource.XUNLEI,
+                    VideoSource.OTHER -> return@withContext null
+                }
 
-            if (saveBitmap(bitmap, outputFile)) outputFile.absolutePath else null
-        } catch (e: Exception) {
-            // 静默失败 — 缩略图不是关键功能
-            null
-        } finally {
-            retriever.release()
+                val bitmap = retriever.getFrameAtTime(positionMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    ?: return@withContext null
+
+                cacheAccess.ifCurrent(generation) {
+                    if (saveBitmap(bitmap, outputFile)) outputFile.absolutePath else null
+                }
+            } catch (e: Exception) {
+                // 静默失败 — 缩略图不是关键功能
+                null
+            } finally {
+                retriever.release()
+            }
         }
     }
 
@@ -106,22 +113,34 @@ class ThumbnailExtractor @Inject constructor(
     suspend fun saveDirect(
         uriString: String,
         bitmap: Bitmap,
-    ): String? = withContext(Dispatchers.IO) {
-        val thumbnailsDir = getThumbnailsDir()
-        val baseName = hashUri(uriString)
-        val timestamp = System.currentTimeMillis()
-        val outputFile = File(thumbnailsDir, "${baseName}_${timestamp}.jpg")
+    ): String? {
+        val generation = cacheAccess.generation
+        return withContext(Dispatchers.IO) {
+            val thumbnailsDir = getThumbnailsDir()
+            val baseName = hashUri(uriString)
+            val timestamp = System.currentTimeMillis()
+            val outputFile = File(thumbnailsDir, "${baseName}_${timestamp}.jpg")
 
-        if (saveBitmap(bitmap, outputFile)) {
-            // 清理同名旧文件
-            thumbnailsDir.listFiles()?.filter {
-                it.name.startsWith(baseName) && it.name != outputFile.name
-            }?.forEach { it.delete() }
-            outputFile.absolutePath
-        } else {
-            Log.w("ThumbnailExtractor", "saveDirect: bitmap write FAILED (uri=$uriString)")
-            null
+            cacheAccess.ifCurrent(generation) {
+                if (saveBitmap(bitmap, outputFile)) {
+                    // 清理同名旧文件
+                    thumbnailsDir.listFiles()?.filter {
+                        it.name.startsWith(baseName) && it.name != outputFile.name
+                    }?.forEach { it.delete() }
+                    outputFile.absolutePath
+                } else {
+                    Log.w("ThumbnailExtractor", "saveDirect: bitmap write FAILED (uri=$uriString)")
+                    null
+                }
+            }
         }
+    }
+
+    val directoryPrefix: String get() = getThumbnailsDir().absolutePath + File.separator
+
+    /** 外部封面不参与缓存清理；应用生成的截图必须仍然存在才可写入数据库。 */
+    fun existingPath(path: String?): String? = path?.takeIf {
+        !it.startsWith(directoryPrefix) || File(it).isFile
     }
 
     /** 删除指定 URI 的缩略图缓存文件。 */

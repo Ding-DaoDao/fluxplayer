@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +25,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -38,11 +40,11 @@ import com.fluxplayer.app.core.ui.components.ClickablePreferenceItem
 import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.components.ListSectionTitle
-import com.fluxplayer.app.core.ui.components.MediaGroupSpacer as HorizontalDivider
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
-import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.components.MediaGroupSpacer as HorizontalDivider
+import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 
 @Composable
 fun WebDavSettingsScreen(
@@ -245,7 +247,7 @@ private fun ServerCard(
 }
 
 @Composable
-private fun ServerEditDialog(
+internal fun ServerEditDialog(
     title: String,
     server: WebDavServer,
     onNameChange: (String) -> Unit,
@@ -258,76 +260,79 @@ private fun ServerEditDialog(
     isTesting: Boolean,
     testResult: String?,
 ) {
+    val maximumFormHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
     NextDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(text = title, modifier = Modifier.fillMaxWidth())
         },
         content = {
-            OutlinedTextField(
-                value = server.name,
-                onValueChange = onNameChange,
-                label = { Text(stringResource(R.string.webdav_field_name)) },
-                placeholder = { Text(stringResource(R.string.webdav_name_placeholder)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = server.url,
-                onValueChange = onUrlChange,
-                label = { Text(stringResource(R.string.server_url)) },
-                placeholder = { Text(stringResource(R.string.webdav_url_placeholder)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = server.username,
-                onValueChange = onUsernameChange,
-                label = { Text(stringResource(R.string.webdav_field_username)) },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = server.password,
-                onValueChange = onPasswordChange,
-                label = { Text(stringResource(R.string.webdav_field_password)) },
-                singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(modifier = Modifier.height(12.dp))
+            Column(Modifier.heightIn(max = maximumFormHeight).verticalScroll(rememberScrollState())) {
+                OutlinedTextField(
+                    value = server.name,
+                    onValueChange = onNameChange,
+                    label = { Text(stringResource(R.string.webdav_field_name)) },
+                    placeholder = { Text(stringResource(R.string.webdav_name_placeholder)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = server.url,
+                    onValueChange = onUrlChange,
+                    label = { Text(stringResource(R.string.server_url)) },
+                    placeholder = { Text(stringResource(R.string.webdav_url_placeholder)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = server.username,
+                    onValueChange = onUsernameChange,
+                    label = { Text(stringResource(R.string.webdav_field_username)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = server.password,
+                    onValueChange = onPasswordChange,
+                    label = { Text(stringResource(R.string.webdav_field_password)) },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
 
-            // Test connection button
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextButton(
-                    onClick = onTest,
-                    enabled = !isTesting && server.url.isNotBlank(),
+                // 测试连接按钮
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (isTesting) {
-                        MediaLoadingIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp,
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
+                    TextButton(
+                        onClick = onTest,
+                        enabled = !isTesting && server.url.isNotBlank(),
+                    ) {
+                        if (isTesting) {
+                            MediaLoadingIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(stringResource(R.string.test_connection))
                     }
-                    Text(stringResource(R.string.test_connection))
-                }
-                testResult?.let { result ->
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (result == "ok") stringResource(R.string.webdav_connection_ok) else stringResource(R.string.webdav_connection_failed, result),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (result == "ok") {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                    )
+                    testResult?.let { result ->
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (result == "ok") stringResource(R.string.webdav_connection_ok) else stringResource(R.string.webdav_connection_failed, result),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (result == "ok") {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.error
+                            },
+                        )
+                    }
                 }
             }
         },

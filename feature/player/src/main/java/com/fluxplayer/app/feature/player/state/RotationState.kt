@@ -28,17 +28,18 @@ fun rememberRotationState(
     screenOrientation: ScreenOrientation,
 ): RotationState {
     val activity = LocalActivity.current as ComponentActivity
-    val rotationState = remember {
+    val rotationState = remember(activity, player) {
         RotationState(
             activity = activity,
             player = player,
             screenOrientation = screenOrientation,
         )
     }
-    DisposableEffect(activity) {
+    DisposableEffect(rotationState) {
         rotationState.handleListeners(this)
     }
-    LaunchedEffect(player) { rotationState.observe() }
+    LaunchedEffect(rotationState) { rotationState.observe() }
+    LaunchedEffect(rotationState, screenOrientation) { rotationState.updatePreference(screenOrientation) }
     return rotationState
 }
 
@@ -46,7 +47,7 @@ fun rememberRotationState(
 class RotationState(
     private val activity: ComponentActivity,
     private val player: Player,
-    private val screenOrientation: ScreenOrientation,
+    private var screenOrientation: ScreenOrientation,
 ) {
     var currentRequestedOrientation: Int by mutableIntStateOf(activity.requestedOrientation)
         private set
@@ -75,12 +76,12 @@ class RotationState(
         player.listen { events ->
             // Delay rotation until player is ready (buffering complete),
             // avoiding jarring orientation changes during the loading spinner.
-            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED)
-                && player.playbackState == Player.STATE_READY
+            if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
+                player.playbackState == Player.STATE_READY
             ) {
-                if (screenOrientation == ScreenOrientation.VIDEO_ORIENTATION
-                    && player.videoSize.width > 0
-                    && player.videoSize.height > 0
+                if (screenOrientation == ScreenOrientation.VIDEO_ORIENTATION &&
+                    player.videoSize.width > 0 &&
+                    player.videoSize.height > 0
                 ) {
                     activity.requestedOrientation = getVideoBasedOrientation()
                 }
@@ -88,8 +89,14 @@ class RotationState(
         }
     }
 
-    private fun setOrientation() {
-        if (activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+    fun updatePreference(preference: ScreenOrientation) {
+        if (screenOrientation == preference) return
+        screenOrientation = preference
+        setOrientation(force = true)
+    }
+
+    private fun setOrientation(force: Boolean = false) {
+        if (force || activity.requestedOrientation == ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
             activity.requestedOrientation = when (screenOrientation) {
                 ScreenOrientation.AUTOMATIC -> ActivityInfo.SCREEN_ORIENTATION_SENSOR
                 ScreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE

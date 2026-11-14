@@ -32,6 +32,7 @@ import com.fluxplayer.app.core.ui.theme.FluxTheme
 fun <T> SharedShareBrowseDialog(
     title: String,
     items: List<WebDavResource>,
+    sourceDirectoryKey: String,
     targetBreadcrumbs: List<T>,
     breadcrumbLabel: (T) -> String,
     isLoading: Boolean,
@@ -46,7 +47,8 @@ fun <T> SharedShareBrowseDialog(
     onDismiss: () -> Unit,
     onTargetBreadcrumbClick: (Int) -> Unit = {},
 ) {
-    var selectedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var selectedPaths by remember(sourceDirectoryKey) { mutableStateOf<Set<String>>(emptySet()) }
+    val selectedIndices = items.mapIndexedNotNull { index, item -> index.takeIf { item.path in selectedPaths } }.toSet()
 
     BackHandler(enabled = true) { onBack() }
 
@@ -130,21 +132,21 @@ fun <T> SharedShareBrowseDialog(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     TextButton(
-                        onClick = { selectedIndices = items.indices.toSet() },
+                        onClick = { selectedPaths = items.map { it.path }.toSet() },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     ) {
                         Text("全选", style = MaterialTheme.typography.labelSmall)
                     }
                     TextButton(
                         onClick = {
-                            selectedIndices = items.indices.toSet() - selectedIndices
+                            selectedPaths = items.map { it.path }.toSet() - selectedPaths
                         },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     ) {
                         Text("反选", style = MaterialTheme.typography.labelSmall)
                     }
                     TextButton(
-                        onClick = { selectedIndices = emptySet() },
+                        onClick = { selectedPaths = emptySet() },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     ) {
                         Text("取消", style = MaterialTheme.typography.labelSmall)
@@ -169,10 +171,10 @@ fun <T> SharedShareBrowseDialog(
                                         if (item.isDirectory) {
                                             onItemClick(item)
                                         } else {
-                                            selectedIndices = if (isSelected) {
-                                                selectedIndices - index
+                                            selectedPaths = if (isSelected) {
+                                                selectedPaths - item.path
                                             } else {
-                                                selectedIndices + index
+                                                selectedPaths + item.path
                                             }
                                         }
                                     },
@@ -194,10 +196,10 @@ fun <T> SharedShareBrowseDialog(
                                         Checkbox(
                                             checked = isSelected,
                                             onCheckedChange = { checked ->
-                                                selectedIndices = if (checked) {
-                                                    selectedIndices + index
+                                                selectedPaths = if (checked) {
+                                                    selectedPaths + item.path
                                                 } else {
-                                                    selectedIndices - index
+                                                    selectedPaths - item.path
                                                 }
                                             },
                                         )
@@ -254,7 +256,7 @@ fun <T> SharedShareBrowseDialog(
         confirmButton = {
             TextButton(
                 onClick = { onSaveSelected(selectedIndices) },
-                enabled = selectedIndices.isNotEmpty(),
+                enabled = !isLoading && selectedIndices.isNotEmpty(),
             ) {
                 Text("转存 (${selectedIndices.size})")
             }

@@ -24,12 +24,15 @@ fun rememberSeekGestureState(
     sensitivity: Float = 0.5f,
     enableSeekGesture: Boolean,
 ): SeekGestureState {
-    val seekGestureState = remember {
+    val seekGestureState = remember(player, sensitivity, enableSeekGesture) {
         SeekGestureState(
             player = player,
             sensitivity = sensitivity,
             enableSeekGesture = enableSeekGesture,
         )
+    }
+    androidx.compose.runtime.DisposableEffect(seekGestureState) {
+        onDispose { seekGestureState.dispose() }
     }
     return seekGestureState
 }
@@ -116,6 +119,10 @@ class SeekGestureState(
         seekAmount = null
 
         seekStartX = 0f
+    }
+
+    fun dispose() {
+        onDragEnd()
     }
 }
 

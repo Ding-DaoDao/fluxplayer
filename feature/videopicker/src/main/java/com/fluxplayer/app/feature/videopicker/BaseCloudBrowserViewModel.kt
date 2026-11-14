@@ -9,6 +9,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
+import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.core.model.FluxMessageEvent
@@ -42,7 +43,8 @@ import kotlinx.coroutines.launch
  * - [doMoveResource] / [doGetDownloadInfo]
  */
 abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
-    application: Application
+    application: Application,
+    private val cloudDownloadRepository: CloudDownloadRepository,
 ) : AndroidViewModel(application) {
 
     private val pickerRequests = PickerRequestTracker()
@@ -690,20 +692,8 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
 
     // region ==================== 下载 ====================
 
-    /**
-     * 子类可重写以注入 CloudDownloadRepository
-     */
-    protected open var cloudDownloadRepository: com.fluxplayer.app.core.data.repository.CloudDownloadRepository? = null
-
     fun downloadFile(index: Int) {
         val res = readState().items.getOrNull(index) ?: return
-        val repo = cloudDownloadRepository
-        if (repo == null) {
-            // 回退：无 repo 时使用旧逻辑
-            downloadFileLegacy(index)
-            return
-        }
-
         Log.d("BaseCloudVM", "downloadFile: index=$index, name=${res.name}, path=${res.path}")
 
         downloadJob?.cancel()
@@ -732,7 +722,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                     totalBytes = 0L,
                 )
 
-                val completed = repo.download(
+                val completed = cloudDownloadRepository.download(
                     url = info.url,
                     fileName = info.fileName,
                     headers = info.headers,
@@ -759,60 +749,6 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                 notifier.success("下载完成: ${completed.fileName}")
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Exception) {
-                Log.e("BaseCloudVM", "下载异常", e)
-                downloadContext.ensureActive()
-                notifier.error("下载失败: ${e.message}")
-                downloadContext.ensureActive()
-                _downloadProgress.value = null
-            }
-        }
-    }
-
-    /**
-     * 旧版下载逻辑（无 CloudDownloadRepository 时回退）
-     */
-    private fun downloadFileLegacy(index: Int) {
-        val res = readState().items.getOrNull(index) ?: return
-        Log.d("BaseCloudVM", "downloadFileLegacy: index=$index, name=${res.name}")
-
-        downloadJob?.cancel()
-        downloadJob = viewModelScope.launch {
-            val downloadContext = kotlinx.coroutines.currentCoroutineContext()
-            try {
-                val infoResult = doGetDownloadInfo(res)
-                if (infoResult.isFailure) {
-                    val e = infoResult.exceptionOrNull()!!
-                    Log.e("BaseCloudVM", "获取下载链接失败", e)
-                    downloadContext.ensureActive()
-                    _downloadProgress.value = null
-                    downloadContext.ensureActive()
-                    notifier.error("获取下载链接失败: ${e.message}")
-                    return@launch
-                }
-                val info = infoResult.getOrThrow()
-                downloadContext.ensureActive()
-                _downloadProgress.value = DownloadProgressData(
-                    fileName = info.fileName,
-                    progress = 0f,
-                    downloadedBytes = 0L,
-                    totalBytes = 0L
-                )
-
-                val dm = getApplication<Application>()
-                    .getSystemService(android.content.Context.DOWNLOAD_SERVICE) as android.app.DownloadManager
-                val request = android.app.DownloadManager.Request(android.net.Uri.parse(info.url)).apply {
-                    setTitle(info.fileName)
-                    setDescription("正在下载...")
-                    setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, info.fileName)
-                    info.headers.forEach { (key, value) -> addRequestHeader(key, value) }
-                }
-                dm.enqueue(request)
-                downloadContext.ensureActive()
-                notifier.info("开始下载: ${info.fileName}")
-                downloadContext.ensureActive()
-                _downloadProgress.value = null
             } catch (e: Exception) {
                 Log.e("BaseCloudVM", "下载异常", e)
                 downloadContext.ensureActive()
@@ -985,6 +921,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     // region ==================== 登出 ====================
 
     protected fun logoutCommon() {
+        dismissDownloadProgress()
         dismissPicker()
         val prefs = getApplication<Application>().getSharedPreferences(prefName, 0)
         prefs.edit().clear().apply()

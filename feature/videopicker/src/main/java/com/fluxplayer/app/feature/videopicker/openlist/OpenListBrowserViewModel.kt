@@ -28,7 +28,7 @@ class OpenListBrowserViewModel @Inject constructor(
     playbackHistoryRepository: PlaybackHistoryRepository,
     private val preferencesRepository: PreferencesRepository,
     cloudDownloadRepository: CloudDownloadRepository,
-) : BaseCloudBrowserViewModel<OpenListBreadcrumb>(application) {
+) : BaseCloudBrowserViewModel<OpenListBreadcrumb>(application, cloudDownloadRepository) {
 
     /** 列表直接观察每个视频的完整进度，返回播放器后自动刷新百分比。 */
     val playbackHistoryFlow = playbackHistoryRepository.getAllHistoryFlow()
@@ -67,7 +67,6 @@ class OpenListBrowserViewModel @Inject constructor(
     // region ==================== 初始化 ====================
 
     init {
-        this.cloudDownloadRepository = cloudDownloadRepository
         initCommonState(
             loadDirectory = { path -> loadDirectoryInternal(path) },
             prefsRepo = { preferencesRepository },

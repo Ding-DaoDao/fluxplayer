@@ -14,7 +14,7 @@ import androidx.media3.common.util.UnstableApi
 @UnstableApi
 @Composable
 fun rememberErrorState(player: Player): ErrorState {
-    val errorState = remember { ErrorState(player) }
+    val errorState = remember(player) { ErrorState(player) }
     LaunchedEffect(player) { errorState.observe() }
     return errorState
 }

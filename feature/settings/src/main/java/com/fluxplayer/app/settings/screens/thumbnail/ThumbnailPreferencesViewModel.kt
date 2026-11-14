@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
-import com.fluxplayer.app.core.media.sync.MediaInfoSynchronizer
+import com.fluxplayer.app.core.data.cache.ThumbnailCacheManager
 import com.fluxplayer.app.core.model.ApplicationPreferences
 import com.fluxplayer.app.core.model.ThumbnailGenerationStrategy
 import javax.inject.Inject
@@ -17,7 +17,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class ThumbnailPreferencesViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
-    private val mediaInfoSynchronizer: MediaInfoSynchronizer,
+    private val thumbnailCacheManager: ThumbnailCacheManager,
 ) : ViewModel() {
 
     private val uiStateInternal = MutableStateFlow(
@@ -48,9 +48,9 @@ class ThumbnailPreferencesViewModel @Inject constructor(
             preferencesRepository.updateApplicationPreferences {
                 it.copy(thumbnailGenerationStrategy = strategy)
             }
-            // Clear cache only if strategy actually changed
+            // 策略确实变化时才统一清理生成的缩略图。
             if (currentStrategy != strategy) {
-                mediaInfoSynchronizer.clearThumbnailsCache()
+                thumbnailCacheManager.clear()
             }
         }
     }
@@ -61,9 +61,9 @@ class ThumbnailPreferencesViewModel @Inject constructor(
             preferencesRepository.updateApplicationPreferences {
                 it.copy(thumbnailFramePosition = position)
             }
-            // Clear cache only if position actually changed
+            // 取帧位置确实变化时才统一清理生成的缩略图。
             if (currentPosition != position) {
-                mediaInfoSynchronizer.clearThumbnailsCache()
+                thumbnailCacheManager.clear()
             }
         }
     }

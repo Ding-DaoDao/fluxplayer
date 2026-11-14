@@ -2,10 +2,12 @@ package com.fluxplayer.app.settings.screens.webdav
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dagger.hilt.android.lifecycle.HiltViewModel
 import com.fluxplayer.app.core.data.repository.WebDavRepository
 import com.fluxplayer.app.core.model.WebDavServer
+import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -31,6 +33,16 @@ class WebDavSettingsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(WebDavSettingsUiState())
     val uiState: StateFlow<WebDavSettingsUiState> = _uiState.asStateFlow()
 
+    private var connectionTest: Job? = null
+    private var connectionRevision = 0L
+
+    private fun invalidateConnectionTest() {
+        connectionRevision++
+        connectionTest?.cancel()
+        connectionTest = null
+        _uiState.update { it.copy(testingServer = false, testResult = null) }
+    }
+
     init {
         viewModelScope.launch {
             webDavRepository.servers.collect { servers ->
@@ -49,6 +61,7 @@ class WebDavSettingsViewModel @Inject constructor(
     }
 
     fun showAddDialog() {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(
                 showAddDialog = true,
@@ -59,6 +72,7 @@ class WebDavSettingsViewModel @Inject constructor(
     }
 
     fun showEditDialog(server: WebDavServer) {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(
                 showEditDialog = server,
@@ -69,6 +83,7 @@ class WebDavSettingsViewModel @Inject constructor(
     }
 
     fun dismissDialog() {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(
                 showAddDialog = false,
@@ -86,18 +101,21 @@ class WebDavSettingsViewModel @Inject constructor(
     }
 
     fun updateEditingUrl(url: String) {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(editingServer = it.editingServer.copy(url = url))
         }
     }
 
     fun updateEditingUsername(username: String) {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(editingServer = it.editingServer.copy(username = username))
         }
     }
 
     fun updateEditingPassword(password: String) {
+        invalidateConnectionTest()
         _uiState.update {
             it.copy(editingServer = it.editingServer.copy(password = password))
         }
@@ -107,8 +125,9 @@ class WebDavSettingsViewModel @Inject constructor(
         val server = _uiState.value.editingServer
         if (server.name.isBlank() || server.url.isBlank()) return
 
+        val adding = _uiState.value.showAddDialog
         viewModelScope.launch {
-            if (_uiState.value.showAddDialog) {
+            if (adding) {
                 webDavRepository.addServer(
                     server.copy(
                         id = java.util.UUID.randomUUID().toString(),
@@ -137,20 +156,35 @@ class WebDavSettingsViewModel @Inject constructor(
     fun testConnection() {
         val server = _uiState.value.editingServer
         if (server.url.isBlank()) return
-
+        invalidateConnectionTest()
+        val revision = connectionRevision
         _uiState.update { it.copy(testingServer = true, testResult = null) }
+        connectionTest = viewModelScope.launch {
+            try {
+                val result = webDavRepository.testConnection(server.url, server.username, server.password)
+                publishTestResult(revision, server, if (result.isSuccess) "ok" else result.exceptionOrNull()?.message ?: "失败")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                publishTestResult(revision, server, error.message ?: "失败")
+            } finally {
+                if (revision == connectionRevision) {
+                    _uiState.update { it.copy(testingServer = false) }
+                }
+            }
+        }
+    }
 
-        viewModelScope.launch {
-            val result = webDavRepository.testConnection(
-                baseUrl = server.url,
-                username = server.username,
-                password = server.password,
-            )
-            _uiState.update {
-                it.copy(
-                    testingServer = false,
-                    testResult = if (result.isSuccess) "ok" else result.exceptionOrNull()?.message ?: "失败",
-                )
+    /** 即使底层请求未及时响应取消，也只向原编辑会话及原连接参数回填。 */
+    private fun publishTestResult(revision: Long, tested: WebDavServer, message: String) {
+        _uiState.update { state ->
+            val current = state.editingServer
+            if (revision == connectionRevision && (state.showAddDialog || state.showEditDialog != null) &&
+                current.url == tested.url && current.username == tested.username && current.password == tested.password
+            ) {
+                state.copy(testResult = message)
+            } else {
+                state
             }
         }
     }

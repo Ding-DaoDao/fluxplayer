@@ -16,6 +16,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -36,10 +37,19 @@ fun ZoomableImage(
     headers: Map<String, String>,
     modifier: Modifier = Modifier,
     onScaleChanged: (Float) -> Unit = {},
+    onTap: () -> Unit = {},
+    onImageError: () -> Unit = {},
 ) {
-    var scale by remember { mutableFloatStateOf(1f) }
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(0f) }
+    val tapCallback by androidx.compose.runtime.rememberUpdatedState(onTap)
+    val imageErrorCallback by androidx.compose.runtime.rememberUpdatedState(onImageError)
+    val scaleCallback by androidx.compose.runtime.rememberUpdatedState(onScaleChanged)
+    androidx.compose.runtime.DisposableEffect(imageUrl) {
+        onDispose { scaleCallback(1f) }
+    }
+
+    var scale by remember(imageUrl) { mutableFloatStateOf(1f) }
+    var offsetX by remember(imageUrl) { mutableFloatStateOf(0f) }
+    var offsetY by remember(imageUrl) { mutableFloatStateOf(0f) }
 
     val animatedScale by animateFloatAsState(
         targetValue = scale,
@@ -74,26 +84,28 @@ fun ZoomableImage(
                     translationX = offsetX
                     translationY = offsetY
                 }
-                .pointerInput(Unit) {
+                .pointerInput(imageUrl) {
                     detectTapGestures(
+                        onTap = { tapCallback() },
                         onDoubleTap = {
                             if (scale > 1f) {
                                 scale = 1f
                                 offsetX = 0f
                                 offsetY = 0f
-                                onScaleChanged(1f)
+                                scaleCallback(1f)
                             } else {
                                 scale = 2.5f
-                                onScaleChanged(2.5f)
+                                scaleCallback(2.5f)
                             }
                         },
                     )
                 }
                 // 缩放 + 平移手势：未放大时不消费事件（让 HorizontalPager 处理左右滑动）
-                .pointerInput(Unit) {
+                .pointerInput(imageUrl) {
                     awaitEachGesture {
                         awaitFirstDown(requireUnconsumed = false)
                         var pastSlop = false
+                        var accumulatedPan = Offset.Zero
                         while (true) {
                             val event = awaitPointerEvent()
                             if (event.changes.fastAny { it.isConsumed }) break
@@ -106,27 +118,25 @@ fun ZoomableImage(
 
                             // 检测是否超过了水平/垂直 slop 距离
                             if (!pastSlop) {
-                                val anyMoved = event.changes.fastAny {
-                                    val dx = it.position.x - it.previousPosition.x
-                                    val dy = it.position.y - it.previousPosition.y
-                                    kotlin.math.abs(dx) > viewConfiguration.touchSlop ||
-                                        kotlin.math.abs(dy) > viewConfiguration.touchSlop
-                                }
-                                if (anyMoved) pastSlop = true
+                                accumulatedPan += pan
+                                if (accumulatedPan.getDistance() > viewConfiguration.touchSlop) pastSlop = true
                                 // 还没超过 slop：仅有缩放时不消费，让 pager 继续等待
                                 if (!pastSlop && zoom == 1f) continue
                             }
 
                             // 已超过 slop：缩放时始终处理
                             if (zoom != 1f) {
-                                val newScale = (scale * zoom).coerceIn(0.5f, 5f)
+                                val newScale = (scale * zoom).coerceIn(1f, 5f)
                                 scale = newScale
-                                onScaleChanged(newScale)
+                                scaleCallback(newScale)
                                 if (newScale > 1f) {
                                     val maxX = (newScale - 1f) * size.width / 2f
                                     val maxY = (newScale - 1f) * size.height / 2f
                                     offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
                                     offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
+                                } else {
+                                    offsetX = 0f
+                                    offsetY = 0f
                                 }
                                 event.changes.forEach { it.consume() }
                                 continue
@@ -143,6 +153,9 @@ fun ZoomableImage(
                         }
                     }
                 },
+            onError = { error ->
+                if (error.result.request.data == imageUrl) imageErrorCallback()
+            },
             contentScale = ContentScale.Fit,
             placeholder = painterResource(UiR.drawable.ic_file_image),
             error = painterResource(UiR.drawable.ic_file_image),

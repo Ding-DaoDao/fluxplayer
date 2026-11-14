@@ -10,10 +10,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
-import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
-import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 
 @Composable
 fun NextSwitch(
@@ -28,7 +27,7 @@ fun NextSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             modifier = modifier.mediaGlass(CircleShape),
-            colors = if (LocalMediaPreferences.current.glassControlsEnabled && LocalMediaBackdrop.current != null) {
+            colors = if (mediaGlassEnabled()) {
                 SwitchDefaults.colors(
                     checkedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
                     uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.5f),

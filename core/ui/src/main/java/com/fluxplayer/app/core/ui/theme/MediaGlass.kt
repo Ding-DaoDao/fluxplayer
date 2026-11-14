@@ -15,12 +15,20 @@ import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 
+/** 绘制与半透明底色共用同一条件，旧系统始终使用正常的不透明底色。 */
+internal fun canUseMediaGlass(sdk: Int, shell: Boolean, enabled: Boolean, hasBackdrop: Boolean): Boolean =
+    sdk >= 33 && shell && enabled && hasBackdrop
+
+@Composable
+fun mediaGlassEnabled(enabled: Boolean = LocalMediaPreferences.current.glassControlsEnabled): Boolean =
+    canUseMediaGlass(Build.VERSION.SDK_INT, LocalMediaShell.current, enabled, LocalMediaBackdrop.current != null)
+
 /** 玻璃必须采样真实页面内容，不能用半透明色块代替背景录入。 */
 @Composable
 fun Modifier.mediaGlass(shape: Shape = RectangleShape, enabled: Boolean = LocalMediaPreferences.current.glassControlsEnabled): Modifier {
     val preferences = LocalMediaPreferences.current
     val backdrop = LocalMediaBackdrop.current
-    if (!LocalMediaShell.current || !enabled || backdrop == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return this
+    if (!mediaGlassEnabled(enabled) || backdrop == null) return this
     // 普通矩形转成零圆角的等效形状；花形等路径只使用背景模糊。
     val backdropShape = if (shape === RectangleShape) RoundedCornerShape(0.dp) else shape
     val supportsLens = backdropShape is CornerBasedShape

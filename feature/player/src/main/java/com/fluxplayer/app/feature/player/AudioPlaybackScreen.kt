@@ -9,12 +9,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -46,6 +44,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -71,11 +71,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -85,7 +87,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
-import com.fluxplayer.app.core.ui.R as coreUiR
 import com.fluxplayer.app.core.ui.cache.rememberBookCoverImageLoader
 import com.fluxplayer.app.core.ui.components.ChapterDragScrollbar
 import com.fluxplayer.app.core.ui.components.FluxNotificationBanner
@@ -98,6 +99,7 @@ import com.fluxplayer.app.feature.player.state.rememberMetadataState
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.fluxplayer.app.core.ui.R as coreUiR
 
 // region ── 播放器主题颜色（如 FluxTheme.colorScheme 获取，自动适配 MD3 / MIUIX 双引擎） ──
 // 播放器始终使用暗色模式（NextPlayerTheme(darkTheme = true)），但具体暗色值由引擎决定
@@ -399,6 +401,7 @@ fun AudioPlaybackScreen(
                 // 滑块与微调按钮均使用 0.05 倍精度，拖动立即试听。
                 CompactSlider(
                     value = currentSpeed,
+                    label = stringResource(coreUiR.string.select_playback_speed),
                     onValueChange = { speed ->
                         currentSpeed = speed
                         player.setPlaybackSpeed(speed)
@@ -840,27 +843,22 @@ fun AudioPlaybackScreen(
         // 书名和章节名相同时只显示一次，避免重复
         val showChapterName = hasChapters && chapterTitle.isNotEmpty() && chapterTitle != displayBookTitle
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .graphicsLayer {
-                    alpha = entranceProgress.value
-                    translationY = 16.dp.toPx() * (1f - entranceProgress.value)
-                }
-                .windowInsetsPadding(WindowInsets.statusBars)
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 24.dp),
-        ) {
+        PlaybackPageLayout(
+            modifier = Modifier.graphicsLayer {
+                alpha = entranceProgress.value
+                translationY = 16.dp.toPx() * (1f - entranceProgress.value)
+            },
+        ) { compact ->
             TopBar(onBackClick = onBackClick)
 
-            // 封面占用剩余空间，文字随字号撑开，避免遮住集数。
+            // 常规高度使用剩余空间，小高度使用固定封面并允许整页滚动。
             PlaybackAlbumCover(
                 artwork = playbackArtwork,
                 title = displayBookTitle,
                 onColor = { artworkTint = it },
                 onBackdrop = { artworkBackdrop = it },
                 breath = artworkBreath,
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth().then(if (compact) Modifier.height(180.dp) else Modifier.weight(1f)),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1078,89 +1076,36 @@ private fun CircleNavButton(
     }
 }
 
+/** 标准滑块保留主题配色，并提供读屏、方向键与进度设置操作。 */
 @Composable
-private fun CompactSlider(
+internal fun CompactSlider(
     value: Float,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
     valueRange: ClosedFloatingPointRange<Float>,
     steps: Int = 0,
     modifier: Modifier = Modifier,
+    label: String,
+    enabled: Boolean = true,
 ) {
-    val primary = playerPrimary()
-    val onSurface = playerOnSurface()
-    val fraction = ((value - valueRange.start) / (valueRange.endInclusive - valueRange.start)).coerceIn(0f, 1f)
-    val stepSize = if (steps > 0) (valueRange.endInclusive - valueRange.start) / (steps + 1) else 0f
-
-    fun valueFromX(x: Float): Float {
-        val raw = valueRange.start + (valueRange.endInclusive - valueRange.start) * (x.coerceIn(0f, 1f))
-        if (steps <= 0) return raw.coerceIn(valueRange.start, valueRange.endInclusive)
-        val snapped = ((raw - valueRange.start) / stepSize).roundToInt()
-        return (valueRange.start + snapped * stepSize).coerceIn(valueRange.start, valueRange.endInclusive)
-    }
-
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(32.dp)
-            // 点击轨道任意位置直接跳转
-            .pointerInput(valueRange, steps) {
-                detectTapGestures(
-                    onTap = { offset ->
-                        onValueChange(valueFromX(offset.x / size.width))
-                        onValueChangeFinished()
-                    },
-                )
-            }
-            // 拖动
-            .pointerInput(valueRange, steps) {
-                detectDragGestures(
-                    onDragStart = { offset -> onValueChange(valueFromX(offset.x / size.width)) },
-                    onDrag = { change, _ ->
-                        change.consume()
-                        onValueChange(valueFromX(change.position.x / size.width))
-                    },
-                    onDragEnd = { onValueChangeFinished() },
-                    onDragCancel = { onValueChangeFinished() },
-                )
-            },
-    ) {
-        val trackHeight = 8.dp
-        val thumbSize = 18.dp
-        val thumbTravel = maxWidth - thumbSize
-
-        // 轨道底（加宽）
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(trackHeight)
-                .align(Alignment.Center)
-                .clip(RoundedCornerShape(trackHeight / 2))
-                .background(onSurface.copy(alpha = 0.15f)),
-        )
-        // 已播段（主色）
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(fraction)
-                .height(trackHeight)
-                .align(Alignment.CenterStart)
-                .clip(RoundedCornerShape(trackHeight / 2))
-                .background(primary),
-        )
-        // thumb（白底 + 主色描边）
-        Box(
-            modifier = Modifier
-                .size(thumbSize)
-                .offset(x = thumbTravel * fraction)
-                .align(Alignment.CenterStart)
-                .background(FluxTheme.colorScheme.surface, CircleShape)
-                .border(2.dp, primary, CircleShape),
-        )
-    }
+    Slider(
+        value = value.coerceIn(valueRange),
+        onValueChange = onValueChange,
+        onValueChangeFinished = onValueChangeFinished,
+        valueRange = valueRange,
+        steps = steps,
+        enabled = enabled,
+        colors = SliderDefaults.colors(
+            thumbColor = playerPrimary(),
+            activeTrackColor = playerPrimary(),
+            inactiveTrackColor = playerOnSurface().copy(alpha = 0.15f),
+        ),
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).semantics { contentDescription = label },
+    )
 }
 
 /**
- * 滑块块：标签行（标题 + 右侧实时值）+ 自绘滑块 + 两端刻度。
+ * 滑块区域：标签行、可访问的标准滑块与两端刻度。
  */
 @Composable
 private fun SliderBlock(
@@ -1194,6 +1139,7 @@ private fun SliderBlock(
         }
         CompactSlider(
             value = value,
+            label = title,
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
             valueRange = valueRange,
@@ -1287,72 +1233,15 @@ private fun AudioSeekbar(
     onSeek: (Float) -> Unit,
     onSeekFinished: () -> Unit,
 ) {
-    val primary = FluxTheme.colorScheme.primary
-    val onSurface = FluxTheme.colorScheme.onSurface
-    val fraction = if (duration > 0f) (position / duration).coerceIn(0f, 1f) else 0f
-
     Column(modifier = Modifier.fillMaxWidth()) {
-        // 自定义进度条（加宽轨道 + 圆点 thumb + 点击/拖动均可定位）
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(32.dp)
-                // 点击轨道任意位置直接跳转
-                .pointerInput(duration) {
-                    detectTapGestures(
-                        onTap = { offset ->
-                            onSeek(offset.x.coerceIn(0f, size.width.toFloat()) / size.width * duration)
-                            onSeekFinished()
-                        },
-                    )
-                }
-                // 拖动
-                .pointerInput(duration) {
-                    detectDragGestures(
-                        onDragStart = { offset ->
-                            onSeek(offset.x.coerceIn(0f, size.width.toFloat()) / size.width * duration)
-                        },
-                        onDrag = { change, _ ->
-                            change.consume()
-                            onSeek(change.position.x.coerceIn(0f, size.width.toFloat()) / size.width * duration)
-                        },
-                        onDragEnd = { onSeekFinished() },
-                        onDragCancel = { onSeekFinished() },
-                    )
-                },
-        ) {
-            val trackHeight = 8.dp
-            val thumbSize = 18.dp
-            val thumbTravel = maxWidth - thumbSize
-
-            // 轨道底（浅色，加宽）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(trackHeight)
-                    .align(Alignment.Center)
-                    .clip(RoundedCornerShape(trackHeight / 2))
-                    .background(onSurface.copy(alpha = 0.15f)),
-            )
-            // 已播部分（主色）
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(fraction)
-                    .height(trackHeight)
-                    .align(Alignment.CenterStart)
-                    .clip(RoundedCornerShape(trackHeight / 2))
-                    .background(primary),
-            )
-            // thumb 圆点（白底 + 主色描边）
-            Box(
-                modifier = Modifier
-                    .size(thumbSize)
-                    .offset(x = thumbTravel * fraction)
-                    .align(Alignment.CenterStart)
-                    .background(FluxTheme.colorScheme.surface, CircleShape)
-                    .border(1.dp, primary, CircleShape),
-            )
-        }
+        CompactSlider(
+            value = position.coerceIn(0f, duration.coerceAtLeast(0f)),
+            onValueChange = onSeek,
+            onValueChangeFinished = onSeekFinished,
+            valueRange = 0f..duration.coerceAtLeast(1f),
+            label = stringResource(coreUiR.string.player_controls_progress),
+            enabled = duration > 0f,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1677,3 +1566,26 @@ fun AudioLoadingScreen(coverArtworkUri: Uri? = null, title: String? = null) {
 }
 
 // endregion
+
+/** 小高度与大字号时启用滚动并给封面有限高度，保证底部控制始终可达。 */
+@Composable
+internal fun PlaybackPageLayout(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.(compact: Boolean) -> Unit,
+) {
+    val fontScale = LocalDensity.current.fontScale
+    BoxWithConstraints(
+        modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.statusBars)
+            .windowInsetsPadding(WindowInsets.navigationBars),
+    ) {
+        val compact = maxHeight < 640.dp || fontScale > 1.3f
+        Column(
+            Modifier.fillMaxSize()
+                .then(if (compact) Modifier.verticalScroll(rememberScrollState()) else Modifier)
+                .padding(horizontal = 24.dp),
+        ) {
+            content(compact)
+        }
+    }
+}

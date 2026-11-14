@@ -52,13 +52,13 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.toShape
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,10 +81,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
 import com.fluxplayer.app.core.ui.R
-import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
-import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 
 /** 所有内容页面共用形状变换加载动画，小尺寸按钮使用无底版本。 */
 @Composable
@@ -166,7 +165,7 @@ fun MediaPullToRefreshBox(
 fun MediaIconBadge(icon: ImageVector, enabled: Boolean = true, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier.size(44.dp).mediaGlass(MaterialShapes.Cookie7Sided.toShape()).clip(MaterialShapes.Cookie7Sided.toShape())
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (LocalMediaShell.current && LocalMediaPreferences.current.glassControlsEnabled && LocalMediaBackdrop.current != null) 0.35f else 1f).applyAlpha(enabled)),
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (mediaGlassEnabled()) 0.35f else 1f).applyAlpha(enabled)),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.applyAlpha(enabled))

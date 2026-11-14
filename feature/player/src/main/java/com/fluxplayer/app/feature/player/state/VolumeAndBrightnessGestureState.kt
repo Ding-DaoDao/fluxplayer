@@ -27,7 +27,7 @@ fun rememberVolumeAndBrightnessGestureState(
     brightnessGestureSensitivity: Float,
 ): VolumeAndBrightnessGestureState {
     val coroutineScope = rememberCoroutineScope()
-    val volumeAndBrightnessGestureState = remember(volumeState, brightnessState) {
+    val volumeAndBrightnessGestureState = remember(volumeState, brightnessState, enableVolumeGesture, enableBrightnessGesture, volumeGestureSensitivity, brightnessGestureSensitivity) {
         VolumeAndBrightnessGestureState(
             volumeState = volumeState,
             brightnessState = brightnessState,
@@ -37,6 +37,9 @@ fun rememberVolumeAndBrightnessGestureState(
             brightnessGestureSensitivity = brightnessGestureSensitivity,
             coroutineScope = coroutineScope,
         )
+    }
+    androidx.compose.runtime.DisposableEffect(volumeAndBrightnessGestureState) {
+        onDispose { volumeAndBrightnessGestureState.dispose() }
     }
     return volumeAndBrightnessGestureState
 }
@@ -123,6 +126,11 @@ class VolumeAndBrightnessGestureState(
 
     companion object {
         private const val MAX_BRIGHTNESS_PERCENTAGE = 100
+    }
+
+    fun dispose() {
+        job?.cancel()
+        activeGesture = null
     }
 }
 
