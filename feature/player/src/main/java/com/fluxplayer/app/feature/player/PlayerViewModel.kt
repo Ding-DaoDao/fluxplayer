@@ -632,6 +632,13 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
+    fun updateDefaultPlaybackSpeed(speed: Float) {
+        viewModelScope.launch {
+            // 仅在用户主动选择倍速时更新全局设置，长按临时加速不经过此入口。
+            preferencesRepository.updatePlayerPreferences { it.copy(defaultPlaybackSpeed = speed) }
+        }
+    }
+
     fun updateVideoContentScale(contentScale: VideoContentScale) {
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences { it.copy(playerVideoZoom = contentScale) }

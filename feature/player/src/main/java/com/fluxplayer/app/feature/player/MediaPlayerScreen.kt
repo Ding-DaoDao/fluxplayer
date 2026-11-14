@@ -890,6 +890,7 @@ fun MediaPlayerScreen(
                                                 presets = playerPreferences.speedPresets,
                                                 onSpeedSelected = { speed ->
                                                     player.setPlaybackSpeed(speed)
+                                                    viewModel.updateDefaultPlaybackSpeed(speed)
                                                 },
                                                 onCustomClick = {
                                                     showSpeedBar = false
@@ -962,6 +963,7 @@ fun MediaPlayerScreen(
                         currentSpeed = currentSpeed,
                         onSpeedChanged = { speed ->
                             player.setPlaybackSpeed(speed)
+                            viewModel.updateDefaultPlaybackSpeed(speed)
                         },
                         modifier = Modifier
                             .padding(bottom = 84.dp)

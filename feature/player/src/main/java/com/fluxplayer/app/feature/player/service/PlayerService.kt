@@ -214,9 +214,12 @@ class PlayerService : MediaSessionService() {
             )
             mediaItem?.mediaMetadata?.let { metadata ->
                 mediaSession?.player?.run {
-                    // 从 DB 恢复该视频的上次倍速，覆盖全局默认值
-                    metadata.playbackSpeed?.let { speed ->
-                        sessionPlaybackSpeed = speed
+                    // 视频沿用会话倍速，初始值来自全局设置，避免旧目录或预加载剧集的记录覆盖新选择。
+                    // 听书仍保留原有的章节倍速恢复逻辑。
+                    if (isAudioSession) {
+                        metadata.playbackSpeed?.let { speed ->
+                            sessionPlaybackSpeed = speed
+                        }
                     }
                     playerSpecificSubtitleDelayMilliseconds = metadata.subtitleDelayMilliseconds ?: 0L
                     playerSpecificSubtitleSpeed = metadata.subtitleSpeed ?: 1f
@@ -377,7 +380,7 @@ class PlayerService : MediaSessionService() {
             if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
                 mediaSession?.player?.trackSelectionParameters = TrackSelectionParameters.DEFAULT
                 // 不再在此处调用 setPlaybackSpeed。倍速恢复统一由
-                // onMediaItemTransition 处理（从 DB 的目录级 key 读取已保存倍速），
+                // onMediaItemTransition 处理（视频沿用会话倍速，听书恢复章节记录），
                 // 此处调用会导致在 STATE_IDLE 过渡阶段用默认倍速触发
                 // onPlaybackParametersChanged，进而覆盖 DB 中已保存的目录级倍速。
             }
