@@ -14,7 +14,6 @@ import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.model.VideoSource
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 
 private const val TAG = "PlaybackPersistence"
 
@@ -32,6 +31,8 @@ class PlaybackPersistence(
     private val saveScope: CoroutineScope,
 ) {
 
+    private val writes = OrderedPlaybackWrites(saveScope)
+
     private val audioExtensions = setOf("mp3", "m4a", "aac", "ogg", "wav", "flac", "wma", "opus")
 
     fun isAudioFile(uri: String): Boolean {
@@ -41,14 +42,14 @@ class PlaybackPersistence(
 
     /** 保存播放位置（fire-and-forget）。 */
     fun savePosition(uri: String, position: Long) {
-        saveScope.launch {
+        writes.launch {
             mediaRepository.updateMediumPosition(uri, position)
         }
     }
 
     /** 保存目录级播放倍速（fire-and-forget）。 */
     fun savePlaybackSpeed(dirKey: String, speed: Float) {
-        saveScope.launch {
+        writes.launch {
             mediaRepository.updateMediumPlaybackSpeed(dirKey, speed)
         }
     }
@@ -69,7 +70,7 @@ class PlaybackPersistence(
         val preCapturedPath = PlayerFrameCapture.take(uri)
         // 计算父目录名
         val parentPath = computeParentPath(uri, source)
-        saveScope.launch {
+        writes.launch {
             playbackHistoryRepository.recordPlayback(
                 uriString = uri,
                 title = title,

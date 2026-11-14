@@ -1,7 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.cloud189
 
-import kotlinx.coroutines.asContextElement
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -15,8 +13,9 @@ import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.GlobalCookieJar
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
-import com.fluxplayer.app.core.data.cloud189.C189ApiException
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.cloud189.C189ApiClient
+import com.fluxplayer.app.core.data.cloud189.C189ApiException
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
 import com.fluxplayer.app.core.data.cloud189.C189FileItem
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
@@ -26,11 +25,13 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import java.time.LocalDate
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +51,10 @@ class C189BrowserViewModel @Inject constructor(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
 ) : androidx.lifecycle.AndroidViewModel(application) {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托 */
@@ -359,6 +364,7 @@ class C189BrowserViewModel @Inject constructor(
     fun logout() = resetAccount(false)
 
     private fun resetAccount(keepCredentials: Boolean) {
+        dismissPicker()
         if (!keepCredentials) com.fluxplayer.app.core.data.security.CloudSessionFence.advance("cloud189")
         restoreSessionJob?.cancel()
         loadDirectoryJob?.cancel()
@@ -686,11 +692,14 @@ class C189BrowserViewModel @Inject constructor(
     // region ==================== 移动 / 复制 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = _uiState.value.items.getOrNull(index) ?: return
         updateUiState { it.copy(pendingAction = "move", moveFileId = item.path) }
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateUiState {
             it.copy(pendingAction = null, moveFileId = null,
                 pickerFolders = emptyList(), pickerIsLoading = false)
@@ -698,11 +707,14 @@ class C189BrowserViewModel @Inject constructor(
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = _uiState.value
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualFolderId = folderId.ifEmpty { "-11" }
             val result = apiClient.listFiles(actualFolderId)
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { listResult ->
                     val folders = listResult.items
@@ -719,16 +731,24 @@ class C189BrowserViewModel @Inject constructor(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualParentId = parentFolderId.ifEmpty { "-11" }
             try {
-                withSessionRecovery {
-                    apiClient.createFolder(actualParentId, name).getOrThrow()
-                }
+                pickerRequests.awaitCurrent(ticket) {
+                    withSessionRecovery {
+                        apiClient.createFolder(actualParentId, name).getOrThrow()
+                    }
+                    true
+                } ?: return@launch
                 notifier.success("文件夹创建成功")
                 loadFoldersForPicker(parentFolderId)
             } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                if (!pickerRequests.isCurrent(ticket)) return@launch
                 notifier.error("创建失败: ${e.message}")
                 updateUiState { it.copy(pickerIsLoading = false) }
             }

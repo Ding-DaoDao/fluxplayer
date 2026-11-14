@@ -29,6 +29,7 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -52,6 +53,10 @@ class Pan123BrowserViewModel @Inject constructor(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
 ) : androidx.lifecycle.AndroidViewModel(application) {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托 */
@@ -310,6 +315,7 @@ class Pan123BrowserViewModel @Inject constructor(
     fun logout() = resetAccount(false)
 
     private fun resetAccount(keepCredentials: Boolean) {
+        dismissPicker()
         if (!keepCredentials) com.fluxplayer.app.core.data.security.CloudSessionFence.advance("pan123")
         loadDirectoryJob?.cancel()
         loadMoreJob?.cancel()
@@ -661,11 +667,14 @@ class Pan123BrowserViewModel @Inject constructor(
     // region ==================== 移动 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = _uiState.value.items.getOrNull(index) ?: return
         updateUiState { it.copy(pendingAction = "move", moveFileId = item.path) }
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateUiState {
             it.copy(
                 pendingAction = null,
@@ -677,11 +686,14 @@ class Pan123BrowserViewModel @Inject constructor(
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = _uiState.value
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualFolderId = folderId.ifEmpty { "0" }
             val result = runCatching { listAllFolders(actualFolderId) }
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { items ->
                     val folders = items
@@ -698,10 +710,15 @@ class Pan123BrowserViewModel @Inject constructor(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualParentId = parentFolderId.ifEmpty { "0" }
-            val result = apiClient.createFolder(name = name, parentFileId = actualParentId)
+            val result = pickerRequests.awaitCurrent(ticket) {
+                apiClient.createFolder(name = name, parentFileId = actualParentId)
+            } ?: return@launch
             result.fold(
                 onSuccess = {
                     notifier.success("文件夹创建成功")

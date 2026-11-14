@@ -45,6 +45,9 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     application: Application
 ) : AndroidViewModel(application) {
 
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托，供子类和 UI 层调用 */
@@ -860,6 +863,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     // region ==================== 移动 / 复制 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = readState().items.getOrNull(index) ?: return
         updateState(
             CommonStateUpdate(
@@ -870,6 +874,8 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateState(
             CommonStateUpdate(
                 pendingAction = null,
@@ -881,7 +887,9 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = readState()
             updateState(CommonStateUpdate(pickerIsLoading = true))
 
@@ -894,6 +902,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                 orderDirection = state.orderDirection
             )
 
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { files ->
                     val operatingPath = when (state.pendingAction) {
@@ -925,11 +934,16 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateState(CommonStateUpdate(pickerIsLoading = true))
 
             val actualParentId = parentFolderId.ifEmpty { rootFileId }
-            val result = doCreateFolder(name, actualParentId)
+            val result = pickerRequests.awaitCurrent(ticket) {
+                doCreateFolder(name, actualParentId)
+            } ?: return@launch
 
             result.fold(
                 onSuccess = {
@@ -971,6 +985,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     // region ==================== 登出 ====================
 
     protected fun logoutCommon() {
+        dismissPicker()
         val prefs = getApplication<Application>().getSharedPreferences(prefName, 0)
         prefs.edit().clear().apply()
         directoryCache.clear()

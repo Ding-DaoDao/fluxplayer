@@ -1,7 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.aliyun
 
-import kotlinx.coroutines.asContextElement
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -18,6 +16,7 @@ import com.fluxplayer.app.core.data.aliyun.AliyunApiClient
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
 import com.fluxplayer.app.core.data.aliyun.AliyunTokenExpiredException
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
@@ -27,10 +26,12 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,6 +52,10 @@ class AliyunBrowserViewModel @Inject constructor(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
 ) : androidx.lifecycle.AndroidViewModel(application) {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托 */
@@ -355,6 +360,7 @@ class AliyunBrowserViewModel @Inject constructor(
     fun logout() = resetAccount(false)
 
     private fun resetAccount(keepCredentials: Boolean) {
+        dismissPicker()
         if (!keepCredentials) com.fluxplayer.app.core.data.security.CloudSessionFence.advance("alipan")
         loadSequence++
         loadDirectoryJob?.cancel()
@@ -431,6 +437,7 @@ class AliyunBrowserViewModel @Inject constructor(
     // region ==================== 切换驱动 ====================
 
     fun switchDrive(driveId: String) {
+        dismissPicker()
         apiClient.driveId = driveId
         val prefs = getApplication<Application>().cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
         prefs.edit().putString("drive_id", driveId).apply()
@@ -753,11 +760,14 @@ class AliyunBrowserViewModel @Inject constructor(
     // region ==================== 移动 / 复制 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = _uiState.value.items.getOrNull(index) ?: return
         updateUiState { it.copy(pendingAction = "move", moveFileId = item.path) }
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateUiState {
             it.copy(
                 pendingAction = null,
@@ -769,11 +779,14 @@ class AliyunBrowserViewModel @Inject constructor(
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = _uiState.value
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualFolderId = folderId.ifEmpty { "root" }
             val result = apiClient.listFiles(actualFolderId)
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { listResult ->
                     val operatingPath = when (state.pendingAction) {
@@ -794,10 +807,15 @@ class AliyunBrowserViewModel @Inject constructor(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualParentId = parentFolderId.ifEmpty { "root" }
-            val result = apiClient.createFolder(name, actualParentId)
+            val result = pickerRequests.awaitCurrent(ticket) {
+                apiClient.createFolder(name, actualParentId)
+            } ?: return@launch
             result.fold(
                 onSuccess = {
                     notifier.success("文件夹创建成功")

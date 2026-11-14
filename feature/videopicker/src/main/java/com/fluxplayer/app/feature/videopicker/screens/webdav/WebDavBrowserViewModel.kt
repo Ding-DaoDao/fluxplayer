@@ -19,6 +19,7 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.feature.videopicker.CommonStateSnapshot
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
@@ -64,6 +65,10 @@ class WebDavBrowserViewModel @Inject constructor(
     private val cloudDownloadRepository: CloudDownloadRepository,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托 */
@@ -187,12 +192,13 @@ class WebDavBrowserViewModel @Inject constructor(
                 _extraState.update {
                     it.copy(
                         activeServers = actives,
-                        selectedServer = prevSelected?.takeIf { p -> actives.any { a -> a.id == p.id } }
+                        selectedServer = actives.firstOrNull { it.id == prevSelected?.id }
                             ?: actives.firstOrNull(),
                         isConfigured = actives.isNotEmpty(),
                     )
                 }
                 val newSelected = _extraState.value.selectedServer
+                if (newSelected != prevSelected) dismissPicker()
                 if (newSelected != null && newSelected != prevSelected) {
                     cancelDirectoryLoad()
                     directoryCache.clear()
@@ -377,6 +383,7 @@ class WebDavBrowserViewModel @Inject constructor(
         val server = _extraState.value.activeServers.firstOrNull { it.id == id } ?: return
         val prevSelected = _extraState.value.selectedServer
         if (server == prevSelected) return
+        dismissPicker()
         _extraState.update { it.copy(selectedServer = server) }
 
         // 重置栈为根目录
@@ -556,6 +563,7 @@ class WebDavBrowserViewModel @Inject constructor(
     // region ==================== 移动 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val current = _navigationStack.value.lastOrNull() ?: return
         val item = current.items.getOrNull(index) ?: return
         _stateFlow.update {
@@ -568,6 +576,8 @@ class WebDavBrowserViewModel @Inject constructor(
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         _stateFlow.update {
             it.copy(
                 pendingAction = null,
@@ -582,12 +592,15 @@ class WebDavBrowserViewModel @Inject constructor(
         val server = _extraState.value.selectedServer ?: return
         _stateFlow.update { it.copy(pickerIsLoading = true) }
 
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val result = webDavRepository.listDirectory(
                 baseUrl = server.normalizedUrl,
                 path = path,
                 authHeader = server.basicAuthHeader,
             )
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { resources ->
                     val sourcePath = _stateFlow.value.moveFileId
@@ -608,16 +621,21 @@ class WebDavBrowserViewModel @Inject constructor(
     }
 
     fun createFolderInPicker(parentPath: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         val server = _extraState.value.selectedServer ?: return
         val newPath = parentPath.trimEnd('/') + "/" + name
         _stateFlow.update { it.copy(pickerIsLoading = true) }
 
         viewModelScope.launch {
-            val result = webDavRepository.createFolder(
-                baseUrl = server.normalizedUrl,
-                path = newPath,
-                authHeader = server.basicAuthHeader,
-            )
+            if (!pickerRequests.isCurrent(ticket)) return@launch
+            val result = pickerRequests.awaitCurrent(ticket) {
+                webDavRepository.createFolder(
+                    baseUrl = server.normalizedUrl,
+                    path = newPath,
+                    authHeader = server.basicAuthHeader,
+                )
+            } ?: return@launch
             result.fold(
                 onSuccess = {
                     notifier.success("文件夹创建成功")

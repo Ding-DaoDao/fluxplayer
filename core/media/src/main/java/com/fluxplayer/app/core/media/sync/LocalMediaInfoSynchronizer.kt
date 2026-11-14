@@ -61,10 +61,13 @@ class LocalMediaInfoSynchronizer @Inject constructor(
             it.toSubtitleStreamInfoEntity(medium.mediumEntity.uriString)
         }
 
-        mediumDao.upsert(medium.mediumEntity.copy(format = mediaInfo.format))
-        videoStreamInfo?.let { mediumDao.upsertVideoStreamInfo(it) }
-        audioStreamsInfo.onEach { mediumDao.upsertAudioStreamInfo(it) }
-        subtitleStreamsInfo.onEach { mediumDao.upsertSubtitleStreamInfo(it) }
+        mediumDao.saveParsedInfo(
+            uri = medium.mediumEntity.uriString,
+            format = mediaInfo.format,
+            video = videoStreamInfo,
+            audio = audioStreamsInfo,
+            subtitles = subtitleStreamsInfo,
+        )
     }
 
     companion object {

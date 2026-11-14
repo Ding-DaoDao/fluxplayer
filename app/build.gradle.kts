@@ -102,18 +102,24 @@ android {
     }
 }
 
-// 将 openlist-binary/libopenlist.so 复制到 jniLibs 各 ABI 目录（打包进 APK）
-val openlistBinarySrc = file("$rootDir/openlist-binary/libopenlist.so")
-if (openlistBinarySrc.exists()) {
-    val abis = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
-    abis.forEach { abi ->
-        val dstDir = file("$projectDir/src/main/jniLibs/$abi/")
-        val dstFile = dstDir.resolve("libopenlist.so")
-        if (!dstFile.exists() || dstFile.length() != openlistBinarySrc.length()) {
-            dstDir.mkdirs()
-            openlistBinarySrc.copyTo(dstFile, overwrite = true)
-            logger.lifecycle("📦 复制 openlist-binary/libopenlist.so → jniLibs/$abi/")
+// 显式声明二进制输入与打包输出，内容变化时即使大小相同也会重新复制。
+val openlistBinarySrc = layout.projectDirectory.file("../openlist-binary/libopenlist.so")
+if (openlistBinarySrc.asFile.exists()) {
+    val openlistTargets = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").map { abi ->
+        layout.projectDirectory.file("src/main/jniLibs/$abi/libopenlist.so").asFile
+    }
+    val syncOpenlistBinary by tasks.registering {
+        inputs.file(openlistBinarySrc)
+        outputs.files(openlistTargets)
+        doLast {
+            openlistTargets.forEach { target ->
+                target.parentFile.mkdirs()
+                openlistBinarySrc.asFile.copyTo(target, overwrite = true)
+            }
         }
+    }
+    tasks.named("preBuild") {
+        dependsOn(syncOpenlistBinary)
     }
 }
 

@@ -48,7 +48,12 @@ object GlobalCookieJar : CookieJar {
             else -> ""
         }
         if (cookieStr.isBlank()) {
-            return store[key(host)] ?: emptyList()
+            val stored = store[key(host)] ?: return emptyList()
+            val now = System.currentTimeMillis()
+            synchronized(stored) {
+                stored.removeAll { it.expiresAt <= now }
+                return stored.filter { it.matches(url) }
+            }
         }
         return cookieStr.split(";").mapNotNull { part ->
             val idx = part.indexOf('=')

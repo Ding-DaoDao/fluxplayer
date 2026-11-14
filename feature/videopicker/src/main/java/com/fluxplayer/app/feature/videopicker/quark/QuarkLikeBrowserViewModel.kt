@@ -1,7 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.quark
 
-import kotlinx.coroutines.asContextElement
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -15,9 +13,10 @@ import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.GlobalCookieJar
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.quark.QuarkApiClient
-import com.fluxplayer.app.core.data.quark.quarkPlaybackAuth
 import com.fluxplayer.app.core.data.quark.QuarkFileItem
+import com.fluxplayer.app.core.data.quark.quarkPlaybackAuth
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
@@ -27,8 +26,10 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import java.io.File
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -51,6 +52,9 @@ abstract class QuarkLikeBrowserViewModel(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
 ) : androidx.lifecycle.AndroidViewModel(application) {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
 
     /** 本实例是否为 UC 网盘。 */
     val isUc: Boolean get() = provider == "uc"
@@ -232,6 +236,7 @@ abstract class QuarkLikeBrowserViewModel(
     fun logout() = resetAccount(false)
 
     private fun resetAccount(keepCredentials: Boolean) {
+        dismissPicker()
         // 只清除当前云盘相关的 GlobalCookieJar、prefs、缓存
         if (!keepCredentials && isUc) {
             GlobalCookieJar.clearHost("pc-api.uc.cn")
@@ -533,22 +538,28 @@ abstract class QuarkLikeBrowserViewModel(
     // region ==================== 移动 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = _uiState.value.items.getOrNull(index) ?: return
         updateUiState { it.copy(pendingAction = "move", moveFileId = item.path) }
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateUiState {
             it.copy(pendingAction = null, moveFileId = null, pickerFolders = emptyList(), pickerIsLoading = false)
         }
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = _uiState.value
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualFolderId = folderId.ifEmpty { "0" }
             val result = apiClient.listFiles(actualFolderId)
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { items ->
                     val folders = items
@@ -565,10 +576,15 @@ abstract class QuarkLikeBrowserViewModel(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualParentId = parentFolderId.ifEmpty { "0" }
-            val result = apiClient.createFolder(name, actualParentId)
+            val result = pickerRequests.awaitCurrent(ticket) {
+                apiClient.createFolder(name, actualParentId)
+            } ?: return@launch
             result.fold(
                 onSuccess = {
                     notifier.success("文件夹创建成功")

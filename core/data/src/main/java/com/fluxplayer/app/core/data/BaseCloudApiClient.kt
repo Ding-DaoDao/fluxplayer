@@ -3,6 +3,8 @@ package com.fluxplayer.app.core.data
 import com.fluxplayer.app.core.data.cloud.CloudMutationScope
 import com.fluxplayer.app.core.data.cloud.CloudSearchReadScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -17,8 +19,9 @@ abstract class BaseCloudApiClient(
     protected val formUrlEncoded = "application/x-www-form-urlencoded".toMediaType()
 
     protected suspend fun executeRequest(request: Request): String {
+        val owner = currentCoroutineContext()[Job]
         return withContext(Dispatchers.IO) {
-            searchAwareExecute(request).use { resp ->
+            searchAwareExecute(request, owner).use { resp ->
                 val body = resp.body?.string()
                     ?: throw IllegalStateException("Empty response from ${request.url}")
                 if (!resp.isSuccessful) {
@@ -30,8 +33,9 @@ abstract class BaseCloudApiClient(
     }
 
     protected suspend fun executeRequestOrNull(request: Request): String? {
+        val owner = currentCoroutineContext()[Job]
         return withContext(Dispatchers.IO) {
-            searchAwareExecute(request).use { resp ->
+            searchAwareExecute(request, owner).use { resp ->
                 resp.body?.string()
             }
         }
@@ -41,18 +45,25 @@ abstract class BaseCloudApiClient(
      * 注意：返回的 [Response] 由调用方负责关闭，务必用 `.use { }` 包裹，否则会泄漏连接。
      */
     protected suspend fun executeRequestAndGetResponse(request: Request): Response {
-        return withContext(Dispatchers.IO) {
-            searchAwareExecute(request)
+        val owner = currentCoroutineContext()[Job]
+        var response: Response? = null
+        try {
+            return withContext(Dispatchers.IO) {
+                searchAwareExecute(request, owner).also { response = it }
+            }
+        } catch (error: Throwable) {
+            response?.close()
+            throw error
         }
     }
 
-    private suspend fun searchAwareExecute(request: Request): Response {
+    private suspend fun searchAwareExecute(request: Request, owner: Job?): Response {
         CloudMutationScope.current.get()?.let { return it.execute(client, request) }
         val scope = CloudSearchReadScope.current.get()
         fun send(): Response {
             val call = (scope?.client(client) ?: client).newCall(request)
             scope?.register(call)
-            return call.execute()
+            return call.executeBoundTo(owner)
         }
         return if (scope == null) send() else scope.execute(::send)
     }

@@ -35,12 +35,13 @@ ktlint is applied to all subprojects via `build.gradle.kts` with `ignoreFailures
 
 ## Architecture
 
-12 Gradle modules defined in `settings.gradle.kts`:
+16 Gradle modules defined in `settings.gradle.kts`:
 
 | Module | Purpose |
 |---|---|
 | `:app` | Application entry, DI wiring, navigation graphs |
 | `:core:common` | Shared utilities |
+| `:core:mcp` | MCP protocol and local service |
 | `:core:data` | Repositories, network clients |
 | `:core:database` | Room persistence (schema exports in `core/database/schemas/`) |
 | `:core:datastore` | DataStore preferences |
@@ -51,6 +52,9 @@ ktlint is applied to all subprojects via `build.gradle.kts` with `ignoreFailures
 | `:feature:player` | Video player + danmaku overlay |
 | `:feature:settings` | Settings screens |
 | `:feature:videopicker` | File browser & cloud drive picker |
+| `:core:tingshu` | Listening sources and persistence |
+| `:feature:tingshu` | Listening UI and playback service |
+| `:core:jdr-engine` | JDR source script engine |
 
 Key dependency flow: `:app` → `:feature:*` → `:core:data` / `:core:domain` → `:core:database` / `:core:datastore` / `:core:model`.
 

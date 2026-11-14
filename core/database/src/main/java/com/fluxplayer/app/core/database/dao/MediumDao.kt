@@ -51,6 +51,25 @@ interface MediumDao {
     @Query("DELETE FROM media WHERE uri in (:uris)")
     suspend fun delete(uris: List<String>)
 
+    @Query("UPDATE media SET format = :format WHERE uri = :uri")
+    suspend fun updateFormatIfPresent(uri: String, format: String?): Int
+
+    /** 仅为仍存在的媒体原子提交解析结果，避免解析期间删除的媒体重新出现。 */
+    @Transaction
+    suspend fun saveParsedInfo(
+        uri: String,
+        format: String?,
+        video: VideoStreamInfoEntity?,
+        audio: List<AudioStreamInfoEntity>,
+        subtitles: List<SubtitleStreamInfoEntity>,
+    ): Boolean {
+        if (updateFormatIfPresent(uri, format) == 0) return false
+        video?.let { upsertVideoStreamInfo(it) }
+        audio.forEach { upsertAudioStreamInfo(it) }
+        subtitles.forEach { upsertSubtitleStreamInfo(it) }
+        return true
+    }
+
     @Upsert
     fun upsertVideoStreamInfo(videoStreamInfoEntity: VideoStreamInfoEntity)
 

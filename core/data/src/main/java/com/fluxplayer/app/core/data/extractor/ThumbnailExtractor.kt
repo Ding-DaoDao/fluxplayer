@@ -3,12 +3,12 @@ package com.fluxplayer.app.core.data.extractor
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
-import android.util.Log
 import android.net.Uri
 import android.util.Base64
-import dagger.hilt.android.qualifiers.ApplicationContext
+import android.util.Log
 import com.fluxplayer.app.core.data.openlist.OpenListTokenProvider
 import com.fluxplayer.app.core.model.VideoSource
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
@@ -87,8 +87,7 @@ class ThumbnailExtractor @Inject constructor(
             val bitmap = retriever.getFrameAtTime(positionMs * 1000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                 ?: return@withContext null
 
-            saveBitmap(bitmap, outputFile)
-            outputFile.absolutePath
+            if (saveBitmap(bitmap, outputFile)) outputFile.absolutePath else null
         } catch (e: Exception) {
             // 静默失败 — 缩略图不是关键功能
             null
@@ -152,13 +151,14 @@ class ThumbnailExtractor @Inject constructor(
             val success = FileOutputStream(tempFile).use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, THUMBNAIL_QUALITY, out)
             }
-            if (success) {
-                tempFile.renameTo(file)
+            val committed = if (success) {
+                commitThumbnail(tempFile, file)
             } else {
                 tempFile.delete()
+                false
             }
             if (scaled !== bitmap) scaled.recycle()
-            success
+            committed
         } catch (_: Exception) {
             false
         }
@@ -195,4 +195,11 @@ class ThumbnailExtractor @Inject constructor(
         /** 缩略图最长边像素上限。 */
         private const val MAX_THUMB_PX = 640
     }
+}
+
+/** 仅在新文件提交成功后允许调用方替换旧缩略图。 */
+internal fun commitThumbnail(temporary: File, target: File): Boolean {
+    val committed = temporary.renameTo(target)
+    if (!committed) temporary.delete()
+    return committed
 }

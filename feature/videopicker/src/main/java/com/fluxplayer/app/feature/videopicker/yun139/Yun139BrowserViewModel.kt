@@ -1,7 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.yun139
 
-import kotlinx.coroutines.asContextElement
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import android.app.Application
 import android.content.Context
 import android.content.Intent
@@ -16,6 +14,7 @@ import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.GlobalCookieJar
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
@@ -28,10 +27,12 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -50,6 +51,10 @@ class Yun139BrowserViewModel @Inject constructor(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
 ) : androidx.lifecycle.AndroidViewModel(application) {
+
+    private val pickerRequests = PickerRequestTracker()
+    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+
     // region ==================== 统一通知 ====================
 
     /** 通知事件委托 */
@@ -247,6 +252,7 @@ class Yun139BrowserViewModel @Inject constructor(
     fun logout() = resetAccount(false)
 
     private fun resetAccount(keepCredentials: Boolean) {
+        dismissPicker()
         if (!keepCredentials) apiClient.logout()
         // 内存中的 Cookie 也要清掉，否则后续请求仍会带上旧账号的会话头
         if (!keepCredentials) Yun139AuthProvider.clear()
@@ -575,11 +581,14 @@ class Yun139BrowserViewModel @Inject constructor(
     // region ==================== 移动 / 复制 ====================
 
     fun startMove(index: Int) {
+        dismissPicker()
         val item = _uiState.value.items.getOrNull(index) ?: return
         updateUiState { it.copy(pendingAction = "move", moveFileId = item.path) }
     }
 
     fun dismissPicker() {
+        pickerRequests.invalidate()
+        pickerLoadJob?.cancel()
         updateUiState {
             it.copy(
                 pendingAction = null,
@@ -591,11 +600,14 @@ class Yun139BrowserViewModel @Inject constructor(
     }
 
     fun loadFoldersForPicker(folderId: String) {
-        viewModelScope.launch {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
+        pickerLoadJob = viewModelScope.launch {
             val state = _uiState.value
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualFolderId = folderId.ifEmpty { "/" }
             val result = apiClient.listFiles(actualFolderId)
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { listResult ->
                     val folders = listResult.items
@@ -612,10 +624,15 @@ class Yun139BrowserViewModel @Inject constructor(
     }
 
     fun createFolderInPicker(parentFolderId: String, name: String) {
+        pickerLoadJob?.cancel()
+        val ticket = pickerRequests.begin()
         viewModelScope.launch {
+            if (!pickerRequests.isCurrent(ticket)) return@launch
             updateUiState { it.copy(pickerIsLoading = true) }
             val actualParentId = parentFolderId.ifEmpty { "/" }
-            val result = apiClient.createFolder(actualParentId, name)
+            val result = pickerRequests.awaitCurrent(ticket) {
+                apiClient.createFolder(actualParentId, name)
+            } ?: return@launch
             result.fold(
                 onSuccess = {
                     notifier.success("文件夹创建成功")
