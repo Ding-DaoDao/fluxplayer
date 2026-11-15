@@ -25,4 +25,9 @@ class SearchHistoryDataSource @Inject constructor(
             Logger.logError(TAG, "Failed to update search history: $ioException")
         }
     }
+
+    /** 备份恢复必须向调用方报告写入失败，避免显示虚假的成功结果。 */
+    suspend fun updateOrThrow(transform: suspend (SearchHistory) -> SearchHistory) {
+        searchHistoryDataStore.updateData(transform)
+    }
 }

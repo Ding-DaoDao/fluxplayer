@@ -75,10 +75,36 @@ class AutoBackupHelper @Inject constructor(
         if (!config.isConfigured || !config.autoCheckNewBackup) return false
         return backupResult {
             backupManager.listRemoteBackupFiles(config).getOrThrow().let { files ->
-                val latest = files.firstOrNull()?.name ?: return@let false
-                if (latest == config.lastSeenRemoteBackup) return@let false
+                val latest = files.firstOrNull() ?: return@let false
+                val latestAt = backupFreshnessMillis(latest.name, latest.lastModified)
+                // 旧版本只记录了文件名，这里从文件名补出时间，避免升级后误报一次。
+                val seenAt = config.lastSeenRemoteBackupAt.takeIf { it > 0 }
+                    ?: backupFileTimestampMillis(config.lastSeenRemoteBackup)
+                    ?: 0
+                val isSameName = latest.name == config.lastSeenRemoteBackup
+                val hasNewer = when {
+                    // 同一个文件一定不是新备份
+                    isSameName -> false
+                    // 两边都有时间时严格比较，避免删掉最新备份后把次新文件误判成“新备份”
+                    latestAt > 0 && seenAt > 0 -> latestAt > seenAt
+                    // 首次检测到远端已有备份
+                    latestAt > 0 -> true
+                    // 文件名和服务器时间都无法解析（例如手动改名）时，退回按文件名判断
+                    else -> true
+                }
+                if (!hasNewer) {
+                    // 远端最新反而比记录更旧，同步文件名避免下次重复比较
+                    if (!isSameName) {
+                        backupWebDavDataSource.updateOrThrow { it.copy(lastSeenRemoteBackup = latest.name) }
+                    }
+                    return@let false
+                }
                 backupWebDavDataSource.updateOrThrow {
-                    it.copy(lastSeenRemoteBackup = latest, hasPendingNewBackup = true)
+                    it.copy(
+                        lastSeenRemoteBackup = latest.name,
+                        lastSeenRemoteBackupAt = maxOf(it.lastSeenRemoteBackupAt, latestAt),
+                        hasPendingNewBackup = true,
+                    )
                 }
                 true
             }

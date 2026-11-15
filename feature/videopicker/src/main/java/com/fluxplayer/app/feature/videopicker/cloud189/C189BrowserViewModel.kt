@@ -28,7 +28,9 @@ import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
 import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
-import java.time.LocalDate
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asContextElement
@@ -919,10 +921,13 @@ class C189BrowserViewModel @Inject constructor(
 
     // region ==================== 签到 ====================
 
+    /** 当天日期字符串；不能用 java.time（minSdk 24 且未开启 core library desugaring）。 */
+    private fun todayKey(): String = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
+
     /** 静默签到（登录后自动调用，同一天只签一次） */
     fun autoSign() {
         val prefs = getApplication<Application>().cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val today = LocalDate.now().toString()
+        val today = todayKey()
         val lastSignDay = prefs.getString("lastSignDay", "") ?: ""
         if (lastSignDay == today) return
 
@@ -943,7 +948,7 @@ class C189BrowserViewModel @Inject constructor(
     fun manualSign() {
         val app = getApplication<Application>()
         val prefs = app.cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val today = LocalDate.now().toString()
+        val today = todayKey()
         val lastSignDay = prefs.getString("lastSignDay", "") ?: ""
 
         if (lastSignDay == today) {

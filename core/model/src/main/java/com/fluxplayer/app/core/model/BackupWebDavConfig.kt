@@ -1,9 +1,11 @@
 package com.fluxplayer.app.core.model
 
 import java.net.URI
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
+import kotlin.io.encoding.Base64
 import kotlinx.serialization.Serializable
 
 /**
@@ -43,6 +45,8 @@ data class BackupWebDavConfig(
     val hasPendingNewBackup: Boolean = false,
     /** 最近已经检查或上传过的远程备份，用于避免重复提示。 */
     val lastSeenRemoteBackup: String = "",
+    /** 最近已经检查或上传过的远程备份时间（毫秒），用于按时间而不是仅按文件名判断是否有更新的备份。 */
+    val lastSeenRemoteBackupAt: Long = 0,
 ) {
     val isConfigured: Boolean
         get() = runCatching {
@@ -51,14 +55,13 @@ data class BackupWebDavConfig(
         }.getOrDefault(false)
 
     val basicAuthHeader: String
-        get() = "Basic " + java.util.Base64.getEncoder().encodeToString(
-            "$username:$password".toByteArray(),
-        )
+        get() = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
 
     /** 生成带时间戳的备份文件名，格式：fluxplayer_backup_2025-06-14_09-44-30.zip */
     fun generateBackupFileName(): String {
-        val timestamp = LocalDateTime.now()
-            .format(DateTimeFormatter.ofPattern("yyyy-MM-dd_HH-mm-ss_SSS")) + "_" + UUID.randomUUID().toString().take(8)
+        // minSdk 24 且未开启 core library desugaring，不能用 java.time（API 26+ 才有）。
+        val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss_SSS", Locale.US).format(Date()) + "_" +
+            UUID.randomUUID().toString().take(8)
         val device = deviceName.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(40)
         return if (device.isEmpty()) {
             "fluxplayer_backup_$timestamp.zip"

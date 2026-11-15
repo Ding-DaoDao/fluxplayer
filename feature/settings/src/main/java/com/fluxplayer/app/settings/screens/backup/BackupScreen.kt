@@ -59,6 +59,7 @@ import java.util.Date
 @Composable
 fun BackupScreen(
     onNavigateUp: () -> Unit,
+    openRemoteBackupList: Boolean = false,
     viewModel: BackupViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -66,12 +67,16 @@ fun BackupScreen(
     val snackbar = remember { SnackbarHostState() }
     var showAccount by remember { mutableStateOf(false) }
     var showRemote by remember { mutableStateOf(false) }
-    var showNewBackup by remember { mutableStateOf(false) }
     var showInterval by remember { mutableStateOf(false) }
     var showTrigger by remember { mutableStateOf(false) }
     var showRetention by remember { mutableStateOf(false) }
     var draft by remember { mutableStateOf(BackupWebDavConfig()) }
-    val chooseDirectory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { it?.let(viewModel::setLocalDirectory) }
+    // 点击“自动备份到本地目录”时若还没选目录，先拉起选择器，选完再自动打开开关。
+    var enableLocalAutoAfterPick by remember { mutableStateOf(false) }
+    val chooseDirectory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { viewModel.setLocalDirectory(it, enableAutoBackup = enableLocalAutoAfterPick) }
+        enableLocalAutoAfterPick = false
+    }
     val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
         it?.let(viewModel::createBackup)
     }
@@ -85,8 +90,11 @@ fun BackupScreen(
         snackbar.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Long)
         viewModel.clearMessages()
     }
-    LaunchedEffect(config.hasPendingNewBackup) {
-        if (config.hasPendingNewBackup) showNewBackup = true
+    LaunchedEffect(openRemoteBackupList) {
+        if (openRemoteBackupList) {
+            showRemote = true
+            viewModel.listRemoteFiles()
+        }
     }
     LaunchedEffect(state.pendingBackup) {
         if (state.pendingBackup != null) showRemote = false
@@ -171,12 +179,21 @@ fun BackupScreen(
                 ListSectionTitle(text = stringResource(R.string.backup_automatic_section))
                 PreferenceSwitch(
                     title = stringResource(R.string.backup_auto_local),
-                    description = stringResource(R.string.backup_auto_local_desc),
+                    description = if (config.localDirectoryUri.isBlank()) {
+                        "点击后先选择本地备份目录，选好即自动开启"
+                    } else {
+                        stringResource(R.string.backup_auto_local_desc)
+                    },
                     isChecked = config.autoBackupToLocal,
-                    enabled = config.localDirectoryUri.isNotBlank() && !state.isLoading,
+                    enabled = !state.isLoading,
                     isFirstItem = true,
                     onClick = {
-                        viewModel.updateConfigField { it.withLocalAutoBackup(!it.autoBackupToLocal) }
+                        if (config.localDirectoryUri.isBlank()) {
+                            enableLocalAutoAfterPick = true
+                            chooseDirectory.launch(null)
+                        } else {
+                            viewModel.updateConfigField { it.withLocalAutoBackup(!it.autoBackupToLocal) }
+                        }
                     },
                 )
                 HorizontalDivider()
@@ -223,7 +240,7 @@ fun BackupScreen(
                     isChecked = config.autoCheckNewBackup,
                     enabled = config.isConfigured && !state.isLoading,
                     isLastItem = true,
-                    onClick = { viewModel.updateConfigField { it.copy(autoCheckNewBackup = !it.autoCheckNewBackup) } },
+                    onClick = { viewModel.setAutoCheckNewBackup(!config.autoCheckNewBackup) },
                 )
                 Spacer(Modifier.height(24.dp))
             }
@@ -350,6 +367,9 @@ fun BackupScreen(
             add("player_preferences" to R.string.backup_ignore_player_prefs)
             add("webdav_servers" to R.string.backup_ignore_webdav)
             if (backup.openListConfig != null || state.hasOpenListFiles) add("openlist_config" to R.string.backup_restore_openlist_data)
+            if (backup.playbackHistory.isNotEmpty() || backup.mediaStates.isNotEmpty()) add("playback_history" to R.string.backup_restore_playback_data)
+            if (backup.searchHistory?.queries?.isNotEmpty() == true) add("search_history" to R.string.backup_restore_search_history)
+            if (!backup.listeningSourceConfig.isNullOrEmpty()) add("listening_source_config" to R.string.backup_restore_listening_sources)
             if (backup.alipanConfig != null || backup.cloud189Config != null || backup.pan123Config != null || backup.quarkConfig != null || backup.yun139Config != null) add("cloud_credentials" to R.string.backup_ignore_cloud_creds)
             if (backup.backupWebDavConfig != null) add("backup_settings" to R.string.backup_restore_server_settings)
         }
@@ -394,29 +414,6 @@ fun BackupScreen(
             onDismissRequest = viewModel::clearRestoreCompleted,
             confirmButton = { TextButton(onClick = viewModel::restartApp) { Text(stringResource(R.string.backup_restart_app)) } },
             dismissButton = { TextButton(onClick = viewModel::clearRestoreCompleted) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
-    if (showNewBackup) {
-        NextDialog(
-            title = { Text(stringResource(R.string.backup_new_available_title)) },
-            content = { Text(stringResource(R.string.backup_new_available_message)) },
-            onDismissRequest = {
-                showNewBackup = false
-                viewModel.clearPendingNewBackup()
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    showNewBackup = false
-                    showRemote = true
-                    viewModel.listRemoteFiles()
-                }) { Text(stringResource(R.string.backup_remote_files)) }
-            },
-            dismissButton = {
-                TextButton(onClick = {
-                    showNewBackup = false
-                    viewModel.clearPendingNewBackup()
-                }) { Text(stringResource(R.string.cancel)) }
-            },
         )
     }
 }

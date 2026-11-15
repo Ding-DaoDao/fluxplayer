@@ -1,0 +1,5 @@
+Backups now include playback history, watch progress, search history and audiobook source logins.
+New remote WebDAV backups are compared by timestamp and announced as soon as the app opens.
+WebDAV transfers retry on connection resets and show readable errors instead of "Connection reset".
+The local auto-backup switch works before a folder is chosen; picking a folder enables it automatically.
+Backup and WebDAV now work on Android 7 devices.

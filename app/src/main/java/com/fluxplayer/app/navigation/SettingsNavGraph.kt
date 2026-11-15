@@ -89,7 +89,7 @@ fun NavGraphBuilder.settingsNavGraph(
         webDavSettingsScreen(onNavigateUp = navController::navigateUp)
         generalPreferencesScreen(
             onNavigateUp = navController::navigateUp,
-            onBackupClick = navController::navigateToBackupSettings,
+            onBackupClick = { navController.navigateToBackupSettings() },
         )
         backupSettingsScreen(onNavigateUp = navController::navigateUp)
         aboutPreferencesScreen(

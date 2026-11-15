@@ -15,28 +15,36 @@ import com.fluxplayer.app.core.data.repository.WebDavRepository
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
 import com.fluxplayer.app.core.data.yun139.Yun139AuthProvider
+import com.fluxplayer.app.core.database.dao.MediumStateDao
+import com.fluxplayer.app.core.database.dao.PlaybackHistoryDao
+import com.fluxplayer.app.core.database.entities.MediumStateEntity
+import com.fluxplayer.app.core.database.entities.PlaybackHistoryEntity
 import com.fluxplayer.app.core.datastore.datasource.AppPreferencesDataSource
 import com.fluxplayer.app.core.datastore.datasource.BackupWebDavDataSource
 import com.fluxplayer.app.core.datastore.datasource.PlayerPreferencesDataSource
+import com.fluxplayer.app.core.datastore.datasource.SearchHistoryDataSource
 import com.fluxplayer.app.core.datastore.datasource.WebDavServersDataSource
 import com.fluxplayer.app.core.model.AlipanBackupConfig
 import com.fluxplayer.app.core.model.BackupData
 import com.fluxplayer.app.core.model.BackupWebDavConfig
 import com.fluxplayer.app.core.model.Cloud189BackupConfig
+import com.fluxplayer.app.core.model.MediaStateBackup
 import com.fluxplayer.app.core.model.OpenListBackupConfig
 import com.fluxplayer.app.core.model.Pan123BackupConfig
+import com.fluxplayer.app.core.model.PlaybackHistoryBackup
 import com.fluxplayer.app.core.model.QuarkBackupConfig
+import com.fluxplayer.app.core.model.SearchHistory
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.model.Yun139BackupConfig
+import com.fluxplayer.app.core.tingshu.SourceHost
 import com.fluxplayer.app.core.tingshu.TingshuRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
 import java.io.File
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -50,9 +58,20 @@ class BackupManager @Inject constructor(
     private val webDavRepository: WebDavRepository,
     private val webDavServersDataSource: WebDavServersDataSource,
     private val backupWebDavDataSource: BackupWebDavDataSource,
+    private val playbackHistoryDao: PlaybackHistoryDao,
+    private val mediumStateDao: MediumStateDao,
+    private val searchHistoryDataSource: SearchHistoryDataSource,
     @ApplicationContext private val context: Context,
 ) {
     private val operationMutex = Mutex()
+
+    /** 供界面监听备份配置，例如启动时提示“发现新备份”。 */
+    val backupConfig: Flow<BackupWebDavConfig> = backupWebDavDataSource.config
+
+    /** 用户已经看到提示（或选择稍后处理），清除待提示标记。 */
+    suspend fun dismissPendingNewBackup() {
+        backupWebDavDataSource.update { it.copy(hasPendingNewBackup = false) }
+    }
 
     private fun encodeArchive(archive: BackupArchive): ByteArray = BackupArchiveCodec.encode(archive)
 
@@ -60,20 +79,32 @@ class BackupManager @Inject constructor(
         ByteArrayInputStream(bytes).use { BackupArchiveCodec.decode(it) }
 
     /** 直接读取持久化设置，避免启动阶段的默认状态被误备份。 */
-    private suspend fun createBackup(): BackupData = BackupData(
-        appPreferences = audiobookProgressRepository.exportTo(appPreferencesDataSource.preferences.first()),
-        playerPreferences = playerPreferencesDataSource.preferences.first(),
-        webDavServers = webDavServersDataSource.webDavServers.first(),
-        openListConfig = readOpenListConfig(),
-        alipanConfig = readAlipanConfig(),
-        cloud189Config = readCloud189Config(),
-        pan123Config = readPan123Config(),
-        quarkConfig = readQuarkConfig(),
-        yun139Config = readYun139Config(),
-        backupWebDavConfig = backupWebDavDataSource.config.first().copy(hasPendingNewBackup = false, lastSeenRemoteBackup = ""),
-        onlineListeningLibrary = TingshuRepository.get(context).exportLibrary(),
-        cloudAccounts = com.fluxplayer.app.core.data.cloud.CloudAccountStore.exportData(context),
-    )
+    private suspend fun createBackup(): BackupData {
+        val tingshu = TingshuRepository.get(context)
+        return BackupData(
+            appPreferences = audiobookProgressRepository.exportTo(appPreferencesDataSource.preferences.first()),
+            playerPreferences = playerPreferencesDataSource.preferences.first(),
+            webDavServers = webDavServersDataSource.webDavServers.first(),
+            openListConfig = readOpenListConfig(),
+            alipanConfig = readAlipanConfig(),
+            cloud189Config = readCloud189Config(),
+            pan123Config = readPan123Config(),
+            quarkConfig = readQuarkConfig(),
+            yun139Config = readYun139Config(),
+            backupWebDavConfig = backupWebDavDataSource.config.first().copy(
+                hasPendingNewBackup = false,
+                lastSeenRemoteBackup = "",
+                lastSeenRemoteBackupAt = 0,
+            ),
+            onlineListeningLibrary = tingshu.exportLibrary(),
+            cloudAccounts = com.fluxplayer.app.core.data.cloud.CloudAccountStore.exportData(context),
+            playbackHistory = playbackHistoryDao.getAll().map { it.toBackup() },
+            mediaStates = mediumStateDao.getAll().first().map { it.toBackup() },
+            searchHistory = searchHistoryDataSource.searchHistory.first(),
+            // 书源配置落盘时是本机加密的，这里导出明文，换设备恢复才有意义。
+            listeningSourceConfig = SourceHost.exportConfig().takeIf { it.isNotEmpty() },
+        )
+    }
 
     private suspend fun createArchive(): BackupArchive {
         val dataDir = context.filesDir.resolve("openlist_data")
@@ -108,6 +139,16 @@ class BackupManager @Inject constructor(
             if ("player_preferences" !in ignoreList) {
                 playerPreferencesDataSource.updateOrThrow { backup.playerPreferences }
             }
+            if ("playback_history" !in ignoreList) {
+                restorePlaybackHistory(backup.playbackHistory)
+                restoreMediaStates(backup.mediaStates)
+            }
+            if ("search_history" !in ignoreList) {
+                backup.searchHistory?.let { restoreSearchHistory(it) }
+            }
+            if ("listening_source_config" !in ignoreList) {
+                backup.listeningSourceConfig?.takeIf { it.isNotEmpty() }?.let { SourceHost.importConfig(it) }
+            }
             if ("webdav_servers" !in ignoreList) webDavServersDataSource.updateOrThrow { backup.webDavServers }
             if ("openlist_config" !in ignoreList) {
                 restoreOpenListFiles(archive.openListFiles)
@@ -136,6 +177,7 @@ class BackupManager @Inject constructor(
                             lastAutoBackupAt = current.lastAutoBackupAt,
                             hasPendingNewBackup = false,
                             lastSeenRemoteBackup = "",
+                            lastSeenRemoteBackupAt = 0,
                             deviceName = current.deviceName,
                         )
                     }
@@ -168,6 +210,83 @@ class BackupManager @Inject constructor(
             }
         }
     }
+
+    /** 按 URI 合并播放历史：本机已有更新的记录时保留本机，避免旧备份把进度回退。 */
+    private suspend fun restorePlaybackHistory(items: List<PlaybackHistoryBackup>) {
+        items.forEach { item ->
+            val existing = playbackHistoryDao.getByUri(item.uri)
+            if (existing != null && existing.lastPlayedTime >= item.lastPlayedTime) return@forEach
+            playbackHistoryDao.upsertPreservingThumbnail(
+                uriString = item.uri,
+                title = item.title,
+                source = item.source,
+                lastPlayedTime = item.lastPlayedTime,
+                playbackPosition = item.playbackPosition,
+                duration = item.duration,
+                originalUriString = item.originalUri,
+                // 缩略图是本机缓存路径，备份里不带；本机已有就沿用。
+                thumbnailPath = existing?.thumbnailPath,
+                parentPath = item.parentPath,
+            )
+        }
+    }
+
+    /** 播放状态同样按 URI 合并，保留较新的一份。 */
+    private suspend fun restoreMediaStates(items: List<MediaStateBackup>) {
+        items.forEach { item ->
+            val existing = mediumStateDao.get(item.uri)
+            if (existing != null && (existing.lastPlayedTime ?: 0L) >= (item.lastPlayedTime ?: 0L)) return@forEach
+            mediumStateDao.upsert(item.toEntity())
+        }
+    }
+
+    /** 本机最近的搜索优先，其次补上备份里的记录，去重后仍只保留上限条数。 */
+    private suspend fun restoreSearchHistory(restored: SearchHistory) {
+        searchHistoryDataSource.updateOrThrow { current ->
+            SearchHistory((current.queries + restored.queries).distinct().take(SearchHistory.MAX_HISTORY_SIZE))
+        }
+    }
+
+    private fun PlaybackHistoryEntity.toBackup(): PlaybackHistoryBackup = PlaybackHistoryBackup(
+        uri = uriString,
+        title = title,
+        source = source,
+        lastPlayedTime = lastPlayedTime,
+        playbackPosition = playbackPosition,
+        duration = duration,
+        originalUri = originalUriString,
+        parentPath = parentPath,
+    )
+
+    private fun MediumStateEntity.toBackup(): MediaStateBackup = MediaStateBackup(
+        uri = uriString,
+        playbackPosition = playbackPosition,
+        audioTrackIndex = audioTrackIndex,
+        subtitleTrackIndex = subtitleTrackIndex,
+        playbackSpeed = playbackSpeed,
+        lastPlayedTime = lastPlayedTime,
+        externalSubs = externalSubs,
+        videoScale = videoScale,
+        subtitleDelayMilliseconds = subtitleDelayMilliseconds,
+        subtitleSpeed = subtitleSpeed,
+        introMs = introMs,
+        outroMs = outroMs,
+    )
+
+    private fun MediaStateBackup.toEntity(): MediumStateEntity = MediumStateEntity(
+        uriString = uri,
+        playbackPosition = playbackPosition,
+        audioTrackIndex = audioTrackIndex,
+        subtitleTrackIndex = subtitleTrackIndex,
+        playbackSpeed = playbackSpeed,
+        lastPlayedTime = lastPlayedTime,
+        externalSubs = externalSubs,
+        videoScale = videoScale,
+        subtitleDelayMilliseconds = subtitleDelayMilliseconds,
+        subtitleSpeed = subtitleSpeed,
+        introMs = introMs,
+        outroMs = outroMs,
+    )
 
     /** 本地、远程和自动备份均导出同一套无密码 ZIP 归档。 */
     suspend fun exportToDirectory(directory: Uri, fileName: String): BackupExportResult = withContext(Dispatchers.IO) {
@@ -230,7 +349,11 @@ class BackupManager @Inject constructor(
                 val name = config.generateBackupFileName()
                 webDavRepository.uploadFile(config.url, config.remoteBackupPath(name), config.basicAuthHeader, bytes).getOrThrow()
                 backupWebDavDataSource.updateOrThrow {
-                    it.copy(lastSeenRemoteBackup = name, hasPendingNewBackup = false)
+                    it.copy(
+                        lastSeenRemoteBackup = name,
+                        lastSeenRemoteBackupAt = backupFileTimestampMillis(name) ?: System.currentTimeMillis(),
+                        hasPendingNewBackup = false,
+                    )
                 }
                 BackupExportResult(name, archive.coverWarnings)
             }
@@ -254,10 +377,22 @@ class BackupManager @Inject constructor(
             webDavRepository.listDirectory(config.url, config.remoteBackupDir(), config.basicAuthHeader).getOrThrow()
                 .filter { !it.isDirectory && isBackupFileName(it.name) }
                 .sortedWith(
-                    compareByDescending<WebDavResource> {
-                        runCatching { ZonedDateTime.parse(it.lastModified, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }.getOrDefault(0)
-                    }.thenByDescending { it.name },
+                    compareByDescending<WebDavResource> { backupFreshnessMillis(it.name, it.lastModified) }
+                        .thenByDescending { backupFileTimestampKey(it.name).orEmpty() }
+                        .thenByDescending { it.name },
                 )
+        }
+    }
+
+    /** 记录用户已经看过或恢复过的远程备份，避免下次启动重复提示。 */
+    suspend fun markRemoteBackupSeen(fileName: String) {
+        if (fileName.isBlank()) return
+        backupWebDavDataSource.updateOrThrow { current ->
+            current.copy(
+                lastSeenRemoteBackup = fileName,
+                lastSeenRemoteBackupAt = maxOf(current.lastSeenRemoteBackupAt, backupFileTimestampMillis(fileName) ?: 0),
+                hasPendingNewBackup = false,
+            )
         }
     }
 

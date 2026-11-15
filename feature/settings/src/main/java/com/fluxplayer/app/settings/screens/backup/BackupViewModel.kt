@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fluxplayer.app.core.data.backup.AutoBackupHelper
 import com.fluxplayer.app.core.data.backup.BackupArchive
 import com.fluxplayer.app.core.data.backup.BackupExportResult
 import com.fluxplayer.app.core.data.backup.BackupManager
@@ -32,6 +33,7 @@ import kotlinx.coroutines.launch
 @HiltViewModel
 class BackupViewModel @Inject constructor(
     private val backupManager: BackupManager,
+    private val autoBackupHelper: AutoBackupHelper,
     private val backupWebDavDataSource: BackupWebDavDataSource,
     private val webDavClient: WebDavClient,
     private val webDavServersDataSource: WebDavServersDataSource,
@@ -41,6 +43,8 @@ class BackupViewModel @Inject constructor(
     val uiState: StateFlow<BackupUiState> = state.asStateFlow()
     val config = backupWebDavDataSource.config.stateIn(viewModelScope, SharingStarted.Eagerly, BackupWebDavConfig())
     private var pendingArchive: BackupArchive? = null
+    /** 远程恢复时记录来源文件名，恢复成功后标记为已看过，避免下次启动重复提示。 */
+    private var pendingRemoteBackupPath: String? = null
     private var operation: Job? = null
 
     /** 所有页面操作串行执行，消息清理不会覆盖正在运行的状态。 */
@@ -66,14 +70,33 @@ class BackupViewModel @Inject constructor(
             require(draft.url.isBlank() || draft.isConfigured) { appContext.getString(R.string.backup_invalid_url) }
             val parts = draft.subfolder.trim('/').split('/')
             require(parts.none { it == "." || it == ".." || it.contains('\\') }) { appContext.getString(R.string.backup_invalid_folder) }
+            val normalizedUrl = draft.url.trimEnd('/')
             backupWebDavDataSource.updateOrThrow { current ->
+                val sameTarget = normalizedUrl == current.url &&
+                    draft.subfolder.trim('/') == current.subfolder.trim('/')
                 draft.copy(
-                    url = draft.url.trimEnd('/'),
+                    url = normalizedUrl,
                     hasPendingNewBackup = false,
-                    lastSeenRemoteBackup = if (draft.url == current.url && draft.subfolder == current.subfolder) current.lastSeenRemoteBackup else "",
+                    lastSeenRemoteBackup = if (sameTarget) current.lastSeenRemoteBackup else "",
+                    lastSeenRemoteBackupAt = if (sameTarget) current.lastSeenRemoteBackupAt else 0,
                 )
             }
             state.update { it.copy(connectionMessage = null, remoteFiles = emptyList()) }
+            // 新装或刚填好 WebDAV 时，不必等下次冷启动，立刻检测一次远端是否已有备份。
+            val saved = backupWebDavDataSource.config.first()
+            if (saved.isConfigured && saved.autoCheckNewBackup) {
+                autoBackupHelper.checkNewBackupAvailable()
+            }
+        }
+    }
+
+    fun setAutoCheckNewBackup(enabled: Boolean) {
+        execute {
+            backupWebDavDataSource.updateOrThrow { it.copy(autoCheckNewBackup = enabled) }
+            val saved = backupWebDavDataSource.config.first()
+            if (enabled && saved.isConfigured) {
+                autoBackupHelper.checkNewBackupAvailable()
+            }
         }
     }
 
@@ -105,15 +128,44 @@ class BackupViewModel @Inject constructor(
             val current = backupWebDavDataSource.config.first()
             val files = backupManager.listRemoteBackupFiles(current).getOrThrow()
             state.update { it.copy(remoteFiles = files) }
-            if (current.hasPendingNewBackup) backupWebDavDataSource.updateOrThrow { it.copy(hasPendingNewBackup = false) }
+            if (files.isEmpty()) {
+                // 远端已经没有备份了，顺手清掉可能残留的“发现新备份”提示。
+                backupManager.dismissPendingNewBackup()
+            } else {
+                backupManager.markRemoteBackupSeen(files.first().name)
+            }
         }
     }
 
-    fun setLocalDirectory(uri: Uri) {
+    fun setLocalDirectory(uri: Uri, enableAutoBackup: Boolean = false) {
         execute {
-            appContext.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
-            backupWebDavDataSource.updateOrThrow { it.copy(localDirectoryUri = uri.toString()) }
-            state.update { it.copy(successMessage = "本地备份目录已保存") }
+            // 部分文件管理器返回的目录不支持持久授权；此时仍要保存路径，
+            // 否则“自动备份到本地目录”会一直因为没有目录而处于不可点击状态。
+            val persisted = runCatching {
+                appContext.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            }.isSuccess
+            backupWebDavDataSource.updateOrThrow { current ->
+                current.copy(
+                    localDirectoryUri = uri.toString(),
+                    autoBackupSyncMode = if (enableAutoBackup) {
+                        current.withLocalAutoBackup(true).autoBackupSyncMode
+                    } else {
+                        current.autoBackupSyncMode
+                    },
+                )
+            }
+            state.update {
+                it.copy(
+                    successMessage = if (persisted) {
+                        "本地备份目录已保存"
+                    } else {
+                        "本地备份目录已保存，但系统未授予长期访问权限，重启后可能需要重新选择"
+                    },
+                )
+            }
         }
     }
 
@@ -150,11 +202,15 @@ class BackupViewModel @Inject constructor(
     }
 
     fun restoreBackup(uri: Uri) {
+        pendingRemoteBackupPath = null
         execute { prepareRestore(backupManager.importFromUri(uri).getOrThrow()) }
     }
 
     fun restoreFromRemoteFile(path: String) {
-        execute { prepareRestore(backupManager.downloadFromCloud(backupWebDavDataSource.config.first(), path).getOrThrow()) }
+        execute {
+            pendingRemoteBackupPath = path
+            prepareRestore(backupManager.downloadFromCloud(backupWebDavDataSource.config.first(), path).getOrThrow())
+        }
     }
 
     private fun prepareRestore(archive: BackupArchive) {
@@ -193,6 +249,10 @@ class BackupViewModel @Inject constructor(
                 return@execute
             }
             pendingArchive = null
+            pendingRemoteBackupPath?.let { path ->
+                backupManager.markRemoteBackupSeen(path.substringAfterLast('/'))
+                pendingRemoteBackupPath = null
+            }
             state.update { it.copy(pendingBackup = null, restoreCompleted = true) }
         }
     }
@@ -203,10 +263,6 @@ class BackupViewModel @Inject constructor(
 
     fun clearRestoreCompleted() {
         state.update { it.copy(restoreCompleted = false) }
-    }
-
-    fun clearPendingNewBackup() {
-        updateConfigField { it.copy(hasPendingNewBackup = false) }
     }
 
     fun restartApp() {

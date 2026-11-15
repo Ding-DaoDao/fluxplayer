@@ -1,5 +1,6 @@
 package com.fluxplayer.app.core.model
 
+import kotlin.io.encoding.Base64
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -15,9 +16,7 @@ data class WebDavServer(
      * Base64 encoded Basic auth header value.
      */
     val basicAuthHeader: String
-        get() = "Basic " + java.util.Base64.getEncoder().encodeToString(
-            "$username:$password".toByteArray(),
-        )
+        get() = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
 
     /**
      * Normalized base URL with trailing slash removed.

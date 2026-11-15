@@ -30,12 +30,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.WindowInsetsCompat
@@ -48,16 +51,20 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
 import com.fluxplayer.app.core.common.storagePermission
 import com.fluxplayer.app.core.data.backup.AutoBackupHelper
+import com.fluxplayer.app.core.data.backup.BackupManager
 import com.fluxplayer.app.core.media.services.MediaService
 import com.fluxplayer.app.core.media.sync.MediaSynchronizer
 import com.fluxplayer.app.core.model.AccentPreset
+import com.fluxplayer.app.core.model.BackupWebDavConfig
 import com.fluxplayer.app.core.model.SurfaceStyle
 import com.fluxplayer.app.core.model.ThemeConfig
+import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
 import com.fluxplayer.app.navigation.MediaRootRoute
 import com.fluxplayer.app.navigation.mediaNavGraph
 import com.fluxplayer.app.navigation.settingsNavGraph
+import com.fluxplayer.app.settings.navigation.navigateToBackupSettings
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
@@ -78,7 +85,14 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var autoBackupHelper: AutoBackupHelper
 
+    @Inject
+    lateinit var backupManager: BackupManager
+
     private val viewModel: MainViewModel by viewModels()
+
+    /** 应用回到前台时重新检测远程备份，至少间隔一段时间，避免频繁请求 WebDAV。 */
+    private val backupCheckMinIntervalMs = 30 * 60 * 1000L
+    private var lastBackupCheckAt = System.currentTimeMillis()
 
     @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -273,8 +287,49 @@ class MainActivity : ComponentActivity() {
                         )
                         settingsNavGraph(navController = mainNavController)
                     }
+
+                    // 启动时如果检测到 WebDAV 上有新备份，在应用内直接提示，而不是等用户进入设置页。
+                    val backupConfig by backupManager.backupConfig.collectAsState(initial = BackupWebDavConfig())
+                    var showNewBackupDialog by rememberSaveable { mutableStateOf(false) }
+                    val backupDialogScope = rememberCoroutineScope()
+                    LaunchedEffect(backupConfig.hasPendingNewBackup) {
+                        if (backupConfig.hasPendingNewBackup) showNewBackupDialog = true
+                    }
+                    if (showNewBackupDialog) {
+                        AlertDialog(
+                            onDismissRequest = {
+                                showNewBackupDialog = false
+                                backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                            },
+                            title = { Text(stringResource(R.string.backup_new_available_title)) },
+                            text = { Text(stringResource(R.string.backup_new_available_message)) },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    showNewBackupDialog = false
+                                    backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                                    mainNavController.navigateToBackupSettings(openRemoteBackupList = true)
+                                }) { Text(stringResource(R.string.backup_remote_files)) }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = {
+                                    showNewBackupDialog = false
+                                    backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                                }) { Text(stringResource(R.string.cancel)) }
+                            },
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        val now = System.currentTimeMillis()
+        if (now - lastBackupCheckAt < backupCheckMinIntervalMs) return
+        lastBackupCheckAt = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            autoBackupHelper.checkNewBackupAvailable()
         }
     }
 

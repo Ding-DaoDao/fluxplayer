@@ -3,10 +3,15 @@ package com.fluxplayer.app.core.data.webdav
 import android.net.Uri
 import android.util.Log
 import com.fluxplayer.app.core.model.WebDavResource
+import java.io.IOException
 import java.io.StringReader
+import java.net.SocketException
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import kotlin.io.encoding.Base64
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -36,6 +41,10 @@ class WebDavClient(
 
         private val MEDIA_TYPE_XML = "application/xml; charset=utf-8".toMediaType()
 
+        /** 网络抖动时的额外尝试次数与退避基数；仅用于读操作和幂等写入。 */
+        private const val MAX_NETWORK_RETRIES = 2
+        private const val RETRY_BASE_DELAY_MS = 600L
+
         private const val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:">
     <D:prop>
@@ -59,37 +68,39 @@ class WebDavClient(
         baseUrl: String,
         path: String,
         authHeader: String,
-    ): Result<List<WebDavResource>> = withContext(Dispatchers.IO) {
-        try {
-            val normalizedBase = baseUrl.trimEnd('/')
-            val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
-            val targetUrl = if (url.endsWith("/")) url else "$url/"
+    ): Result<List<WebDavResource>> = withRetry {
+        withContext(Dispatchers.IO) {
+            try {
+                val normalizedBase = baseUrl.trimEnd('/')
+                val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
+                val targetUrl = if (url.endsWith("/")) url else "$url/"
 
-            val request = Request.Builder()
-                .url(targetUrl)
-                .header("Authorization", authHeader)
-                .header("Depth", "1")
-                .method("PROPFIND", PROPFIND_BODY.toRequestBody(MEDIA_TYPE_XML))
-                .build()
+                val request = Request.Builder()
+                    .url(targetUrl)
+                    .header("Authorization", authHeader)
+                    .header("Depth", "1")
+                    .method("PROPFIND", PROPFIND_BODY.toRequestBody(MEDIA_TYPE_XML))
+                    .build()
 
-            client.newCall(request).readCancellable { response ->
+                client.newCall(request).readCancellable { response ->
 
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "PROPFIND failed: HTTP ${response.code} for $url")
-                    return@readCancellable Result.failure(
-                        WebDavException("HTTP ${response.code}: ${response.message}"),
-                    )
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "PROPFIND failed: HTTP ${response.code} for $url")
+                        return@readCancellable Result.failure(
+                            WebDavException("HTTP ${response.code}: ${response.message}"),
+                        )
+                    }
+
+                    val body = response.body?.string() ?: return@readCancellable Result.success(emptyList())
+                    val resources = parsePropfindResponse(body, normalizedBase, path)
+                    Result.success(resources)
                 }
-
-                val body = response.body?.string() ?: return@readCancellable Result.success(emptyList())
-                val resources = parsePropfindResponse(body, normalizedBase, path)
-                Result.success(resources)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "listDirectory failed for path=$path", e)
+                Result.failure(e.asWebDavError())
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (e: Exception) {
-            Log.e(TAG, "listDirectory failed for path=$path", e)
-            Result.failure(e)
         }
     }
 
@@ -100,28 +111,30 @@ class WebDavClient(
         baseUrl: String,
         username: String,
         password: String,
-    ): Result<Boolean> = withContext(Dispatchers.IO) {
-        try {
-            val normalizedBase = baseUrl.trimEnd('/')
-            val auth = "Basic " + java.util.Base64.getEncoder().encodeToString(
-                "$username:$password".toByteArray(),
-            )
-            val request = Request.Builder()
-                .url(normalizedBase)
-                .header("Authorization", auth)
-                .method("OPTIONS", null)
-                .build()
+    ): Result<Boolean> = withRetry {
+        withContext(Dispatchers.IO) {
+            try {
+                val normalizedBase = baseUrl.trimEnd('/')
+                val auth = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
+                val request = Request.Builder()
+                    .url(normalizedBase)
+                    .header("Authorization", auth)
+                    .method("OPTIONS", null)
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    Result.success(true)
-                } else {
-                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) {
+                        Result.success(true)
+                    } else {
+                        Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "testConnection failed", e)
+                Result.failure(e.asWebDavError())
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "testConnection failed", e)
-            Result.failure(e)
         }
     }
 
@@ -431,33 +444,37 @@ class WebDavClient(
         data: ByteArray,
         authHeader: String,
         contentType: String = "application/octet-stream",
-    ): Result<Unit> = withContext(Dispatchers.IO) {
-        try {
-            val normalizedBase = baseUrl.trimEnd('/')
-            val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
+    ): Result<Unit> = withRetry {
+        withContext(Dispatchers.IO) {
+            try {
+                val normalizedBase = baseUrl.trimEnd('/')
+                val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
 
-            val request = Request.Builder()
-                .url(url)
-                .header("Authorization", authHeader)
-                .put(data.toRequestBody(contentType.toMediaType()))
-                .build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", authHeader)
+                    .put(data.toRequestBody(contentType.toMediaType()))
+                    .build()
 
-            val response = client.newCall(request).execute()
-            response.use { resp ->
-                if (resp.isSuccessful || resp.code in 200..299) {
-                    // 消费 response body 确保连接完全 flush（某些 WebDAV 实现需要）
-                    resp.body?.bytes()
-                    Log.d(TAG, "PUT success for path=$path")
-                    Result.success(Unit)
-                } else {
-                    val errBody = resp.body?.string() ?: ""
-                    Log.w(TAG, "PUT failed for path=$path: HTTP ${resp.code} body=$errBody")
-                    Result.failure(WebDavException("HTTP ${resp.code}: ${resp.message}, body=$errBody"))
+                val response = client.newCall(request).execute()
+                response.use { resp ->
+                    if (resp.isSuccessful || resp.code in 200..299) {
+                        // 消费 response body 确保连接完全 flush（某些 WebDAV 实现需要）
+                        resp.body?.bytes()
+                        Log.d(TAG, "PUT success for path=$path")
+                        Result.success(Unit)
+                    } else {
+                        val errBody = resp.body?.string() ?: ""
+                        Log.w(TAG, "PUT failed for path=$path: HTTP ${resp.code} body=$errBody")
+                        Result.failure(WebDavException("HTTP ${resp.code}: ${resp.message}, body=$errBody"))
+                    }
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "put failed for path=$path", e)
+                Result.failure(e.asWebDavError())
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "put failed for path=$path", e)
-            Result.failure(e)
         }
     }
 
@@ -469,20 +486,24 @@ class WebDavClient(
         path: String,
         authHeader: String,
         maxBytes: Long = Long.MAX_VALUE,
-    ): Result<ByteArray> = withContext(Dispatchers.IO) {
-        try {
-            val normalizedBase = baseUrl.trimEnd('/')
-            val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
+    ): Result<ByteArray> = withRetry {
+        withContext(Dispatchers.IO) {
+            try {
+                val normalizedBase = baseUrl.trimEnd('/')
+                val url = if (path.startsWith("/")) "$normalizedBase$path" else "$normalizedBase/$path"
 
-            val request = Request.Builder()
-                .url(url)
-                .header("Authorization", authHeader)
-                .get()
-                .build()
+                val request = Request.Builder()
+                    .url(url)
+                    .header("Authorization", authHeader)
+                    .get()
+                    .build()
 
-            val response = client.newCall(request).execute()
-            response.use { resp ->
-                if (resp.isSuccessful) {
+                client.newCall(request).readCancellable { resp ->
+                    if (!resp.isSuccessful) {
+                        return@readCancellable Result.failure(
+                            WebDavException("HTTP ${resp.code}: ${resp.message}"),
+                        )
+                    }
                     val body = checkNotNull(resp.body) { "服务器没有返回备份内容" }
                     require(body.contentLength() <= maxBytes) { "备份文件过大" }
                     val bytes = body.byteStream().use { input ->
@@ -499,15 +520,46 @@ class WebDavClient(
                         output.toByteArray()
                     }
                     Result.success(bytes)
-                } else {
-                    Result.failure(WebDavException("HTTP ${resp.code}: ${resp.message}"))
                 }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                Log.e(TAG, "get failed for path=$path", e)
+                Result.failure(e.asWebDavError())
             }
-        } catch (e: Exception) {
-            Log.e(TAG, "get failed for path=$path", e)
-            Result.failure(e)
         }
     }
 
-    class WebDavException(message: String) : Exception(message)
+    /**
+     * 网络抖动（连接被重置、超时）在部分 WebDAV 服务端上很常见。
+     * 读操作和幂等写入在 [MAX_NETWORK_RETRIES] 次内退避重试，非 IO 错误立即返回。
+     */
+    private suspend fun <T> withRetry(block: suspend () -> Result<T>): Result<T> {
+        var last: Result<T>? = null
+        for (attempt in 0..MAX_NETWORK_RETRIES) {
+            val result = block()
+            if (result.isSuccess) return result
+            last = result
+            if (!result.exceptionOrNull().isTransientNetworkError() || attempt == MAX_NETWORK_RETRIES) return result
+            delay(RETRY_BASE_DELAY_MS * (attempt + 1))
+        }
+        return requireNotNull(last)
+    }
+
+    /** 映射后的 [WebDavException] 把原始 IOException 放在 cause 里，判断时要顺着 cause 找。 */
+    private fun Throwable?.isTransientNetworkError(): Boolean = when {
+        this == null -> false
+        this is IOException -> true
+        else -> cause.isTransientNetworkError()
+    }
+
+    /** 把底层网络异常换成可读的中文提示，避免界面直接显示 “Connection reset”。 */
+    private fun Exception.asWebDavError(): Exception = when (this) {
+        is SocketTimeoutException -> WebDavException("WebDAV 连接超时，请检查网络后重试", this)
+        is SocketException -> WebDavException("WebDAV 连接被重置，请稍后重试", this)
+        is IOException -> WebDavException("WebDAV 网络异常，请检查网络后重试", this)
+        else -> this
+    }
+
+    class WebDavException(message: String, cause: Throwable? = null) : Exception(message, cause)
 }

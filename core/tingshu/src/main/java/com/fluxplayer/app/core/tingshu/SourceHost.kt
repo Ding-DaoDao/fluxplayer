@@ -106,6 +106,18 @@ object SourceHost {
         return saved
     }
 
+    /**
+     * 导出全部书源配置的明文，供备份使用。
+     * 落盘值是本机 Keystore 加密的，其他设备解不开，因此必须先解密再写入备份。
+     */
+    fun exportConfig(): Map<String, String> = sourceConfig.all.entries.mapNotNull { (key, value) ->
+        if (value !is String) return@mapNotNull null
+        getString(key, null)?.let { key to it }
+    }.toMap()
+
+    /** 恢复书源配置，由 [saveAll] 按本机加密方式重新落盘；只覆盖备份里存在的键。 */
+    fun importConfig(values: Map<String, String>): Boolean = saveAll(values)
+
     /** 加密失败（Keystore 异常）时暂以明文保存：宁可少一层保护，也不能让保存/登录直接失败。 */
     private fun encryptOrPlain(key: String, value: String): String = runCatching {
         SourcePrefsCipher.encrypt(key, value)

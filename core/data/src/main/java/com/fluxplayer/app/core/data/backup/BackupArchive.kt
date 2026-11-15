@@ -4,6 +4,8 @@ import com.fluxplayer.app.core.model.BackupData
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.text.SimpleDateFormat
+import java.util.Locale
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -166,6 +168,28 @@ internal fun isPrunableBackupFileName(name: String): Boolean = PRUNABLE_BACKUP_N
  */
 internal fun backupFileTimestampKey(name: String): String? =
     PRUNABLE_BACKUP_NAME.find(name)?.groupValues?.getOrNull(1)
+
+/** 从文件名解析备份创建时间（毫秒）；不符合命名规则或解析失败时返回 null。 */
+internal fun backupFileTimestampMillis(name: String): Long? {
+    val key = backupFileTimestampKey(name) ?: return null
+    val pattern = if (key.length > 19) "yyyy-MM-dd_HH-mm-ss_SSS" else "yyyy-MM-dd_HH-mm-ss"
+    return runCatching {
+        SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }.parse(key)?.time
+    }.getOrNull()
+}
+
+/**
+ * 备份文件的有效创建时间：取文件名内嵌时间与服务器 lastModified 中较大的一个。
+ * 部分 WebDAV 服务端返回的 lastModified 不可靠，用文件名时间兜底；
+ * 用户手动改名的文件则退回服务器时间。
+ */
+internal fun backupFreshnessMillis(name: String, lastModified: String): Long {
+    val fromName = backupFileTimestampMillis(name) ?: 0
+    val fromServer = runCatching {
+        SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(lastModified)?.time
+    }.getOrNull() ?: 0
+    return maxOf(fromName, fromServer)
+}
 
 internal suspend fun <T> backupResult(block: suspend () -> T): Result<T> = try {
     Result.success(block())

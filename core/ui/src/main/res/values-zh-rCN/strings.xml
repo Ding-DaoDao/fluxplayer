@@ -544,6 +544,9 @@
     <string name="backup_restore_selected_description">勾选的项目将覆盖对应的当前数据，未勾选的项目保持现状。请确认后恢复。</string>
     <string name="backup_restore_app_data">应用设置与听书目录、进度</string>
     <string name="backup_restore_openlist_data">OpenList 配置与数据</string>
+    <string name="backup_restore_playback_data">播放历史与观看进度</string>
+    <string name="backup_restore_search_history">搜索历史</string>
+    <string name="backup_restore_listening_sources">听书书源登录与配置</string>
     <string name="backup_restore_server_settings">备份服务器设置（自动备份恢复后保持关闭）</string>
     <string name="backup_openlist_stopped_hint">恢复 OpenList 数据前，请先在 OpenList 设置中停止本地服务。</string>
     <string name="backup_no_saved_servers">没有已保存的 WebDAV 服务器</string>

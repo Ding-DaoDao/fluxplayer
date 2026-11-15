@@ -550,6 +550,9 @@
     <string name="backup_restore_selected_description">Selected categories replace their current data. Unselected categories stay as they are. Confirm your selection before restoring.</string>
     <string name="backup_restore_app_data">App settings, audiobook library and progress</string>
     <string name="backup_restore_openlist_data">OpenList settings and data</string>
+    <string name="backup_restore_playback_data">Playback history and progress</string>
+    <string name="backup_restore_search_history">Search history</string>
+    <string name="backup_restore_listening_sources">Audiobook source logins and settings</string>
     <string name="backup_restore_server_settings">Backup server settings (automatic backup stays off after restore)</string>
     <string name="backup_openlist_stopped_hint">Stop the local service in OpenList settings before restoring its data.</string>
     <string name="backup_no_saved_servers">No saved WebDAV servers</string>
