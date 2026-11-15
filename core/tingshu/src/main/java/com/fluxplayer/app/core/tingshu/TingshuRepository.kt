@@ -25,6 +25,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -289,47 +290,91 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     suspend fun restoreLibrary(raw: String) = withContext(dispatcher) {
-        val data = JSONObject(raw)
-        require(data.getInt("version") == 1) { "不支持的听书备份版本" }
-        val books = data.getJSONObject("books")
-        // 先校验全部数据，避免损坏的备份写入一部分后才失败。
-        val entries = books.keys().asSequence().map { key ->
-            require(key.matches(Regex("[a-f0-9]{64}"))) { "无效的备份书籍标识" }
-            val book = books.getJSONObject(key)
-            book.getString("sourceId")
-            book.getString("url")
-            book.getString("title")
-            book.getJSONArray("episodes")
-            key to book.toString()
-        }.toList()
-        val library = data.getJSONObject("library")
-        library.keys().asSequence().forEach { key ->
-            if (key.startsWith("progress.") || key.startsWith("chapters.")) JSONObject(library.getString(key))
-        }
-        entries.forEach { (key, value) ->
-            val temporary = File(bookDirectory, "$key.tmp")
-            temporary.writeText(value)
-            check(temporary.renameTo(File(bookDirectory, "$key.json"))) { "恢复书籍目录失败" }
-        }
-        prefs.edit().apply {
-            library.keys().asSequence().forEach { key ->
-                when {
-                    key == "recentBooks" || key.startsWith("progress.") || key.startsWith("chapters.") -> putString(key, library.getString(key))
-                    key.startsWith("playedAt.") -> putLong(key, library.getLong(key))
-                }
+        val backup = ListeningLibraryBackup.parse(raw)
+        val playback = context.getSharedPreferences("tingshu_playback", Context.MODE_PRIVATE)
+        val history = context.getSharedPreferences("listening_home", Context.MODE_PRIVATE)
+        val models = backup.bookModels()
+        val staged = mutableMapOf<String, File>()
+        try {
+            backup.books.forEach { (key, value) ->
+                val temporary = File.createTempFile("restore-$key-", ".tmp", bookDirectory)
+                staged[key] = temporary
+                temporary.writeText(value)
             }
-        }.apply()
-        val playback = data.optJSONObject("playback") ?: JSONObject()
-        context.getSharedPreferences("tingshu_playback", Context.MODE_PRIVATE).edit().apply {
-            playback.keys().asSequence().forEach { key ->
-                when {
-                    key == "speed" -> putFloat(key, playback.getDouble(key).toFloat().coerceIn(0.5f, 4f))
-                    key.endsWith(".intro") || key.endsWith(".outro") -> putInt(key, playback.getInt(key).coerceIn(0, 300))
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            synchronized(progressLock) {
+                val oldFiles = backup.books.keys.associateWith { key -> File(bookDirectory, "$key.json").takeIf { it.exists() }?.readBytes() }
+                val oldLibrary = prefs.all
+                val oldPlayback = playback.all
+                val oldHistory = history.all
+                val historyKeys = backup.recentKeys.flatMap { listOf("restored.$it", "restoreBarrier.$it") }.toSet()
+                fun writePreferences(target: android.content.SharedPreferences, values: Map<String, *>, keys: Set<String>) {
+                    val editor = target.edit()
+                    keys.forEach { key ->
+                        when (val value = values[key]) {
+                            null -> editor.remove(key)
+                            is String -> editor.putString(key, value)
+                            is Long -> editor.putLong(key, value)
+                            is Int -> editor.putInt(key, value)
+                            is Float -> editor.putFloat(key, value)
+                            else -> error("备份偏好类型无效")
+                        }
+                    }
+                    check(editor.commit()) { "恢复收听偏好失败" }
                 }
+                val touchedFiles = mutableListOf<String>()
+                try {
+                    staged.forEach { (key, temporary) ->
+                        check(temporary.renameTo(File(bookDirectory, "$key.json"))) { "恢复书籍目录失败" }
+                        touchedFiles += key
+                    }
+                    writePreferences(prefs, backup.library, backup.library.keys)
+                    writePreferences(playback, backup.playback, backup.playback.keys)
+                    ListeningHistoryReset.restore(context, backup.recentKeys.toSet(), System.currentTimeMillis())
+                } catch (error: Throwable) {
+                    // 回滚逐项尽力执行，某项失败不能阻止其他文件和偏好恢复。
+                    fun rollback(action: () -> Unit) {
+                        try {
+                            action()
+                        } catch (failure: Throwable) {
+                            error.addSuppressed(failure)
+                        }
+                    }
+                    touchedFiles.forEach { key ->
+                        rollback {
+                            val target = File(bookDirectory, "$key.json")
+                            val previous = oldFiles[key]
+                            if (previous == null) {
+                                check(!target.exists() || target.delete()) { "无法回滚书籍文件" }
+                            } else {
+                                val temporary = File.createTempFile("rollback-", ".tmp", bookDirectory)
+                                try {
+                                    temporary.writeBytes(previous)
+                                    check(temporary.renameTo(target)) { "无法回滚书籍文件" }
+                                } finally {
+                                    temporary.delete()
+                                }
+                            }
+                        }
+                    }
+                    rollback { writePreferences(prefs, oldLibrary, backup.library.keys) }
+                    rollback { writePreferences(playback, oldPlayback, backup.playback.keys) }
+                    rollback { writePreferences(history, oldHistory, historyKeys) }
+                    throw error
+                }
+                // 只有提交成功后才发布恢复结果，全程不挂起，避免取消留下半更新的界面。
+                val books = if ("recentBooks" in backup.library) {
+                    backup.recentKeys.distinct().take(20).map { checkNotNull(models[it]) }
+                } else {
+                    _recentBooks.value.map { models[it.key] ?: it }
+                }
+                _progresses.value = books.mapNotNull { item -> readProgress(item.key)?.let { item.key to it } }.toMap()
+                _recentBooks.value = books
+                ListeningHistoryReset.notifyChanged()
             }
-        }.apply()
-        _recentBooks.value = readRecentKeys().mapNotNull { runCatching { book(it) }.getOrNull() }
-        _progresses.value = _recentBooks.value.mapNotNull { book -> readProgress(book.key)?.let { book.key to it } }.toMap()
+        } finally {
+            staged.values.forEach { it.delete() }
+        }
     }
 
     suspend fun resolve(book: ListeningBook, index: Int): ListeningResource = withContext(dispatcher) {
@@ -396,8 +441,12 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun playbackHeaders(sourceId: String, url: String): Map<String, String> = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) emptyMap() else (source(sourceId) as? AudioUrlExtraHeaders)?.headers(url).orEmpty()
+    suspend fun playbackHeaders(sourceId: String, url: String): Map<String, String> {
+        // JDR 已随音频资源返回请求头，分片请求不必排队等待其他书源的同步网络调用。
+        if (jdr.handles(sourceId)) return emptyMap()
+        return withContext(dispatcher) {
+            (source(sourceId) as? AudioUrlExtraHeaders)?.headers(url).orEmpty()
+        }
     }
 
     fun lastPlayedAt(key: String): Long = prefs.getLong("playedAt.$key", 0L)
@@ -809,6 +858,10 @@ class TingshuRepository private constructor(private val context: Context) {
 
     companion object {
         private val NETDISK_COVER_PACKAGES = setOf("sources_by_aliyun", "sources_by_cloud189", "sources_by_quark", "sources_by_yun139", "sources_by_pan123")
+
+        fun validateLibraryBackup(raw: String) {
+            ListeningLibraryBackup.parse(raw)
+        }
 
         private const val MAX_JAR_SIZE = 20L * 1024 * 1024
 

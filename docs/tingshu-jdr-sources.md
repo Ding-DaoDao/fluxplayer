@@ -171,3 +171,9 @@ JAR 和 JDR 的操作失败会在当前列表、配置面板、播放确认窗�
 - 普通音频/HLS 的请求头、完整下载、离线读取和清理测试：`./gradlew :feature:tingshu:connectedDebugAndroidTest`。
 
 后两项需要 Android 设备或模拟器；编译测试 APK 不等于执行设备测试。
+
+## 浏览排序协议
+
+普通 `browse` 能力仅表示可以浏览目录，App 不会改写这类源的 `directoryId`。排序按钮对当前已加载的书籍做本地排序；未声明服务端排序的源不保证跨页全局顺序。
+
+支持跨页排序的源可在对应 source 的 `capabilities` 中额外声明 `browse-sort`。声明后，App 使用 `sort:<field>:<order>~<真实目录 ID>` 传入 `directoryId`：`field` 为 `name`、`time` 或 `size`，`order` 为 `asc` 或 `desc`。脚本必须拆出真实目录并在第一页、后续分页和子目录中应用同一排序；真实目录为空时沿用源配置的初始目录。选择默认顺序时恢复原始目录 ID。既有 JAR 网盘源仍使用其原有 `sortMode` 配置协议。

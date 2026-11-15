@@ -4,10 +4,14 @@ package com.fluxplayer.app.core.tingshu
 data class ListeningHistoryVisibility(
     val removedAt: Map<String, Long> = emptyMap(),
     val clearedAt: Long = -1L,
+    val restoredAt: Map<String, Long> = emptyMap(),
 ) {
-    fun contains(key: String, playedAt: Long): Boolean = playedAt > maxOf(clearedAt, removedAt[key] ?: -1L)
+    fun contains(key: String, playedAt: Long): Boolean {
+        val cutoff = maxOf(clearedAt, removedAt[key] ?: -1L)
+        return playedAt > cutoff || (restoredAt[key] ?: -1L) > cutoff
+    }
 
-    fun remove(key: String, now: Long) = copy(removedAt = removedAt + (key to now))
+    fun remove(key: String, now: Long) = copy(removedAt = removedAt + (key to now), restoredAt = restoredAt - key)
 
     fun clear(now: Long) = ListeningHistoryVisibility(clearedAt = now)
 }

@@ -46,9 +46,11 @@ fun AppListeningCacheSettings() {
     val coverLimit by BookCoverCache.capacity(context).collectAsStateWithLifecycle()
     val activeCoverLimit = remember(context) { BookCoverCache.activeCapacity(context) }
     var coverBytes by remember { mutableStateOf(0L) }
+    var restoredCoverBytes by remember { mutableStateOf(0L) }
     LaunchedEffect(context) {
         while (true) {
             coverBytes = BookCoverCache.size(context)
+            restoredCoverBytes = withContext(Dispatchers.IO) { com.fluxplayer.app.core.tingshu.ListeningCoverStore.restoredSize(context) }
             offlineBytes = withContext(Dispatchers.IO) { downloads.reservedBytes() }
             streamBytes = withContext(Dispatchers.IO) { ListeningStreamCache.size(context) }
             delay(1500)
@@ -76,6 +78,7 @@ fun AppListeningCacheSettings() {
         error?.let { SourceErrorNotice(it, onDismiss = { error = null }) }
         SourceConfigSwitch("自动缓存封面\n已缓存的封面可直接显示，减少网盘请求。", coverEnabled, !busy) { BookCoverCache.setEnabled(context, it) }
         Text("封面缓存：${coverBytes / (1024 * 1024)} MB / ${cacheCapacityLabel(activeCoverLimit)}", style = FluxTheme.typography.titleMedium)
+        Text("备份恢复封面：${restoredCoverBytes / (1024 * 1024)} MB / 24 MB。超出时清理较早恢复的图片，清除封面缓存也会一并移除。", style = FluxTheme.typography.bodySmall)
         LinearProgressIndicator(progress = { (coverBytes.toFloat() / activeCoverLimit).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             BookCoverCache.capacityOptions.forEach { bytes ->
@@ -96,6 +99,7 @@ fun AppListeningCacheSettings() {
             operation {
                 BookCoverCache.clear(context)
                 coverBytes = 0
+                restoredCoverBytes = 0
             }
         }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("清除封面缓存") }
         Text("清理缓存会保留账号、书库和收听进度。", style = FluxTheme.typography.bodySmall, color = FluxTheme.colorScheme.onSurfaceVariant)

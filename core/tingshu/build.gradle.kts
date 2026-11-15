@@ -45,6 +45,7 @@ dependencies {
     api(project(":core:jdr-engine"))
     implementation(libs.kotlinx.serialization.json)
     testImplementation(libs.junit4)
+    testImplementation(libs.okhttp.mockwebserver)
     androidTestImplementation(libs.androidx.test.ext)
     androidTestImplementation(libs.androidx.test.espresso.core)
     androidTestImplementation(libs.okhttp.mockwebserver)

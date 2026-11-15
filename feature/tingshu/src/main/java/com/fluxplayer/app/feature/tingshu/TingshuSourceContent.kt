@@ -74,7 +74,7 @@ fun TingshuSourceContent(
     val state by viewModel.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
     // 待确认播放的书源书籍：点击书籍先弹确认窗；弹窗打开时后台预解析详情以显示集数
-    var pendingBook by remember(state.source?.id) { mutableStateOf<Book?>(null) }
+    val pendingBook = state.pendingBook
     val pendingDetail = state.pendingDetail
     var searchText by remember(state.source?.id) { mutableStateOf("") }
 
@@ -99,11 +99,9 @@ fun TingshuSourceContent(
                 { SourceErrorNotice(message, onRetry = { viewModel.resolvePending(target) }) }
             },
             onDismiss = {
-                pendingBook = null
                 viewModel.consumePendingDetail()
             },
             onPlay = {
-                pendingBook = null
                 viewModel.consumePendingDetail()
                 if (resolved != null) {
                     playBook(context, viewModel.repository, resolved)
@@ -257,7 +255,6 @@ fun TingshuSourceContent(
                                     onClick = {
                                         if (!state.loading) {
                                             viewModel.resolvePending(book)
-                                            pendingBook = book
                                         }
                                     },
                                 )
@@ -274,7 +271,6 @@ fun TingshuSourceContent(
                             onClick = {
                                 if (!state.loading) {
                                     viewModel.resolvePending(book)
-                                    pendingBook = book
                                 }
                             },
                         )
@@ -344,12 +340,14 @@ fun TingshuSourceContent(
 private fun playBook(context: android.content.Context, repository: TingshuRepository, book: ListeningBook) {
     if (book.episodes.isEmpty()) return
     val progress = repository.progress(book.key)
-    val index = book.episodes.indexOfFirst { it.url == progress.episodeUrl }.coerceAtLeast(0)
+    val savedIndex = book.episodes.indexOfFirst { it.url == progress.episodeUrl }
+    val index = savedIndex.coerceAtLeast(0)
     context.startActivity(
         Intent(context, TingshuPlayerActivity::class.java)
             .putExtra("book", book.key)
             .putExtra("index", index)
-            .putExtra("position", progress.position),
+            .putExtra("episode_url", book.episodes.getOrNull(index)?.url)
+            .putExtra("position", resumePosition(savedIndex, progress.position)),
     )
 }
 
@@ -417,15 +415,25 @@ private fun SourceSortButton(current: BookSortMode, onSelect: (BookSortMode) -> 
  * 注意：网盘里的"书"通常是文件夹，接口给的 size 多为 0，
  * 所以「大小」这两项实际只对散落的单音频书有效——网盘网页版对文件夹也只显示 "-"。
  */
-private fun List<Book>.sortedForDisplay(mode: BookSortMode): List<Book> = when (mode) {
+internal fun List<Book>.sortedForDisplay(mode: BookSortMode): List<Book> = when (mode) {
     BookSortMode.DEFAULT -> this
     BookSortMode.NAME_ASC -> sortedWith(compareBy(NaturalOrder.fileNameComparator) { it.title })
     BookSortMode.NAME_DESC -> sortedWith(compareByDescending(NaturalOrder.fileNameComparator) { it.title })
-    BookSortMode.NEWEST -> sortedByDescending { it.jdrSortValue("sortTime") }
-    BookSortMode.OLDEST -> sortedBy { it.jdrSortValue("sortTime") }
-    BookSortMode.LARGEST -> sortedByDescending { it.jdrSortValue("sortSize") }
-    BookSortMode.SMALLEST -> sortedBy { it.jdrSortValue("sortSize") }
+    else -> {
+        val key = if (mode == BookSortMode.NEWEST || mode == BookSortMode.OLDEST) "sortTime" else "sortSize"
+        // 每本书只解析一次，避免比较器对同一本书反复解析 JSON。
+        val keyed = map { it to it.jdrSortValue(key) }
+        val sorted = if (mode == BookSortMode.NEWEST || mode == BookSortMode.LARGEST) {
+            keyed.sortedByDescending { it.second }
+        } else {
+            keyed.sortedBy { it.second }
+        }
+        sorted.map { it.first }
+    }
 }
+
+/** 原章节消失后回到首章时，不能把旧章节的时间套到首章。 */
+internal fun resumePosition(savedIndex: Int, position: Long): Long = if (savedIndex < 0) 0 else position.coerceAtLeast(0L)
 
 /**
  * 从 jdrExtras 里取排序元数据；源未提供时返回 0。

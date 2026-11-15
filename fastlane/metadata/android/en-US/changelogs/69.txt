@@ -1,0 +1,6 @@
+Improved audiobook chapter switching, playback recovery and sleep timer progress.
+Fixed source sorting, navigation, login drafts and playback confirmation after rotation.
+Validated audiobook backups before restore and improved recovery of listening history.
+Improved offline download checks and restored cover storage management.
+Remembered video playback speed globally and improved playback persistence.
+Refined interface interactions, glass themes and settings behavior.

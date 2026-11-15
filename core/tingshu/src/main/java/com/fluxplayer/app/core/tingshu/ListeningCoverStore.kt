@@ -31,7 +31,8 @@ object ListeningCoverStore {
     val cacheLimits = listOf(256L, 512L, 1024L, 2048L, 4096L).map { it * 1024 * 1024 }
     private var limitState: MutableStateFlow<Long>? = null
     private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
-    private const val MAX_BACKUP_BYTES = 24 * 1024 * 1024
+    const val RESTORED_LIMIT_BYTES = 24L * 1024 * 1024
+    private const val MAX_BACKUP_BYTES = RESTORED_LIMIT_BYTES
     private var cache: DiskCache? = null
     private val revisions = MutableStateFlow(0L)
     val revision = revisions.asStateFlow()
@@ -62,6 +63,13 @@ object ListeningCoverStore {
 
     fun restoredFile(context: Context, sourceId: String, url: String): File? =
         context.filesDir.resolve("listening-cover-backups").resolve(fileName(sourceId, url)).takeIf { it.isFile && it.length() > 0 }
+
+    fun restoredSize(context: Context): Long = RestoredCoverFiles.size(context.filesDir.resolve("listening-cover-backups"))
+
+    fun clearRestored(context: Context) {
+        RestoredCoverFiles.clear(context.filesDir.resolve("listening-cover-backups"))
+        revisions.value += 1
+    }
 
     suspend fun export(context: Context, library: String?, repository: TingshuRepository): ListeningCoverExport = withContext(Dispatchers.IO) {
         if (library == null) return@withContext ListeningCoverExport(emptyMap(), emptyList())
@@ -142,7 +150,7 @@ object ListeningCoverStore {
     }
 
     fun validateName(name: String) {
-        require(name.matches(Regex("[a-f0-9]{64}\\.img"))) { "备份封面文件名无效" }
+        RestoredCoverFiles.validateName(name)
     }
 
     suspend fun restore(context: Context, files: Map<String, ByteArray>) = withContext(Dispatchers.IO) {
@@ -154,18 +162,7 @@ object ListeningCoverStore {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
             require(bounds.outWidth > 0 && bounds.outHeight > 0) { "备份封面不是有效图片" }
         }
-        val directory = context.filesDir.resolve("listening-cover-backups")
-        check(directory.isDirectory || directory.mkdirs()) { "无法创建封面目录" }
-        files.forEach { (name, bytes) ->
-            val target = directory.resolve(name)
-            val temporary = File.createTempFile("cover-", ".tmp", directory)
-            try {
-                temporary.writeBytes(bytes)
-                check(temporary.renameTo(target)) { "恢复封面失败" }
-            } finally {
-                temporary.delete()
-            }
-        }
+        RestoredCoverFiles.restore(context.filesDir.resolve("listening-cover-backups"), files, RESTORED_LIMIT_BYTES)
         revisions.value += 1
     }
 

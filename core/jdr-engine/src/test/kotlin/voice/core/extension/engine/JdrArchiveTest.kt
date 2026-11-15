@@ -122,6 +122,22 @@ class JdrArchiveTest {
     }
 
     @Test
+    fun acceptsExplicitBrowseSorting() {
+        val sources = """[{"id":"demo","name":"测试","script":"demo.js","capabilities":["browse","browse-sort"]}]"""
+        val archive = JdrArchive.parse(zip("manifest.json" to validManifest(sources), "demo.js" to demoScript))
+        assertTrue("browse-sort" in archive.manifest.sources.single().capabilities)
+    }
+
+    @Test
+    fun rejectsSortingWithoutBrowsing() {
+        val sources = """[{"id":"demo","name":"测试","script":"demo.js","capabilities":["browse-sort"]}]"""
+        val error = assertFailsWith<JdrFormatException> {
+            JdrArchive.parse(zip("manifest.json" to validManifest(sources), "demo.js" to demoScript))
+        }
+        assertTrue(error.message!!.contains("同时声明 browse"))
+    }
+
+    @Test
     fun rejectsUnknownCapability() {
         val sources = """[{"id":"a","name":"A","script":"a.js","capabilities":["magic"]}]"""
         val e = assertFailsWith<JdrFormatException> {

@@ -122,16 +122,18 @@ fun ListeningLibraryHome(
     var historyClearing by remember { mutableStateOf(false) }
     val preferences = remember { context.getSharedPreferences("listening_home", android.content.Context.MODE_PRIVATE) }
     var grid by rememberSaveable { mutableStateOf(preferences.getBoolean("grid", true)) }
-    var historyVisibility by remember {
-        mutableStateOf(
-            ListeningHistoryVisibility(
-                removedAt = preferences.all.mapNotNull { (key, value) ->
-                    if (key.startsWith("removed.") && value is Long) key.removePrefix("removed.") to value else null
-                }.toMap(),
-                clearedAt = preferences.getLong("historyClearedAt", -1L),
-            ),
-        )
-    }
+    val historyRevision by com.fluxplayer.app.core.common.ListeningHistoryReset.revision.collectAsStateWithLifecycle()
+    fun readHistoryVisibility(): ListeningHistoryVisibility = ListeningHistoryVisibility(
+        removedAt = preferences.all.mapNotNull { (key, value) ->
+            if (key.startsWith("removed.") && value is Long) key.removePrefix("removed.") to value else null
+        }.toMap(),
+        clearedAt = preferences.getLong("historyClearedAt", -1L),
+        restoredAt = preferences.all.mapNotNull { (key, value) ->
+            if (key.startsWith("restored.") && value is Long) key.removePrefix("restored.") to value else null
+        }.toMap(),
+    )
+    var historyVisibility by remember { mutableStateOf(readHistoryVisibility()) }
+    LaunchedEffect(historyRevision) { historyVisibility = readHistoryVisibility() }
     var removingBook by remember { mutableStateOf<ListeningBook?>(null) }
     var clearingHistory by remember { mutableStateOf(false) }
     if (removingBook != null || clearingHistory) {
@@ -204,15 +206,17 @@ fun ListeningLibraryHome(
             }
         } else {
             val saved = repository.progress(source.key)
-            val index = source.episodes.indexOfFirst { it.url == saved.episodeUrl }.coerceAtLeast(0)
+            val savedIndex = source.episodes.indexOfFirst { it.url == saved.episodeUrl }
+            val index = savedIndex.coerceAtLeast(0)
             backgroundPlayer.start(
                 context,
                 ComponentName(context, TingshuPlaybackService::class.java),
                 androidx.media3.session.SessionCommand(ListeningPlayback.SELECT, android.os.Bundle.EMPTY),
                 android.os.Bundle().apply {
                     putString("book", source.key)
+                    putString("episode_url", source.episodes.getOrNull(index)?.url)
                     putInt("index", index)
-                    putLong("position", saved.position.coerceAtLeast(0L))
+                    putLong("position", resumePosition(savedIndex, saved.position))
                 },
                 selectedBook = source,
             )
@@ -336,7 +340,9 @@ fun ListeningLibraryHome(
                         )
                         HomeBannerMode.Resume -> entry?.let { saved ->
                             val progress = saved.progress
-                            val index = saved.book.episodes.indexOfFirst { it.url == progress?.episodeUrl }.coerceAtLeast(0)
+                            val savedIndex = saved.book.episodes.indexOfFirst { it.url == progress?.episodeUrl }
+                            val index = savedIndex.coerceAtLeast(0)
+                            val position = resumePosition(savedIndex, progress?.position ?: 0L)
                             if (saved.localBook != null) {
                                 saved.localBook.chapters.getOrNull(index)?.let { chapter ->
                                     context.startActivity(
@@ -345,7 +351,7 @@ fun ListeningLibraryHome(
                                             data = chapter.uri
                                             putExtra("audio_only", true)
                                             putExtra("cover_uri", saved.localBook.coverUri?.toString())
-                                            putExtra("start_position_ms", progress?.position ?: 0L)
+                                            putExtra("start_position_ms", position)
                                         },
                                     )
                                 }
@@ -353,7 +359,8 @@ fun ListeningLibraryHome(
                                 context.startActivity(
                                     Intent(context, TingshuPlayerActivity::class.java)
                                         .putExtra("book", saved.book.key).putExtra("index", index)
-                                        .putExtra("position", progress?.position ?: 0L),
+                                        .putExtra("episode_url", saved.book.episodes.getOrNull(index)?.url)
+                                        .putExtra("position", position),
                                 )
                             }
                         }

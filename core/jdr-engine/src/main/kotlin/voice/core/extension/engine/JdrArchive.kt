@@ -78,7 +78,7 @@ public class JdrArchive private constructor(
         private val MANIFEST_ID_REGEX = Regex("^[a-z0-9][a-z0-9._-]{1,63}$")
         private val SOURCE_ID_REGEX = Regex("^[a-z0-9][a-z0-9_-]{0,63}$")
         private val KNOWN_CAPABILITIES =
-            setOf(ExtensionSourceMeta.CAP_SEARCH, ExtensionSourceMeta.CAP_CHAPTERS, ExtensionSourceMeta.CAP_AUDIO, "login", "browse", "config", "cover")
+            setOf(ExtensionSourceMeta.CAP_SEARCH, ExtensionSourceMeta.CAP_CHAPTERS, ExtensionSourceMeta.CAP_AUDIO, "login", "browse", "browse-sort", "config", "cover")
 
         private val json = Json { ignoreUnknownKeys = true }
 
@@ -171,6 +171,9 @@ public class JdrArchive private constructor(
                 if (source.name.isBlank()) throw JdrFormatException("源 ${source.id} 的 name 不能为空")
                 if (source.script.isBlank()) throw JdrFormatException("源 ${source.id} 的 script 不能为空")
                 SourceFeatures.validateSettings(source.declaredSettings(), "browse" in source.capabilities)
+                if ("browse-sort" in source.capabilities && "browse" !in source.capabilities) {
+                    throw JdrFormatException("源 ${source.id} 的 browse-sort 能力需要同时声明 browse")
+                }
                 val unknown = source.capabilities - KNOWN_CAPABILITIES
                 if (unknown.isNotEmpty()) {
                     throw JdrFormatException("源 ${source.id} 含未知能力: $unknown")

@@ -99,6 +99,7 @@ class BackupManager @Inject constructor(
             BackupArchiveCodec.validate(backup)
             if ("openlist_config" !in ignoreList && archive.openListFiles.isNotEmpty()) requireOpenListStopped()
             if ("app_preferences" !in ignoreList) {
+                backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
                 com.fluxplayer.app.core.tingshu.ListeningCoverStore.restore(context, archive.coverFiles)
                 backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
                 audiobookProgressRepository.restore(backup.appPreferences)

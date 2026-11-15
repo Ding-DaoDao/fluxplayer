@@ -47,7 +47,10 @@ class TingshuPlaybackTest {
     @Test
     fun onlineNotificationUsesSystemStyleWithSingleChapterButtonPair() = checkPlayback(false, notificationOnly = true)
 
-    private fun checkPlayback(firstPlayOnly: Boolean, interruptionsOnly: Boolean = false, episodeTimerOnly: Boolean = false, notificationOnly: Boolean = false) = runBlocking {
+    @Test
+    fun naturalChapterTimerReplayKeepsCompletedChapterProgress() = checkPlayback(false, naturalSleepReplayOnly = true)
+
+    private fun checkPlayback(firstPlayOnly: Boolean, interruptionsOnly: Boolean = false, episodeTimerOnly: Boolean = false, notificationOnly: Boolean = false, naturalSleepReplayOnly: Boolean = false) = runBlocking {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         ListeningDownloads(context).clear()
@@ -107,6 +110,24 @@ class TingshuPlaybackTest {
             }
             val connected = future.get(10, TimeUnit.SECONDS)
             controller = connected
+            if (naturalSleepReplayOnly) {
+                instrumentation.runOnMainSync {
+                    connected.sendCustomCommand(SessionCommand(ListeningPlayback.SKIP, Bundle.EMPTY), Bundle.EMPTY)
+                    connected.sendCustomCommand(SessionCommand(ListeningPlayback.SLEEP, Bundle.EMPTY), Bundle().apply { putInt("episodes", 1) })
+                    connected.setPlaybackSpeed(4f)
+                    connected.seekTo(28_000)
+                }
+                awaitState { !it.playWhenReady && it.index == 0 && it.sleepEpisodes == 0 && it.position >= 29_000 }
+                assertTrue(repository.chapterProgress(book).getValue(0).first >= 29_000)
+                // 首页与中央按钮在已结束状态都会先回到默认位置，再发出播放指令。
+                instrumentation.runOnMainSync {
+                    connected.seekToDefaultPosition()
+                    connected.play()
+                }
+                awaitState { it.playing && it.index == 1 }
+                assertTrue("继续下一章不能清零刚听完章节的进度", repository.chapterProgress(book).getValue(0).first >= 29_000)
+                return@runBlocking
+            }
             if (notificationOnly) {
                 val manager = context.getSystemService(android.app.NotificationManager::class.java)
                 withTimeout(10_000) {

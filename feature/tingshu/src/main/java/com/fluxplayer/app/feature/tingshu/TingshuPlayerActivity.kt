@@ -30,6 +30,7 @@ class TingshuPlayerActivity : ComponentActivity() {
     private var requestedBook: String? = null
     private var requestedIndex = 0
     private var requestedPosition = 0L
+    private var requestedEpisodeUrl: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -40,6 +41,7 @@ class TingshuPlayerActivity : ComponentActivity() {
         requestedBook = savedInstanceState?.getString("book") ?: intent.getStringExtra("book")
         requestedIndex = savedInstanceState?.getInt("index") ?: intent.getIntExtra("index", 0)
         requestedPosition = savedInstanceState?.getLong("position") ?: intent.getLongExtra("position", 0)
+        requestedEpisodeUrl = savedInstanceState?.getString("episode_url") ?: intent.getStringExtra("episode_url")
         selectionSent = savedInstanceState != null && ListeningPlayback.state.value.book != null
         setContent {
             val state by ListeningPlayback.state.collectAsStateWithLifecycle()
@@ -68,7 +70,7 @@ class TingshuPlayerActivity : ComponentActivity() {
             LaunchedEffect(controller) {
                 val connected = controller ?: return@LaunchedEffect
                 if (!selectionSent && requestedBook != null && (!intent.getBooleanExtra("reopen", false) || ListeningPlayback.state.value.book == null)) {
-                    select(connected, requestedBook!!, requestedIndex, requestedPosition)
+                    select(connected, requestedBook!!, requestedIndex, requestedPosition, requestedEpisodeUrl)
                     selectionSent = true
                 }
             }
@@ -108,7 +110,7 @@ class TingshuPlayerActivity : ComponentActivity() {
                                 },
                             )
                         },
-                        onSelectChapter = { index -> select(connected, book.key, index, 0) },
+                        onSelectChapter = { index -> select(connected, book.key, index, 0, book.episodes.getOrNull(index)?.url) },
                         sleepState = com.fluxplayer.app.feature.player.service.AudioSleepTimer.State(
                             remainingSeconds = state.sleepSeconds.toInt(),
                             remainingEpisodes = state.sleepEpisodes,
@@ -134,9 +136,9 @@ class TingshuPlayerActivity : ComponentActivity() {
                         directoryMessage = state.directoryMessage,
                         playbackError = state.error,
                         playbackErrorContent = state.error?.let { error ->
-                            { SourceErrorNotice(error, onRetry = { select(connected, book.key, state.index, state.position) }) }
+                            { SourceErrorNotice(error, onRetry = { select(connected, book.key, state.index, state.position, book.episodes.getOrNull(state.index)?.url) }) }
                         },
-                        onRetry = { select(connected, book.key, state.index, state.position) },
+                        onRetry = { select(connected, book.key, state.index, state.position, book.episodes.getOrNull(state.index)?.url) },
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -148,6 +150,7 @@ class TingshuPlayerActivity : ComponentActivity() {
         val state = ListeningPlayback.state.value
         outState.putString("book", state.book?.key ?: requestedBook)
         outState.putInt("index", if (state.book != null) state.index else requestedIndex)
+        outState.putString("episode_url", state.book?.episodes?.getOrNull(state.index)?.url ?: requestedEpisodeUrl)
         outState.putLong("position", if (state.book != null) state.position else requestedPosition)
         super.onSaveInstanceState(outState)
     }
@@ -158,11 +161,12 @@ class TingshuPlayerActivity : ComponentActivity() {
         setIntent(intent)
     }
 
-    private fun select(controller: MediaController, book: String, index: Int, position: Long) {
+    private fun select(controller: MediaController, book: String, index: Int, position: Long, episodeUrl: String?) {
         controller.sendCustomCommand(
             SessionCommand(ListeningPlayback.SELECT, Bundle.EMPTY),
             Bundle().apply {
                 putString("book", book)
+                putString("episode_url", episodeUrl)
                 putInt("index", index)
                 putLong("position", position)
             },

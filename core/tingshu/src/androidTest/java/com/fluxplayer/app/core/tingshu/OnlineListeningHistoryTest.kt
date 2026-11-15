@@ -19,6 +19,40 @@ import org.junit.Test
 
 class OnlineListeningHistoryTest {
     @Test
+    fun jdrPlaybackHeadersDoNotWaitForBlockedSourceLoading() = runBlocking {
+        val base = InstrumentationRegistry.getInstrumentation().targetContext
+        val id = UUID.randomUUID().toString()
+        val directory = File(base.cacheDir, "playback-headers-$id").apply { mkdirs() }
+        val preferences = base.getSharedPreferences("playback-headers-$id", Context.MODE_PRIVATE)
+        val loadingSources = CountDownLatch(1)
+        val releaseSources = CountDownLatch(1)
+        val gatedPreferences = object : SharedPreferences by preferences {
+            override fun getString(key: String?, defValue: String?): String? {
+                if (key == "packages") {
+                    loadingSources.countDown()
+                    check(releaseSources.await(5, TimeUnit.SECONDS)) { "测试书源加载未释放" }
+                }
+                return preferences.getString(key, defValue)
+            }
+        }
+        val context = object : ContextWrapper(base) {
+            override fun getFilesDir() = directory
+            override fun getSharedPreferences(name: String?, mode: Int) = if (name == "tingshu_library") gatedPreferences else super.getSharedPreferences(name, mode)
+        }
+        val constructor = TingshuRepository::class.java.getDeclaredConstructor(Context::class.java).apply { isAccessible = true }
+        try {
+            val repository = constructor.newInstance(context)
+            assertTrue(loadingSources.await(3, TimeUnit.SECONDS))
+            // 即使书源队列被占用，JDR 分片仍直接使用解析结果中的请求头。
+            withTimeout(1_000) {
+                assertTrue(repository.playbackHeaders("jdr:header-test", "https://example.com/segment.ts").isEmpty())
+            }
+        } finally {
+            releaseSources.countDown()
+        }
+    }
+
+    @Test
     fun historyAndProgressRestoreBeforeSourcesLoadAndSurviveUnavailableSources() = runBlocking {
         val base = InstrumentationRegistry.getInstrumentation().targetContext
         val id = UUID.randomUUID().toString()

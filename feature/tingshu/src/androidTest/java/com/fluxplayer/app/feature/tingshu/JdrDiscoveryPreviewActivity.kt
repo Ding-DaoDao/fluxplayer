@@ -22,7 +22,9 @@ class JdrDiscoveryPreviewActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         model = ViewModelProvider(this)[TingshuViewModel::class.java]
-        model.repository.sources.value.firstOrNull { it.id == "jdr:bilibili" }?.let(model::open)
+        if (model.state.value.source == null) {
+            model.repository.sources.value.firstOrNull { it.id == "jdr:bilibili" }?.let(model::open)
+        }
         setContent {
             AudioPlayerTheme {
                 Surface(Modifier.fillMaxSize()) {

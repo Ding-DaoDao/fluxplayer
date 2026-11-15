@@ -202,7 +202,7 @@ fun TingshuSourceConfigPanel(
             error = state.error,
             message = state.configMessage,
             onRetry = viewModel::retry,
-            onWebLogin = { viewModel.startWebLogin(active) },
+            onWebLogin = { values -> viewModel.startWebLogin(active, values) },
             canWebLogin = state.webLoginAvailable,
         )
     }
@@ -263,7 +263,7 @@ private fun SourceConfigDialog(
     error: String?,
     message: String?,
     onRetry: () -> Unit,
-    onWebLogin: () -> Unit,
+    onWebLogin: (Map<String, String>) -> Unit,
     canWebLogin: Boolean,
 ) {
     var values by remember(sourceId, items, revision) {
@@ -294,7 +294,7 @@ private fun SourceConfigDialog(
         message?.let { SourceStatusCard("书源提示", it) }
         if (items.isEmpty() && !busy && error == null) Text("该书源没有配置项", color = FluxTheme.colorScheme.onSurfaceVariant)
         if (canWebLogin) {
-            OutlinedButton(onClick = onWebLogin, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("打开网页登录") }
+            OutlinedButton(onClick = { onWebLogin(values) }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("打开网页登录") }
         }
         items.forEach { item ->
             val value = values[item.key].orEmpty()

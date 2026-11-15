@@ -54,6 +54,7 @@ object BookCoverCache {
 
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
         disk(context).clear()
+        com.fluxplayer.app.core.tingshu.ListeningCoverStore.clearRestored(context)
         synchronized(this@BookCoverCache) { loaders.values.forEach { it.memoryCache?.clear() } }
     }
 }
