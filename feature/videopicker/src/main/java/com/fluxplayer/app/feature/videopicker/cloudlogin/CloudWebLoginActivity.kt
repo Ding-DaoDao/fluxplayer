@@ -14,7 +14,6 @@ import android.view.ViewGroup
 import android.webkit.*
 import com.fluxplayer.app.core.ui.components.CloudLoginChrome
 import android.widget.LinearLayout
-import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -42,7 +41,7 @@ class CloudWebLoginActivity : ComponentActivity() {
     private lateinit var provider: String
     private lateinit var body: LinearLayout
     private lateinit var status: TextView
-    private lateinit var progress: ProgressBar
+    private lateinit var loading: View
     private var web: WebView? = null
     private var completed = false
     private var resumed = false
@@ -72,7 +71,7 @@ class CloudWebLoginActivity : ComponentActivity() {
         )
         body = chrome
         status = chrome.status
-        progress = chrome.progress
+        loading = chrome.loading
         setContentView(body)
         ViewCompat.setOnApplyWindowInsetsListener(body) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
@@ -109,13 +108,13 @@ class CloudWebLoginActivity : ComponentActivity() {
     private fun createWebView(initial: Boolean) {
         if (completed) return
         val view = try { WebView(this) } catch (error: RuntimeException) {
-            progress.visibility = View.INVISIBLE
+            loading.visibility = View.INVISIBLE
             status.text = "无法启动系统网页登录组件，可以返回浏览后重试。"
             return
         }
         web = view
         pageReady = false
-        progress.visibility = View.VISIBLE
+        loading.visibility = View.VISIBLE
         view.visibility = View.INVISIBLE
         view.setBackgroundColor(Color.WHITE)
         view.settings.apply {
@@ -155,7 +154,7 @@ class CloudWebLoginActivity : ComponentActivity() {
             override fun onPageStarted(view: WebView, url: String, favicon: android.graphics.Bitmap?) {
                 if (web !== view || completed) return
                 pageReady = false
-                progress.visibility = View.VISIBLE
+                loading.visibility = View.VISIBLE
                 status.text = "正在加载官网登录页面…"
             }
             override fun onPageCommitVisible(view: WebView, url: String) { showPage(view, url) }
@@ -163,7 +162,7 @@ class CloudWebLoginActivity : ComponentActivity() {
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (web === view && request.isForMainFrame && !completed) {
                     view.visibility = View.VISIBLE
-                    progress.visibility = View.INVISIBLE
+                    loading.visibility = View.INVISIBLE
                     status.text = "官网登录页面加载失败，可以重新加载或返回浏览。"
                 }
             }
@@ -172,7 +171,7 @@ class CloudWebLoginActivity : ComponentActivity() {
                 if (web === view) {
                     releaseWebView()
                     if (!completed && !isFinishing) {
-                        progress.visibility = View.INVISIBLE
+                        loading.visibility = View.INVISIBLE
                         status.text = "登录网页渲染已中断，请重新加载登录页。"
                     }
                 }
@@ -186,7 +185,7 @@ class CloudWebLoginActivity : ComponentActivity() {
     private fun showPage(view: WebView, url: String) {
         if (web !== view || completed || CloudLoginPages.isBootstrap(url)) return
         view.visibility = View.VISIBLE
-        progress.visibility = View.INVISIBLE
+        loading.visibility = View.INVISIBLE
         status.text = "请在官网页面完成登录，成功后自动返回。"
         pageReady = CloudLoginPages.trusted(provider, url)
     }

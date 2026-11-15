@@ -225,7 +225,7 @@ class SourceLoginActivity : ComponentActivity() {
                         AliyunWebLogin.isLoginUrl(url) -> "完成网页登录后会自动获取凭证并返回。"
                         else -> "登录后，请在右上角更多选项中选择完成登录。"
                     }
-                    chrome.progress.visibility = if (loading) View.VISIBLE else View.INVISIBLE
+                    chrome.loading.visibility = if (loading) View.VISIBLE else View.INVISIBLE
                     chrome.setExtraActions(
                         listOf(
                             "完成登录" to onClose,

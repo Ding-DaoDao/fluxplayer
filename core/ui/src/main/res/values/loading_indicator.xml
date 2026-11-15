@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+        登录网页顶栏用原生视图承载与视频缓冲一致的形状动画。
+        该视图需要读取 Material 主题属性，因此只给这一个视图套主题，登录页窗口仍保持浅色原生样式。
+    -->
+    <style name="Theme.Flux.LoadingSpinner" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#FF3482FF</item>
+        <item name="colorOnPrimary">#FFFFFFFF</item>
+    </style>
+</resources>

@@ -12,7 +12,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -33,6 +32,7 @@ import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.manageBatch
 import com.fluxplayer.app.core.model.WebDavResource
+import com.fluxplayer.app.core.ui.components.MediaLoadingRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -165,7 +165,7 @@ fun CloudBatchToolbar(state: CloudBatchSelection) {
         }
     }
     if (state.busy) {
-        LinearProgressIndicator(Modifier.fillMaxWidth())
+        MediaLoadingRow(Modifier.fillMaxWidth())
         Text(if (state.selectingAll) "正在选择当前目录的全部文件…" else "正在处理并核对结果 ${state.progress.first}/${state.progress.second}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
     }
     state.message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall) }
@@ -238,7 +238,7 @@ private fun CloudBatchDestinationDialog(
             Column(Modifier.fillMaxWidth().height(360.dp)) {
                 if (path.size > 1) TextButton(onClick = { navigate(path.dropLast(1)) }) { Text("返回上一级") }
                 Text("所选文件夹及其子目录不可作为目标", style = MaterialTheme.typography.bodySmall)
-                if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (loading) MediaLoadingRow(Modifier.fillMaxWidth().padding(top = 8.dp))
                 error?.let {
                     Text(it)
                     TextButton(onClick = { revision++ }) { Text("重试") }
