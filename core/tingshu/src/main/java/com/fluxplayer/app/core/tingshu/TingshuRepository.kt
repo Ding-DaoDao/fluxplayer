@@ -113,7 +113,7 @@ class TingshuRepository private constructor(private val context: Context) {
     suspend fun importSource(uri: Uri): Unit = managePackages {
         val filename = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
             if (it.moveToFirst()) it.getString(0) else null
-        } ?: uri.lastPathSegment.orEmpty()
+        }?.trim() ?: uri.lastPathSegment.orEmpty().trim()
         if (filename.endsWith(".jdr", ignoreCase = true)) {
             importJdr(uri)
             return@managePackages
@@ -122,10 +122,7 @@ class TingshuRepository private constructor(private val context: Context) {
             importBundle(uri)
             return@managePackages
         }
-        val entry = filename.removeSuffix(".jar")
-        require(filename.endsWith(".jar") && entry.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
-            "请选择 Timbre .jdr 或保留原文件名的 JAR，例如 sources_by_pan123.jar"
-        }
+        val entry = jarSourceEntry(filename)
         val destination = File(directory, "$entry-${UUID.randomUUID()}.jar")
         try {
             context.contentResolver.openInputStream(uri).use { input ->
@@ -634,17 +631,14 @@ class TingshuRepository private constructor(private val context: Context) {
                     .filter { !it.isDirectory }
                     // macOS 打包会在每层目录塞 __MACOSX/._xxx.jar，不排除会当成坏包
                     .filter { !it.name.contains("__MACOSX") }
-                    .filter { jarBaseName(it.name).endsWith(".jar", ignoreCase = true) }
+                    .filter { jarBaseName(it.name).trim().endsWith(".jar", ignoreCase = true) }
                     .toList()
                 require(members.isNotEmpty()) { "压缩包里没有找到 JAR 书源（需要 sources_by_xxx.jar）" }
                 require(members.size <= MAX_BUNDLE_JARS) { "集合包最多包含 $MAX_BUNDLE_JARS 个 JAR" }
                 val seen = mutableSetOf<String>()
                 for (member in members) {
                     val base = jarBaseName(member.name)
-                    val entry = base.dropLast(4)
-                    require(entry.matches(Regex("[A-Za-z_][A-Za-z0-9_]*"))) {
-                        "集合包里的 $base 需要保留 sources_by_xxx.jar 这样的原名"
-                    }
+                    val entry = jarSourceEntry(base)
                     require(seen.add(entry)) { "集合包里重复出现 $base" }
                     require(member.size <= MAX_JAR_SIZE) { "$base 超过 20 MB" }
                     val destination = File(directory, "$entry-${UUID.randomUUID()}.jar")
