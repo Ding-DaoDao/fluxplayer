@@ -1,0 +1,3 @@
+Imported source JARs no longer need renaming after a repeated download; "(1)" style suffixes are handled automatically.
+Unified loading animations across cloud browsing, batch operations and web login pages.
+Source bundles containing two copies of the same JAR now report the duplicate instead of adding a second entry.
