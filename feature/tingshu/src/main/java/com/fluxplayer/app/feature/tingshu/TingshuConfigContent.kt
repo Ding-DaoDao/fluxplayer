@@ -204,6 +204,9 @@ fun TingshuSourceConfigPanel(
             onRetry = viewModel::retry,
             onWebLogin = { values -> viewModel.startWebLogin(active, values) },
             canWebLogin = state.webLoginAvailable,
+            configReloadKeys = state.configReloadKeys,
+            loginButtonLabel = state.loginButtonLabel,
+            onDynamicConfigChange = viewModel::reloadDynamicConfig,
         )
     }
 }
@@ -265,6 +268,9 @@ private fun SourceConfigDialog(
     onRetry: () -> Unit,
     onWebLogin: (Map<String, String>) -> Unit,
     canWebLogin: Boolean,
+    configReloadKeys: Set<String>,
+    loginButtonLabel: String,
+    onDynamicConfigChange: (Map<String, String>) -> Unit,
 ) {
     var values by remember(sourceId, items, revision) {
         mutableStateOf(
@@ -282,6 +288,7 @@ private fun SourceConfigDialog(
     }
     fun update(key: String, value: String) {
         values = values + (key to value)
+        if (key in configReloadKeys) onDynamicConfigChange(values)
     }
     SourceSettingsSheet(
         title = sourceName,
@@ -294,7 +301,7 @@ private fun SourceConfigDialog(
         message?.let { SourceStatusCard("书源提示", it) }
         if (items.isEmpty() && !busy && error == null) Text("该书源没有配置项", color = FluxTheme.colorScheme.onSurfaceVariant)
         if (canWebLogin) {
-            OutlinedButton(onClick = { onWebLogin(values) }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text("打开网页登录") }
+            OutlinedButton(onClick = { onWebLogin(values) }, enabled = !busy, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) { Text(loginButtonLabel) }
         }
         items.forEach { item ->
             val value = values[item.key].orEmpty()

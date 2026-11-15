@@ -25,7 +25,7 @@ object WebLoginWarmUp {
 
     /** 预热指定登录页；同一地址只加载一次。 */
     fun warm(context: Context, url: String, userAgent: String) {
-        if (url.isBlank()) return
+        if (url.isBlank() || AliyunOAuthLogin.isLoginUrl(url)) return
         val app = context.applicationContext
         handler.post {
             val view = web ?: runCatching { create(app) }.getOrNull() ?: return@post

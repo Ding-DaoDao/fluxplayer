@@ -7,6 +7,7 @@ import android.util.Log
 import android.webkit.CookieManager
 import android.widget.Toast
 import com.github.eprendre.tingshu.sources.ILogin
+import com.github.eprendre.tingshu.sources.OAuthLoginSource
 import com.github.eprendre.tingshu.sources.TingShu
 import com.github.eprendre.tingshu.sources.WebLoginTokenSource
 import com.github.eprendre.tingshu.utils.Book
@@ -170,7 +171,7 @@ object SourceHost {
         val desktop = runCatching { login.isLoginDesktop() }.getOrDefault(false)
         // 只看能不能打开登录页；是否真的登录成功交给书源自己判断，
         // 宿主不再用 cookie 名去猜（Cookie 存在 ≠ 凭证可用）。
-        if (source is WebLoginTokenSource && !AliyunWebLogin.isLoginUrl(url)) return null
+        if (!supportsJarLogin(source is WebLoginTokenSource, source is OAuthLoginSource, url)) return null
         return LoginInfo(url, if (desktop) DESKTOP_UA else MOBILE_UA)
     }
 

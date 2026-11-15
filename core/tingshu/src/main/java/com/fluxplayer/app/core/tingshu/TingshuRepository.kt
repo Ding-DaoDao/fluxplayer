@@ -7,8 +7,9 @@ import com.fluxplayer.app.core.common.ListeningHistoryReset
 import com.github.eprendre.tingshu.sources.AudioUrlExtraHeaders
 import com.github.eprendre.tingshu.sources.ConfigurableSource
 import com.github.eprendre.tingshu.sources.CoverUrlExtraHeaders
+import com.github.eprendre.tingshu.sources.DynamicConfigSource
+import com.github.eprendre.tingshu.sources.SourceAliases
 import com.github.eprendre.tingshu.sources.TingShu
-import com.github.eprendre.tingshu.sources.WebLoginTokenSource
 import com.github.eprendre.tingshu.utils.Book
 import com.github.eprendre.tingshu.utils.BookDetail
 import com.github.eprendre.tingshu.utils.Category
@@ -413,8 +414,9 @@ class TingshuRepository private constructor(private val context: Context) {
         val bookUrl = JarCoverReference.bookUrl(url)
         if (bookUrl != null) {
             val selected = withContext(dispatcher) {
-                check(_sources.value.any { it.id == sourceId && it.packageEntry in NETDISK_COVER_PACKAGES }) { "书源已停用或删除" }
-                source(sourceId)
+                val selected = source(sourceId)
+                check(_sources.value.any { it.id == selected.getSourceId() && it.packageEntry in NETDISK_COVER_PACKAGES }) { "书源已停用或删除" }
+                selected
             }
             // 已核对的五个网盘支持独立封面查询；下载不再占住列表、章节和播放解析的线程。
             return withContext(coverDispatcher) {
@@ -427,7 +429,7 @@ class TingshuRepository private constructor(private val context: Context) {
                     ?: return@withContext null
                 val headers = mutableMapOf<String, String>()
                 (selected as? CoverUrlExtraHeaders)?.coverHeaders(resolved, headers)
-                withContext(dispatcher) { check(loaded[sourceId] === selected) { "书源已更新，请重试" } }
+                withContext(dispatcher) { check(runCatching { source(sourceId) }.getOrNull() === selected) { "书源已更新，请重试" } }
                 ListeningResource(resolved, headers)
             }
         }
@@ -510,8 +512,7 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     suspend fun completeWebLogin(sourceId: String, tokenJson: String) = withContext(dispatcher) {
-        val source = source(sourceId) as? WebLoginTokenSource ?: error("该书源不支持网页登录凭证")
-        source.onWebLoginToken(tokenJson)
+        deliverSourceLoginResult(source(sourceId), tokenJson)
     }
 
     suspend fun config(sourceId: String): List<ConfigItem> = withContext(dispatcher) {
@@ -531,6 +532,14 @@ class TingshuRepository private constructor(private val context: Context) {
                 else -> ConfigItem.Text(field.key, field.label, value)
             }
         }
+    }
+
+    suspend fun configReloadKeys(sourceId: String): Set<String> = withContext(dispatcher) {
+        (source(sourceId) as? DynamicConfigSource)?.getConfigReloadKeys().orEmpty().toSet()
+    }
+
+    suspend fun loginButtonLabel(sourceId: String): String = withContext(dispatcher) {
+        (source(sourceId) as? DynamicConfigSource)?.getLoginButtonLabel() ?: "打开网页登录"
     }
 
     suspend fun configAction(action: () -> Unit): String? = withContext(dispatcher) {
@@ -596,7 +605,9 @@ class TingshuRepository private constructor(private val context: Context) {
         packageMutex.withLock { block() }
     }
 
-    private fun source(id: String): TingShu = checkNotNull(loaded[id]) { "书源已禁用、已删除或加载失败" }
+    private fun source(id: String): TingShu = checkNotNull(
+        loaded[id] ?: loaded.values.firstOrNull { it is SourceAliases && id in it.getSourceAliases() },
+    ) { "书源已禁用、已删除或加载失败" }
 
     private fun packageFile(pkg: SourcePackage): File {
         val file = File(directory, pkg.file)
@@ -857,7 +868,7 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     companion object {
-        private val NETDISK_COVER_PACKAGES = setOf("sources_by_aliyun", "sources_by_cloud189", "sources_by_quark", "sources_by_yun139", "sources_by_pan123")
+        private val NETDISK_COVER_PACKAGES = setOf("sources_by_aliyun", "sources_by_aliyun_open", "sources_by_cloud189", "sources_by_quark", "sources_by_yun139", "sources_by_pan123")
 
         fun validateLibraryBackup(raw: String) {
             ListeningLibraryBackup.parse(raw)

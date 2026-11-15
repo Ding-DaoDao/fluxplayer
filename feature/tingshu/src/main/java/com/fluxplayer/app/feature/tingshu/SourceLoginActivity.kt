@@ -41,6 +41,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
+import com.fluxplayer.app.core.tingshu.AliyunOAuthLogin
 import com.fluxplayer.app.core.tingshu.AliyunWebLogin
 import com.fluxplayer.app.core.tingshu.SourceHost
 import com.fluxplayer.app.core.ui.components.CloudLoginChrome
@@ -62,6 +63,17 @@ class SourceLoginActivity : ComponentActivity() {
     private var webView: WebView? = null
     private var readingToken = false
     private var tokenReturned = false
+    private fun returnOAuthCallback(target: String): Boolean {
+        val loginUrl = intent.getStringExtra(EXTRA_URL).orEmpty()
+        if (!AliyunOAuthLogin.isCallback(loginUrl, target)) return false
+        if (!tokenReturned) {
+            tokenReturned = true
+            CookieManager.getInstance().flush()
+            setResult(RESULT_OK, Intent().putExtra(EXTRA_TOKEN, target))
+            finish()
+        }
+        return true
+    }
     private val requestHeaders = AtomicReference<Map<String, String>>(emptyMap())
     private val tokenReader = object : Runnable {
         override fun run() {
@@ -100,7 +112,8 @@ class SourceLoginActivity : ComponentActivity() {
         fun tokenFromResult(data: Intent?): String = data?.getStringExtra(EXTRA_TOKEN).orEmpty()
 
         fun intent(context: Context, sourceName: String, url: String, userAgent: String): Intent {
-            Log.i(LOG_TAG, "启动登录页 source=$sourceName url=$url desktopUA=${userAgent == SourceHost.DESKTOP_UA}")
+            val loggedUrl = if (AliyunOAuthLogin.isLoginUrl(url)) url.substringBefore('?') else url
+            Log.i(LOG_TAG, "启动登录页 source=$sourceName url=$loggedUrl desktopUA=${userAgent == SourceHost.DESKTOP_UA}")
             return Intent(context, SourceLoginActivity::class.java)
                 .putExtra(EXTRA_URL, url)
                 .putExtra(EXTRA_UA, userAgent)
@@ -144,6 +157,10 @@ class SourceLoginActivity : ComponentActivity() {
                         url = url,
                         userAgent = userAgent,
                         onClose = {
+                            if (AliyunOAuthLogin.isLoginUrl(url)) {
+                                webView?.url?.let(::returnOAuthCallback)
+                                return@LoginPage
+                            }
                             if (AliyunWebLogin.isLoginUrl(url)) {
                                 webView?.let(::readAliyunToken)
                                 return@LoginPage
@@ -204,6 +221,7 @@ class SourceLoginActivity : ComponentActivity() {
                 update = { chrome ->
                     chrome.status.text = pageError ?: when {
                         loading -> "正在加载官网登录页面…"
+                        AliyunOAuthLogin.isLoginUrl(url) -> "完成阿里云盘授权后会自动返回书源。"
                         AliyunWebLogin.isLoginUrl(url) -> "完成网页登录后会自动获取凭证并返回。"
                         else -> "登录后，请在右上角更多选项中选择完成登录。"
                     }
@@ -277,11 +295,15 @@ class SourceLoginActivity : ComponentActivity() {
                     }
                     webChromeClient = object : WebChromeClient() {
                         override fun onConsoleMessage(msg: ConsoleMessage): Boolean {
-                            if (!AliyunWebLogin.isLoginUrl(url)) Log.i(LOG_TAG, "console[${msg.messageLevel()}] ${msg.message()} @${msg.lineNumber()}")
+                            if (!AliyunWebLogin.isLoginUrl(url) && !AliyunOAuthLogin.isLoginUrl(url)) Log.i(LOG_TAG, "console[${msg.messageLevel()}] ${msg.message()} @${msg.lineNumber()}")
                             return true
                         }
                     }
                     webViewClient = object : WebViewClient() {
+                        override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                            returnOAuthCallback(url.orEmpty())
+                        }
+
                         override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                             request ?: return null
                             val uri = request.url
@@ -293,13 +315,15 @@ class SourceLoginActivity : ComponentActivity() {
                         }
 
                         override fun onPageStarted(view: WebView?, u: String?, favicon: Bitmap?) {
-                            if (!AliyunWebLogin.isLoginUrl(url)) Log.i(LOG_TAG, "pageStarted $u")
+                            if (returnOAuthCallback(u.orEmpty())) return
+                            if (!AliyunWebLogin.isLoginUrl(url) && !AliyunOAuthLogin.isLoginUrl(url)) Log.i(LOG_TAG, "pageStarted $u")
                             onLoadingChange(true)
                             onError(null)
                         }
 
                         override fun onPageFinished(view: WebView?, u: String?) {
-                            if (!AliyunWebLogin.isLoginUrl(url)) Log.i(LOG_TAG, "pageFinished $u")
+                            if (returnOAuthCallback(u.orEmpty())) return
+                            if (!AliyunWebLogin.isLoginUrl(url) && !AliyunOAuthLogin.isLoginUrl(url)) Log.i(LOG_TAG, "pageFinished $u")
                             onLoadingChange(false)
                             // 登录完成后立刻落盘，不等进程被杀
                             CookieManager.getInstance().flush()
@@ -311,7 +335,11 @@ class SourceLoginActivity : ComponentActivity() {
                             request: WebResourceRequest?,
                             error: WebResourceError?,
                         ) {
-                            Log.w(LOG_TAG, "加载失败 ${request?.url} code=${error?.errorCode} ${error?.description}")
+                            if (AliyunOAuthLogin.isLoginUrl(url)) {
+                                Log.w(LOG_TAG, "授权页面加载失败 code=${error?.errorCode}")
+                            } else {
+                                Log.w(LOG_TAG, "加载失败 ${request?.url} code=${error?.errorCode} ${error?.description}")
+                            }
                             if (request?.isForMainFrame == true) {
                                 onLoadingChange(false)
                                 onError("网页加载失败：${error?.description ?: "网络不可用"}，可重新加载或切换网页版本")
@@ -330,10 +358,11 @@ class SourceLoginActivity : ComponentActivity() {
                             request: WebResourceRequest?,
                         ): Boolean {
                             val target = request?.url?.toString().orEmpty()
+                            if (request?.isForMainFrame == true && returnOAuthCallback(target)) return true
                             // 拦截 mcloud:// / intent:// 等外部 scheme：网盘登录常跳自家App，
                             // 放行会让 WebView 直接白屏（页面被交给外部应用处理）。
                             if (target.isNotBlank() && !target.startsWith("http://") && !target.startsWith("https://")) {
-                                Log.w(LOG_TAG, "拦截外部 scheme: $target")
+                                if (!AliyunOAuthLogin.isLoginUrl(url)) Log.w(LOG_TAG, "拦截外部 scheme: $target")
                                 return true
                             }
                             // http/https 正常加载，跳转第三方授权域时刷新 Cookie
@@ -344,8 +373,9 @@ class SourceLoginActivity : ComponentActivity() {
                         @Suppress("DEPRECATION")
                         override fun shouldOverrideUrlLoading(view: WebView?, url: String?): Boolean {
                             val target = url.orEmpty()
+                            if (returnOAuthCallback(target)) return true
                             if (target.isNotBlank() && !target.startsWith("http://") && !target.startsWith("https://")) {
-                                Log.w(LOG_TAG, "拦截外部 scheme(deprecated): $target")
+                                if (!AliyunOAuthLogin.isLoginUrl(intent.getStringExtra(EXTRA_URL).orEmpty())) Log.w(LOG_TAG, "拦截外部 scheme(deprecated): $target")
                                 return true
                             }
                             CookieManager.getInstance().flush()

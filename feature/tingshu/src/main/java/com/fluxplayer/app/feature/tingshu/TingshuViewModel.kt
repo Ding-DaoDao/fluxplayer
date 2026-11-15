@@ -75,6 +75,8 @@ data class SourceBrowseState(
     val configItems: List<ConfigItem>? = null,
     val configRevision: Int = 0,
     val webLoginAvailable: Boolean = false,
+    val configReloadKeys: Set<String> = emptySet(),
+    val loginButtonLabel: String = "打开网页登录",
     val canGoBack: Boolean = false,
     /** 待启动的书源 WebView 登录页，UI 侧消费后调SourceLoginActivity 并清空 */
     val pendingLogin: PendingLogin? = null,
@@ -124,7 +126,7 @@ internal fun ListeningSource.sortedDirectory(mode: BookSortMode, directoryId: St
     return "sort:$spec~$realDirectory"
 }
 
-private val CLOUD_JAR_ENTRIES = setOf("sources_by_aliyun", "sources_by_pan123", "sources_by_quark", "sources_by_cloud189", "sources_by_yun139")
+private val CLOUD_JAR_ENTRIES = setOf("sources_by_aliyun", "sources_by_aliyun_open", "sources_by_pan123", "sources_by_quark", "sources_by_cloud189", "sources_by_yun139")
 
 /** 默认沿用源配置；明确选择时通过调用上下文传递，翻页与刷新使用同一规则。 */
 internal fun BookSortMode.jarSortMode(): String? = when (this) {
@@ -537,7 +539,14 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         val source = state.value.source ?: return
         operation {
             val items = repository.config(source.id)
-            mutableState.update { it.copy(configItems = items, webLoginAvailable = repository.loginInfo(source.id) != null) }
+            mutableState.update {
+                it.copy(
+                    configItems = items,
+                    webLoginAvailable = repository.loginInfo(source.id) != null,
+                    configReloadKeys = repository.configReloadKeys(source.id),
+                    loginButtonLabel = repository.loginButtonLabel(source.id),
+                )
+            }
         }
     }
 
@@ -548,6 +557,22 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
             repository.saveConfig(source.id, values)
             mutableState.update { it.copy(configItems = null) }
             onSaved()
+        }
+    }
+
+    /** 先保存当前表单，再切换配置分支，保留另一种登录方式的设置和凭证。 */
+    fun reloadDynamicConfig(values: Map<String, String>) = operation {
+        val source = state.value.source ?: return@operation
+        repository.saveConfig(source.id, values)
+        val items = repository.config(source.id)
+        mutableState.update {
+            it.copy(
+                configItems = items,
+                configRevision = it.configRevision + 1,
+                webLoginAvailable = repository.loginInfo(source.id) != null,
+                loginButtonLabel = repository.loginButtonLabel(source.id),
+                configMessage = "登录方式已切换，另一种方式的登录状态已保留",
+            )
         }
     }
 
@@ -580,7 +605,7 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         operation {
             repository.completeWebLogin(sourceId, tokenJson)
             mutableState.update {
-                it.copy(configItems = repository.config(sourceId), configRevision = it.configRevision + 1, configMessage = "已读取阿里云盘令牌")
+                it.copy(configItems = repository.config(sourceId), configRevision = it.configRevision + 1, configMessage = "登录成功，授权已保存")
             }
         }
     }
