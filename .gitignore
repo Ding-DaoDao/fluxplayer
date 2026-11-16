@@ -65,3 +65,5 @@ Thumbs.db
 
 # ==================== Local Release Output ====================
 /dist/
+# 本地归档的 APK / jar / 说明包，仅用于自测与分发，不入库
+/artifacts/
