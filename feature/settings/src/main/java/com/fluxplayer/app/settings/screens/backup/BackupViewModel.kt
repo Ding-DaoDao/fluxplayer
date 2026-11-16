@@ -215,18 +215,13 @@ class BackupViewModel @Inject constructor(
 
     private fun prepareRestore(archive: BackupArchive) {
         pendingArchive = archive
-        state.update {
-            it.copy(
-                pendingBackup = archive.data,
-                hasOpenListFiles = archive.openListFiles.isNotEmpty(),
-            )
-        }
+        state.update { it.copy(pendingBackup = archive.data) }
     }
 
     fun cancelRestore() {
         if (state.value.isLoading) return
         pendingArchive = null
-        state.update { it.copy(pendingBackup = null, hasOpenListFiles = false) }
+        state.update { it.copy(pendingBackup = null) }
     }
 
     fun confirmRestore() {
@@ -274,7 +269,6 @@ data class BackupUiState(
     val remoteFiles: List<WebDavResource> = emptyList(),
     val servers: List<com.fluxplayer.app.core.model.WebDavServer> = emptyList(),
     val pendingBackup: BackupData? = null,
-    val hasOpenListFiles: Boolean = false,
     val restoreCompleted: Boolean = false,
     val coverWarnings: List<String> = emptyList(),
 )
