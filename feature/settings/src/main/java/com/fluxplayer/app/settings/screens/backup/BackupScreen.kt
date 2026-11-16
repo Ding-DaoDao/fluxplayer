@@ -10,7 +10,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -362,45 +360,23 @@ fun BackupScreen(
         )
     }
     state.pendingBackup?.let { backup ->
-        val options = buildList {
-            add("app_preferences" to R.string.backup_restore_app_data)
-            add("player_preferences" to R.string.backup_ignore_player_prefs)
-            add("webdav_servers" to R.string.backup_ignore_webdav)
-            if (backup.openListConfig != null || state.hasOpenListFiles) add("openlist_config" to R.string.backup_restore_openlist_data)
-            if (backup.playbackHistory.isNotEmpty() || backup.mediaStates.isNotEmpty()) add("playback_history" to R.string.backup_restore_playback_data)
-            if (backup.searchHistory?.queries?.isNotEmpty() == true) add("search_history" to R.string.backup_restore_search_history)
-            if (!backup.listeningSourceConfig.isNullOrEmpty()) add("listening_source_config" to R.string.backup_restore_listening_sources)
-            if (backup.alipanConfig != null || backup.cloud189Config != null || backup.pan123Config != null || backup.quarkConfig != null || backup.yun139Config != null) add("cloud_credentials" to R.string.backup_ignore_cloud_creds)
-            if (backup.backupWebDavConfig != null) add("backup_settings" to R.string.backup_restore_server_settings)
-        }
         NextDialog(
             title = { Text(stringResource(R.string.backup_restore_preview)) },
             onDismissRequest = viewModel::cancelRestore,
             confirmButton = {
-                TextButton(
-                    onClick = viewModel::confirmRestore,
-                    enabled = !state.isLoading && options.any { it.first !in state.ignoredItems },
-                ) { Text(stringResource(R.string.restore_backup)) }
+                TextButton(onClick = viewModel::confirmRestore, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.restore_backup))
+                }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::cancelRestore, enabled = !state.isLoading) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = viewModel::cancelRestore, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
             content = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(stringResource(R.string.backup_created_at, DateFormat.getDateTimeInstance().format(Date(backup.backupTime))))
-                    Text(stringResource(R.string.backup_restore_selected_description), modifier = Modifier.padding(vertical = 12.dp))
-                    options.forEach { (key, label) ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable(enabled = !state.isLoading) { viewModel.toggleRestoreItem(key) },
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = key !in state.ignoredItems, onCheckedChange = null, enabled = !state.isLoading)
-                            Text(stringResource(label))
-                        }
-                    }
-                    if (state.hasOpenListFiles && "openlist_config" !in state.ignoredItems) {
-                        Text(stringResource(R.string.backup_openlist_stopped_hint), style = MaterialTheme.typography.bodySmall)
-                    }
+                    Text(stringResource(R.string.backup_restore_all_description), modifier = Modifier.padding(vertical = 12.dp))
                     if (state.isLoading) MediaLoadingIndicator()
                     state.operationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }

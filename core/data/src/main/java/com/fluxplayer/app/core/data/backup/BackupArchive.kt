@@ -37,7 +37,10 @@ internal object BackupArchiveCodec {
     private const val MAX_ENTRIES = 2048
     private val json = Json {
         ignoreUnknownKeys = true
+        // 必须保留：version 依赖默认值写出，否则解码时读不到版本号。
         encodeDefaults = true
+        // 空值不落盘。备份里大量字段是"这个网盘没登录"，写 null 纯属浪费体积。
+        explicitNulls = false
     }
 
     fun encode(archive: BackupArchive): ByteArray {
@@ -48,6 +51,8 @@ internal object BackupArchiveCodec {
         require(configBytes.size.toLong() + archive.openListFiles.values.sumOf { it.size.toLong() } + archive.coverFiles.values.sumOf { it.size.toLong() } <= MAX_ARCHIVE_BYTES) { "备份文件过大" }
         return ByteArrayOutputStream().use { output ->
             ZipOutputStream(output).use { zip ->
+                // 归档主体是纯 JSON，压到最紧能把体积再砍一半；封面等已不再入包。
+                zip.setLevel(9)
                 zip.putNextEntry(ZipEntry("backup.json"))
                 zip.write(configBytes)
                 zip.closeEntry()

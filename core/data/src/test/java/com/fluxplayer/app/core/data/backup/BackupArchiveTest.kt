@@ -317,6 +317,30 @@ class BackupArchiveTest {
         assertTrue(failure?.message.orEmpty().contains("不支持旧版"))
     }
 
+    @Test
+    fun omittedNullSectionsKeepTheArchiveSmall() {
+        val withNulls = json.encodeToString(BackupData.serializer(), data).toByteArray()
+        assertTrue("旧写法会把未登录的网盘也写成 null", withNulls.toString(Charsets.UTF_8).contains("alipanConfig"))
+
+        val encoded = BackupArchiveCodec.encode(BackupArchive(data))
+        val stored = backupJsonOf(encoded).toString(Charsets.UTF_8)
+        assertFalse("空值不应再落盘", stored.contains("alipanConfig"))
+        assertTrue("版本号必须始终写出", stored.contains("\"version\""))
+        assertTrue(encoded.size <= withNulls.size)
+    }
+
+    @Test
+    fun archivesThatStillSpellOutNullSectionsRemainReadable() {
+        // 改动前创建的包会把可空字段显式写成 null，恢复路径必须继续接受。
+        val legacy = json.encodeToString(BackupData.serializer(), data).toByteArray()
+        assertEquals(data, BackupArchiveCodec.decode(ByteArrayInputStream(zip("backup.json" to legacy))).data)
+    }
+
+    private fun backupJsonOf(archive: ByteArray): ByteArray = ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
+        assertEquals("backup.json", zip.nextEntry.name)
+        zip.readBytes()
+    }
+
     private fun zip(vararg entries: Pair<String, ByteArray>): ByteArray {
         val output = ByteArrayOutputStream()
         ZipOutputStream(output).use { zip ->

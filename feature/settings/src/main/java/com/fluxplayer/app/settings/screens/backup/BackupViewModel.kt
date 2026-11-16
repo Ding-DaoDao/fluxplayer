@@ -219,14 +219,8 @@ class BackupViewModel @Inject constructor(
             it.copy(
                 pendingBackup = archive.data,
                 hasOpenListFiles = archive.openListFiles.isNotEmpty(),
-                ignoredItems = config.value.restoreIgnoreList.toSet(),
             )
         }
-    }
-
-    fun toggleRestoreItem(key: String) {
-        if (state.value.isLoading) return
-        state.update { it.copy(ignoredItems = if (key in it.ignoredItems) it.ignoredItems - key else it.ignoredItems + key) }
     }
 
     fun cancelRestore() {
@@ -237,10 +231,9 @@ class BackupViewModel @Inject constructor(
 
     fun confirmRestore() {
         val archive = pendingArchive ?: return
-        val ignored = state.value.ignoredItems
         execute {
             try {
-                backupManager.restoreFromBackup(archive, ignored)
+                backupManager.restoreFromBackup(archive)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -282,7 +275,6 @@ data class BackupUiState(
     val servers: List<com.fluxplayer.app.core.model.WebDavServer> = emptyList(),
     val pendingBackup: BackupData? = null,
     val hasOpenListFiles: Boolean = false,
-    val ignoredItems: Set<String> = emptySet(),
     val restoreCompleted: Boolean = false,
     val coverWarnings: List<String> = emptyList(),
 )

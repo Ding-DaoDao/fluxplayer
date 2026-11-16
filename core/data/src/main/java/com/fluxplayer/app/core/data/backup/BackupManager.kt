@@ -8,8 +8,6 @@ import android.util.Log
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
-import com.fluxplayer.app.core.data.openlist.OpenListManagerProvider
-import com.fluxplayer.app.core.data.openlist.OpenListServerState
 import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
 import com.fluxplayer.app.core.data.repository.WebDavRepository
 import com.fluxplayer.app.core.data.security.getSecret
@@ -40,7 +38,6 @@ import com.fluxplayer.app.core.tingshu.SourceHost
 import com.fluxplayer.app.core.tingshu.TingshuRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
-import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +95,8 @@ class BackupManager @Inject constructor(
             ),
             onlineListeningLibrary = tingshu.exportLibrary(),
             cloudAccounts = com.fluxplayer.app.core.data.cloud.CloudAccountStore.exportData(context),
-            playbackHistory = playbackHistoryDao.getAll().map { it.toBackup() },
+            // 查询本身按最近播放倒序，只带最近的若干条，避免历史无限增长把包撑大。
+            playbackHistory = playbackHistoryDao.getAll().take(MAX_BACKUP_HISTORY_ITEMS).map { it.toBackup() },
             mediaStates = mediumStateDao.getAll().first().map { it.toBackup() },
             searchHistory = searchHistoryDataSource.searchHistory.first(),
             // 书源配置落盘时是本机加密的，这里导出明文，换设备恢复才有意义。
@@ -106,32 +104,26 @@ class BackupManager @Inject constructor(
         )
     }
 
-    private suspend fun createArchive(): BackupArchive {
-        val dataDir = context.filesDir.resolve("openlist_data")
-        val files = dataDir.listFiles().orEmpty().filter { it.isFile }
-        if (files.isNotEmpty()) requireOpenListStopped()
-        require(files.sumOf { it.length() } <= 24L * 1024 * 1024) { "OpenList 数据过大，无法导出备份" }
-        val data = createBackup()
-        val covers = com.fluxplayer.app.core.tingshu.ListeningCoverStore.export(context, data.onlineListeningLibrary, TingshuRepository.get(context))
-        return BackupArchive(data, files.associate { it.name to it.readBytes() }, covers.files, covers.warnings)
-    }
+    /**
+     * 备份包只装"重建不回来"的内容：设置、登录凭证、听书书库与播放记录。
+     *
+     * 听书封面与 OpenList 数据库各自上限 24MB，却能由应用重新下载或重新扫描生成，
+     * 是整包体积的全部来源，因此不再打包。由此导出也不再要求先停止 OpenList 服务。
+     */
+    private suspend fun createArchive(): BackupArchive = BackupArchive(createBackup())
 
-    private fun requireOpenListStopped() {
-        val state = OpenListManagerProvider.get()?.state?.value
-        check(state == null || state == OpenListServerState.Stopped || state is OpenListServerState.Error) {
-            "请先停止 OpenList 本地服务，再备份或恢复其数据"
-        }
-    }
-
-    /** 只有用户确认后才写入数据；忽略 OpenList 时也不会写入其数据文件。 */
+    /**
+     * 只有用户确认后才写入数据。
+     *
+     * 旧备份包里的 OpenList 数据库与听书封面不再落盘：它们分别是原设备扫描出的索引和下载缓存，
+     * 换设备后本就不适用，交回应用重新生成比覆盖新机的数据更安全。
+     */
     suspend fun restoreFromBackup(archive: BackupArchive, ignoreList: Set<String> = emptySet()) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val backup = archive.data
             BackupArchiveCodec.validate(backup)
-            if ("openlist_config" !in ignoreList && archive.openListFiles.isNotEmpty()) requireOpenListStopped()
             if ("app_preferences" !in ignoreList) {
                 backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
-                com.fluxplayer.app.core.tingshu.ListeningCoverStore.restore(context, archive.coverFiles)
                 backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
                 audiobookProgressRepository.restore(backup.appPreferences)
                 appPreferencesDataSource.updateOrThrow { AudiobookProgressRepository.withoutLegacyProgress(backup.appPreferences) }
@@ -151,7 +143,6 @@ class BackupManager @Inject constructor(
             }
             if ("webdav_servers" !in ignoreList) webDavServersDataSource.updateOrThrow { backup.webDavServers }
             if ("openlist_config" !in ignoreList) {
-                restoreOpenListFiles(archive.openListFiles)
                 backup.openListConfig?.let(::restoreOpenListConfig)
             }
             if ("cloud_credentials" !in ignoreList) {
@@ -182,31 +173,6 @@ class BackupManager @Inject constructor(
                         )
                     }
                 }
-            }
-        }
-    }
-
-    private fun restoreOpenListFiles(files: Map<String, ByteArray>) {
-        if (files.isEmpty()) return
-        val directory = context.filesDir.resolve("openlist_data")
-        check(directory.isDirectory || directory.mkdirs()) { "无法创建 OpenList 数据目录" }
-        // 旧数据库的旁路日志不能应用到恢复后的数据库上。
-        files.keys.filter { it.endsWith(".db") }.forEach { database ->
-            listOf("$database-wal", "$database-shm").filter { it !in files }.forEach { name ->
-                val sidecar = File(directory, name)
-                check(!sidecar.exists() || sidecar.delete()) { "无法清理旧的 OpenList 数据库日志" }
-            }
-        }
-        files.forEach { (name, bytes) ->
-            BackupArchiveCodec.validateFileName(name)
-            val target = File(directory, name)
-            check(target.canonicalFile.parentFile == directory.canonicalFile) { "无效的 OpenList 文件路径" }
-            val temporary = File.createTempFile("restore-", ".tmp", directory)
-            try {
-                temporary.outputStream().use { it.write(bytes) }
-                check(temporary.renameTo(target)) { "写入 OpenList 数据失败" }
-            } finally {
-                temporary.delete()
             }
         }
     }
@@ -708,6 +674,9 @@ class BackupManager @Inject constructor(
         private const val PREFS_NAME = "openlist_prefs"
         private const val PREF_PASSWORD = "admin_password"
         private const val PREF_AUTO_START = "openlist_auto_start"
+
+        /** 单个备份携带的播放记录上限；更早的历史保留在原设备，不随包迁移。 */
+        private const val MAX_BACKUP_HISTORY_ITEMS = 500
 
         private const val ALIPAN_PREFS = "alipan"
         private const val CLOUD189_PREFS = "cloud189"
