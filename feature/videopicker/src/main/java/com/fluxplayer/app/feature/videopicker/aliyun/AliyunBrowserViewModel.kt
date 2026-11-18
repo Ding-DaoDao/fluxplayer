@@ -321,9 +321,14 @@ class AliyunBrowserViewModel @Inject constructor(
                     syncStackTop { it.copy(isLoading = false, error = "连接超时，请检查网络后重试") }
                 }
                 verifyResult.isSuccess -> {
-                    // Token 有效，正常加载
+                    // Token 有效，正常加载。恢复备份期间用户可能已经从历史记录
+                    // 跳到了具体目录，这时不能再无条件加载根目录把页面顶回根。
+                    // 旧格式历史的路径标签没有 fileId，此时回退到页面当前目录。
                     refreshDriveInfo()
-                    loadDirectory("root")
+                    val targetFileId = _navigationStack.value.lastOrNull()?.fileId?.takeIf { it.isNotBlank() }
+                        ?: _uiState.value.currentFileId.takeIf { it.isNotBlank() }
+                        ?: "root"
+                    loadDirectory(targetFileId)
                 }
                 verifyResult.isFailure -> {
                     val e = verifyResult.exceptionOrNull()

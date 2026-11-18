@@ -76,6 +76,15 @@ class LocalPlaybackHistoryRepository @Inject constructor(
         return playbackHistoryDao.countByUri(uriString) > 0
     }
 
+    override suspend fun getPlaybackPosition(uriString: String): Long? {
+        val history = playbackHistoryDao.getByUri(uriString) ?: return null
+        val position = history.playbackPosition
+        if (position <= 0L) return null
+        // 接近片尾的记录按未看完处理，避免恢复备份后点开直接跳到结尾
+        if (history.duration > 0L && position >= history.duration - 5_000L) return null
+        return position
+    }
+
     override fun getAllHistoryFlow(): Flow<List<PlaybackHistory>> {
         return playbackHistoryDao.getAllAsFlow().map { entities -> entities.map { it.toPlaybackHistory() } }
     }

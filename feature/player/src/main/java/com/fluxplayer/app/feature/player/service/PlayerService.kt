@@ -820,6 +820,7 @@ class PlayerService : MediaSessionService() {
         mediaItemEnricher = MediaItemEnricher(
             context = applicationContext,
             mediaRepository = mediaRepository,
+            playbackHistoryRepository = playbackHistoryRepository,
             cloudUriResolver = cloudUriResolver,
             preferencesRepository = preferencesRepository,
             imageLoader = imageLoader,

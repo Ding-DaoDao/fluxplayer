@@ -24,6 +24,9 @@ interface PlaybackHistoryRepository {
 
     suspend fun isPlayed(uriString: String): Boolean
 
+    /** 读取单条历史记录的播放位置，供媒体状态缺失时兜底续播。 */
+    suspend fun getPlaybackPosition(uriString: String): Long?
+
     suspend fun deleteItem(uriString: String)
 
     suspend fun clearAll()

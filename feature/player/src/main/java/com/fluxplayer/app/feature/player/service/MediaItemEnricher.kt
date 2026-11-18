@@ -18,6 +18,7 @@ import com.fluxplayer.app.core.common.extensions.getPath
 import com.fluxplayer.app.core.common.sanitizeUrl
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
 import com.fluxplayer.app.core.data.repository.MediaRepository
+import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.feature.player.R
 import com.fluxplayer.app.feature.player.extensions.audioTrackIndex
@@ -50,6 +51,7 @@ private const val TAG = "MediaItemEnricher"
 class MediaItemEnricher(
     private val context: Context,
     private val mediaRepository: MediaRepository,
+    private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudUriResolver: CloudUriResolver,
     private val preferencesRepository: PreferencesRepository,
     private val imageLoader: ImageLoader,
@@ -90,6 +92,9 @@ class MediaItemEnricher(
 
                 val video = mediaRepository.getVideoByUri(uri = mediaId)
                 val videoState = mediaRepository.getVideoState(uri = mediaId)
+                // 恢复备份时媒体状态与播放历史各自合并，可能出现历史显示 7% 而
+                // 媒体状态进度为 0；此时用历史记录的进度兜底，避免点进去从头播放。
+                val historyPosition = playbackHistoryRepository.getPlaybackPosition(mediaId)
 
                 // 片头片尾 & 倍速使用带来源前缀的目录级 key
                 val parentDirKey = computeDirKey(mediaId)
@@ -117,7 +122,9 @@ class MediaItemEnricher(
                 val title = mediaItem.mediaMetadata.title
                     ?: video?.nameWithExtension
                     ?: getTitleForUri(uri)
-                val positionMs = mediaItem.mediaMetadata.positionMs ?: videoState?.position
+                val positionMs = mediaItem.mediaMetadata.positionMs
+                    ?: videoState?.position?.takeIf { it > 0L }
+                    ?: historyPosition
                 val videoScale = mediaItem.mediaMetadata.videoZoom ?: videoState?.videoScale
                 // 倍速优先目录级，回退文件级（同目录所有剧集共享）
                 val playbackSpeed = mediaItem.mediaMetadata.playbackSpeed
@@ -134,7 +141,7 @@ class MediaItemEnricher(
                 Log.d(
                     TAG,
                     "updatedMediaItems: mediaId=$mediaId, parentDirKey=$parentDirKey, " +
-                        "dbPosition=${videoState?.position}, positionMs=$positionMs, " +
+                        "dbPosition=${videoState?.position}, historyPosition=$historyPosition, positionMs=$positionMs, " +
                         "playbackSpeed=$playbackSpeed, introMs=$introMs, outroMs=$outroMs",
                 )
 

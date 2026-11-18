@@ -32,7 +32,7 @@ data class BackupExportResult(
 }
 
 internal object BackupArchiveCodec {
-    private const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+    internal const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
     private const val MAX_JSON_BYTES = 16 * 1024 * 1024
     private const val MAX_ENTRIES = 2048
     private val json = Json {

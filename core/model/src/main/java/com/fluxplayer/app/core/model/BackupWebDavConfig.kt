@@ -21,8 +21,6 @@ data class BackupWebDavConfig(
     val subfolder: String = "",
     /** 设备名称，用于在备份文件名中标识来源（留空则不添加） */
     val deviceName: String = "",
-    /** 打开软件时自动检查是否有新备份 */
-    val autoCheckNewBackup: Boolean = false,
     /** 自动备份模式：off 关闭，local 仅本地目录，remote 仅 WebDAV，both 两者都执行。 */
     val autoBackupSyncMode: String = AUTO_SYNC_MODE_OFF,
     /** 两次自动备份的最小间隔（分钟），取值来自 [AUTO_BACKUP_INTERVAL_PRESETS]，默认一周。 */
@@ -39,8 +37,6 @@ data class BackupWebDavConfig(
     val localDirectoryUri: String = "",
     /** 兼容旧备份格式，不再自动删除旧备份。 */
     val keepOnlyLatestBackup: Boolean = false,
-    /** 恢复时忽略的配置项列表 */
-    val restoreIgnoreList: List<String> = emptyList(),
     /** 标记：服务器上检测到新备份，需要提示用户恢复 */
     val hasPendingNewBackup: Boolean = false,
     /** 最近已经检查或上传过的远程备份，用于避免重复提示。 */

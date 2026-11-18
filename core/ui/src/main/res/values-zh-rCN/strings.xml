@@ -380,8 +380,6 @@
     <string name="backup_device_name_hint">如：我的手机</string>
     <string name="backup_test_webdav">测试 WebDAV 配置</string>
     <string name="backup_test_webdav_desc">测试 WebDAV 服务工作状态</string>
-    <string name="backup_auto_check">自动检查新备份</string>
-    <string name="backup_auto_check_desc">打开软件时检查是否有新备份，有新备份时提示是否更新</string>
     <string name="backup_auto_sync">自动备份同步</string>
     <string name="backup_auto_sync_desc">选择自动备份时的同步行为</string>
     <string name="backup_sync_both">备份至本地与网络</string>

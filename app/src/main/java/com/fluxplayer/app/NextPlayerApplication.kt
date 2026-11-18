@@ -73,11 +73,6 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
 
         Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))
 
-        // 如果启用自动检查，在后台检查新备份
-        applicationScope.launch(Dispatchers.IO) {
-            autoBackupHelper.checkNewBackupAvailable()
-        }
-
         // 「打开应用后备份一次」的时机：进程启动即触发，间隔由备份设置控制
         applicationScope.launch(Dispatchers.IO) {
             autoBackupHelper.performAutoBackup(onLaunch = true)

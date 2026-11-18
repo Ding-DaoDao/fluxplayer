@@ -84,17 +84,7 @@ class BackupViewModel @Inject constructor(
             state.update { it.copy(connectionMessage = null, remoteFiles = emptyList()) }
             // 新装或刚填好 WebDAV 时，不必等下次冷启动，立刻检测一次远端是否已有备份。
             val saved = backupWebDavDataSource.config.first()
-            if (saved.isConfigured && saved.autoCheckNewBackup) {
-                autoBackupHelper.checkNewBackupAvailable()
-            }
-        }
-    }
-
-    fun setAutoCheckNewBackup(enabled: Boolean) {
-        execute {
-            backupWebDavDataSource.updateOrThrow { it.copy(autoCheckNewBackup = enabled) }
-            val saved = backupWebDavDataSource.config.first()
-            if (enabled && saved.isConfigured) {
+            if (saved.isConfigured) {
                 autoBackupHelper.checkNewBackupAvailable()
             }
         }

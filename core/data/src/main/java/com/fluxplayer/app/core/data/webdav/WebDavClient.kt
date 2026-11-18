@@ -87,7 +87,7 @@ class WebDavClient(
                     if (!response.isSuccessful) {
                         Log.w(TAG, "PROPFIND failed: HTTP ${response.code} for $url")
                         return@readCancellable Result.failure(
-                            WebDavException("HTTP ${response.code}: ${response.message}"),
+                            WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code),
                         )
                     }
 
@@ -126,7 +126,7 @@ class WebDavClient(
                     if (response.isSuccessful) {
                         Result.success(true)
                     } else {
-                        Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                        Result.failure(WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code))
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -307,10 +307,11 @@ class WebDavClient(
                 .build()
 
             client.newCall(request).execute().use { response ->
-                if (response.isSuccessful || response.code == 201) {
+                // 405 = 目录已存在（RFC 4918），对“确保目录存在”的调用方来说等同于成功。
+                if (response.isSuccessful || response.code == 201 || response.code == 405) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code))
                 }
             }
         } catch (e: Exception) {
@@ -341,7 +342,7 @@ class WebDavClient(
                 if (response.isSuccessful || response.code == 204) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code))
                 }
             }
         } catch (e: Exception) {
@@ -377,7 +378,7 @@ class WebDavClient(
                 if (response.isSuccessful || response.code in 200..299) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code))
                 }
             }
         } catch (e: Exception) {
@@ -413,7 +414,7 @@ class WebDavClient(
                 if (response.isSuccessful || response.code in 200..299) {
                     Result.success(Unit)
                 } else {
-                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}"))
+                    Result.failure(WebDavException("HTTP ${response.code}: ${response.message}", statusCode = response.code))
                 }
             }
         } catch (e: Exception) {
@@ -466,7 +467,7 @@ class WebDavClient(
                     } else {
                         val errBody = resp.body?.string() ?: ""
                         Log.w(TAG, "PUT failed for path=$path: HTTP ${resp.code} body=$errBody")
-                        Result.failure(WebDavException("HTTP ${resp.code}: ${resp.message}, body=$errBody"))
+                        Result.failure(WebDavException("HTTP ${resp.code}: ${resp.message}, body=$errBody", statusCode = resp.code))
                     }
                 }
             } catch (cancelled: CancellationException) {
@@ -501,7 +502,7 @@ class WebDavClient(
                 client.newCall(request).readCancellable { resp ->
                     if (!resp.isSuccessful) {
                         return@readCancellable Result.failure(
-                            WebDavException("HTTP ${resp.code}: ${resp.message}"),
+                            WebDavException("HTTP ${resp.code}: ${resp.message}", statusCode = resp.code),
                         )
                     }
                     val body = checkNotNull(resp.body) { "服务器没有返回备份内容" }
@@ -561,5 +562,10 @@ class WebDavClient(
         else -> this
     }
 
-    class WebDavException(message: String, cause: Throwable? = null) : Exception(message, cause)
+    /** [statusCode] 仅在服务器返回了非 2xx HTTP 状态时存在，供调用方区分 404 / 405 等语义。 */
+    class WebDavException(
+        message: String,
+        cause: Throwable? = null,
+        val statusCode: Int? = null,
+    ) : Exception(message, cause)
 }

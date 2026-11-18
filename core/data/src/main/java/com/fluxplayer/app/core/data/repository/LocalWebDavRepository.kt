@@ -1,6 +1,7 @@
 package com.fluxplayer.app.core.data.repository
 
 import com.fluxplayer.app.core.common.di.ApplicationScope
+import com.fluxplayer.app.core.data.backup.BackupArchiveCodec
 import com.fluxplayer.app.core.data.webdav.WebDavClient
 import com.fluxplayer.app.core.datastore.datasource.WebDavServersDataSource
 import com.fluxplayer.app.core.model.WebDavResource
@@ -88,6 +89,7 @@ class LocalWebDavRepository @Inject constructor(
     }
 
     override suspend fun downloadFile(baseUrl: String, path: String, authHeader: String): Result<ByteArray> {
-        return webDavClient.get(baseUrl, path, authHeader, maxBytes = 32L * 1024 * 1024)
+        // 与本地导入、归档解码共用同一上限，避免远端能存的包下载时被判“过大”。
+        return webDavClient.get(baseUrl, path, authHeader, maxBytes = BackupArchiveCodec.MAX_ARCHIVE_BYTES.toLong() + 128)
     }
 }

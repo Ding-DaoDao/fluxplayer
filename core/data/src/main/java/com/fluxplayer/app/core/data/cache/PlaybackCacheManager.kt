@@ -1,17 +1,21 @@
 package com.fluxplayer.app.core.data.cache
 
 import android.content.Context
+import android.util.Log
 import androidx.media3.common.C
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.TreeSet
 import javax.inject.Inject
 import javax.inject.Singleton
+
+private const val CLOUD_KEY_PREFIX = "cloud://"
 
 @Singleton
 class PlaybackCacheManager @Inject constructor(
@@ -47,6 +51,36 @@ class PlaybackCacheManager @Inject constructor(
         } else {
             // 保留数据源正在使用的实例和目录锁，只清除缓存内容。
             synchronized(current) { current.keys.toList().forEach(current::removeResource) }
+        }
+    }
+
+    /**
+     * 只清除云盘播放缓存（缓存键以 cloud:// 开头）。
+     * 恢复备份或更换账号后，旧凭证下载的数据与签名清单可能已失效，不能继续复用。
+     * 清理失败只记录日志，不能影响调用方的备份恢复流程。
+     */
+    @Synchronized
+    fun clearCloudEntries() {
+        try {
+            val current = cache
+            if (current == null) {
+                if (!cacheDir.exists()) return
+                // 缓存尚未被播放服务打开：临时打开一次，避免误删本地/普通网络缓存。
+                val temporary = SimpleCache(cacheDir, NoOpCacheEvictor(), databaseProvider)
+                try {
+                    synchronized(temporary) {
+                        temporary.keys.filter { it.startsWith(CLOUD_KEY_PREFIX) }.forEach(temporary::removeResource)
+                    }
+                } finally {
+                    temporary.release()
+                }
+                return
+            }
+            synchronized(current) {
+                current.keys.filter { it.startsWith(CLOUD_KEY_PREFIX) }.forEach(current::removeResource)
+            }
+        } catch (error: Exception) {
+            Log.w("PlaybackCacheManager", "清理云盘播放缓存失败", error)
         }
     }
 

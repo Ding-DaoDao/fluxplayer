@@ -405,8 +405,6 @@
     <string name="backup_device_name_format_hint">Backup file format: fluxplayer_backup_{DeviceName}_{Date}_{Time}.zip</string>
     <string name="backup_test_webdav">Test WebDAV Configuration</string>
     <string name="backup_test_webdav_desc">Test WebDAV service status</string>
-    <string name="backup_auto_check">Auto check new backups</string>
-    <string name="backup_auto_check_desc">Check for new backups when opening the app, and prompt to restore if available</string>
     <string name="backup_auto_sync">Auto backup sync</string>
     <string name="backup_auto_sync_desc">Select auto backup sync behavior</string>
     <string name="backup_sync_both">Backup to local &amp; network</string>

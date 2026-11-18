@@ -92,7 +92,9 @@ class MainActivity : ComponentActivity() {
 
     /** 应用回到前台时重新检测远程备份，至少间隔一段时间，避免频繁请求 WebDAV。 */
     private val backupCheckMinIntervalMs = 30 * 60 * 1000L
-    private var lastBackupCheckAt = System.currentTimeMillis()
+    // 初始为 0，保证冷启动进入前台时一定会检测一次远端新备份；
+    // 之后同一进程内最多每 backupCheckMinIntervalMs 检测一次，避免频繁请求。
+    private var lastBackupCheckAt = 0L
 
     @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {

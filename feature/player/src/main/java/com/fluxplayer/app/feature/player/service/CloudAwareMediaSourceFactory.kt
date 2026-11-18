@@ -25,6 +25,7 @@ class CloudAwareMediaSourceFactory(
     private var storedDrmSessionManagerProvider: DrmSessionManagerProvider? = null
     private var storedLoadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
     private var simpleCache: SimpleCache? = null
+    private val manifestCounter = java.util.concurrent.atomic.AtomicLong()
 
     fun updateCacheSettings(maxSizeBytes: Long) {
         val manager = playbackCacheManager ?: return
@@ -72,10 +73,17 @@ class CloudAwareMediaSourceFactory(
             val account = ownerUri.getQueryParameter("account") ?: "legacy"
             val scoped = authAwareFactory.forCloudAccount(ownerProvider, account)
             val cache = simpleCache
+            // 清单文件每次播放重新拉取：阿里云盘等直链的 HLS 清单带签名，过期后
+            // 缓存中按 path 复用的旧清单仍指向已失效的分片地址，会直接报 source error。
+            val manifestGeneration = manifestCounter.incrementAndGet()
             val source: DataSource.Factory = if (cache != null) {
                 CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(scoped)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                    .setCacheKeyFactory { spec -> "${mediaItem.mediaId}|${spec.uri.path}" }
+                    .setCacheKeyFactory { spec ->
+                        val path = spec.uri.path.orEmpty()
+                        val base = "${mediaItem.mediaId}|$path"
+                        if (isManifestPath(path)) "$base|manifest-$manifestGeneration" else base
+                    }
             } else scoped
             val ownedFactory = DefaultMediaSourceFactory(source)
             storedDrmSessionManagerProvider?.let { ownedFactory.setDrmSessionManagerProvider(it) }
@@ -131,5 +139,8 @@ class CloudAwareMediaSourceFactory(
 
     companion object {
         private const val TAG = "CloudAwareMediaSourceFactory"
+
+        private fun isManifestPath(path: String): Boolean =
+            path.endsWith(".m3u8", ignoreCase = true) || path.endsWith(".mpd", ignoreCase = true)
     }
 }

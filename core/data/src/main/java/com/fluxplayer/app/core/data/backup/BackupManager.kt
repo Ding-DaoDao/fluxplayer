@@ -6,12 +6,14 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
+import com.fluxplayer.app.core.data.cache.PlaybackCacheManager
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
 import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
 import com.fluxplayer.app.core.data.repository.WebDavRepository
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
+import com.fluxplayer.app.core.data.webdav.WebDavClient.WebDavException
 import com.fluxplayer.app.core.data.yun139.Yun139AuthProvider
 import com.fluxplayer.app.core.database.dao.MediumStateDao
 import com.fluxplayer.app.core.database.dao.PlaybackHistoryDao
@@ -58,6 +60,7 @@ class BackupManager @Inject constructor(
     private val playbackHistoryDao: PlaybackHistoryDao,
     private val mediumStateDao: MediumStateDao,
     private val searchHistoryDataSource: SearchHistoryDataSource,
+    private val playbackCacheManager: PlaybackCacheManager,
     @ApplicationContext private val context: Context,
 ) {
     private val operationMutex = Mutex()
@@ -118,62 +121,59 @@ class BackupManager @Inject constructor(
      * 旧备份包里的 OpenList 数据库与听书封面不再落盘：它们分别是原设备扫描出的索引和下载缓存，
      * 换设备后本就不适用，交回应用重新生成比覆盖新机的数据更安全。
      */
-    suspend fun restoreFromBackup(archive: BackupArchive, ignoreList: Set<String> = emptySet()) = withContext(Dispatchers.IO) {
+    suspend fun restoreFromBackup(archive: BackupArchive) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val backup = archive.data
             BackupArchiveCodec.validate(backup)
-            if ("app_preferences" !in ignoreList) {
-                backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
-                backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
-                audiobookProgressRepository.restore(backup.appPreferences)
-                appPreferencesDataSource.updateOrThrow { AudiobookProgressRepository.withoutLegacyProgress(backup.appPreferences) }
+            backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
+            backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
+            audiobookProgressRepository.restore(backup.appPreferences)
+            appPreferencesDataSource.updateOrThrow { AudiobookProgressRepository.withoutLegacyProgress(backup.appPreferences) }
+            playerPreferencesDataSource.updateOrThrow { backup.playerPreferences }
+            restorePlaybackHistory(backup.playbackHistory)
+            restoreMediaStates(backup.mediaStates)
+            backup.searchHistory?.let { restoreSearchHistory(it) }
+            backup.listeningSourceConfig?.takeIf { it.isNotEmpty() }?.let { SourceHost.importConfig(it) }
+            webDavServersDataSource.updateOrThrow { backup.webDavServers }
+            backup.openListConfig?.let(::restoreOpenListConfig)
+            if (backup.cloudAccounts != null) {
+                com.fluxplayer.app.core.data.cloud.CloudAccountStore.importData(context, requireNotNull(backup.cloudAccounts))
+            } else {
+                backup.alipanConfig?.let(::restoreAlipanConfig)
+                backup.cloud189Config?.let(::restoreCloud189Config)
+                backup.pan123Config?.let(::restorePan123Config)
+                backup.quarkConfig?.let(::restoreQuarkConfig)
+                backup.yun139Config?.let(::restoreYun139Config)
+                com.fluxplayer.app.core.data.cloud.CloudAccountStore.notifyCredentialsRestored()
             }
-            if ("player_preferences" !in ignoreList) {
-                playerPreferencesDataSource.updateOrThrow { backup.playerPreferences }
-            }
-            if ("playback_history" !in ignoreList) {
-                restorePlaybackHistory(backup.playbackHistory)
-                restoreMediaStates(backup.mediaStates)
-            }
-            if ("search_history" !in ignoreList) {
-                backup.searchHistory?.let { restoreSearchHistory(it) }
-            }
-            if ("listening_source_config" !in ignoreList) {
-                backup.listeningSourceConfig?.takeIf { it.isNotEmpty() }?.let { SourceHost.importConfig(it) }
-            }
-            if ("webdav_servers" !in ignoreList) webDavServersDataSource.updateOrThrow { backup.webDavServers }
-            if ("openlist_config" !in ignoreList) {
-                backup.openListConfig?.let(::restoreOpenListConfig)
-            }
-            if ("cloud_credentials" !in ignoreList) {
-                if (backup.cloudAccounts != null) {
-                    com.fluxplayer.app.core.data.cloud.CloudAccountStore.importData(context, requireNotNull(backup.cloudAccounts))
-                } else {
-                    backup.alipanConfig?.let(::restoreAlipanConfig)
-                    backup.cloud189Config?.let(::restoreCloud189Config)
-                    backup.pan123Config?.let(::restorePan123Config)
-                    backup.quarkConfig?.let(::restoreQuarkConfig)
-                    backup.yun139Config?.let(::restoreYun139Config)
-                    com.fluxplayer.app.core.data.cloud.CloudAccountStore.notifyCredentialsRestored()
-                }
-            }
-            if ("backup_settings" !in ignoreList) {
-                backup.backupWebDavConfig?.let { restored ->
-                    backupWebDavDataSource.updateOrThrow { current ->
-                        restored.copy(
+            // 备份设置只迁移“行为偏好”。本机已经配置过服务器时，地址、账号与运行状态保持本机值：
+            // 否则同机恢复旧包会悄悄把备份写到包里的另一台服务器，且自动备份被静默关闭。
+            backup.backupWebDavConfig?.let { restored ->
+                backupWebDavDataSource.updateOrThrow { current ->
+                    if (current.isConfigured) {
+                        current.copy(
+                            autoBackupIntervalMinutes = restored.autoBackupIntervalMinutes,
+                            autoBackupTrigger = restored.autoBackupTrigger,
+                            autoBackupRetentionCount = restored.autoBackupRetentionCount,
                             backupPath = "",
-                            localDirectoryUri = current.localDirectoryUri,
-                            autoBackupSyncMode = BackupWebDavConfig.AUTO_SYNC_MODE_OFF,
-                            // 备份文件里的上次备份时刻属于来源设备，保留本机的值，避免恢复后被别人的时间挡住。
-                            lastAutoBackupAt = current.lastAutoBackupAt,
-                            hasPendingNewBackup = false,
-                            lastSeenRemoteBackup = "",
-                            lastSeenRemoteBackupAt = 0,
-                            deviceName = current.deviceName,
+                        )
+                    } else {
+                        current.copy(
+                            url = restored.url,
+                            username = restored.username,
+                            password = restored.password,
+                            subfolder = restored.subfolder,
+                            autoBackupIntervalMinutes = restored.autoBackupIntervalMinutes,
+                            autoBackupTrigger = restored.autoBackupTrigger,
+                            autoBackupRetentionCount = restored.autoBackupRetentionCount,
+                            backupPath = "",
                         )
                     }
                 }
             }
+            // 凭证被替换后，旧账号下载的云盘缓存与已过期的签名清单不能再复用，
+            // 否则从历史记录重新播放时会直接报 source error。
+            playbackCacheManager.clearCloudEntries()
         }
     }
 
@@ -289,7 +289,7 @@ class BackupManager @Inject constructor(
                 while (true) {
                     val count = stream.read(buffer)
                     if (count < 0) break
-                    require(output.size() + count <= 65 * 1024 * 1024 + 128) { "备份文件过大" }
+                    require(output.size() + count <= BackupArchiveCodec.MAX_ARCHIVE_BYTES + 128) { "备份文件过大" }
                     output.write(buffer, 0, count)
                 }
                 decodeArchive(output.toByteArray())
@@ -308,7 +308,11 @@ class BackupManager @Inject constructor(
                 config.subfolder.trim('/').split('/').filter { it.isNotBlank() }.forEach { part ->
                     require(part != "." && part != ".." && !part.contains('\\')) { "无效的 WebDAV 子文件夹" }
                     folder += "/$part"
-                    if (webDavRepository.listDirectory(config.url, "$folder/", config.basicAuthHeader).isFailure) {
+                    val listed = webDavRepository.listDirectory(config.url, "$folder/", config.basicAuthHeader)
+                    if (listed.isFailure) {
+                        // 只有“目录不存在”才去创建；鉴权失败、超时等直接上抛，避免把 MKCOL 的 405 错误丢给用户。
+                        val missing = (listed.exceptionOrNull() as? WebDavException)?.statusCode == 404
+                        if (!missing) listed.getOrThrow()
                         webDavRepository.createFolder(config.url, folder, config.basicAuthHeader).getOrThrow()
                     }
                 }

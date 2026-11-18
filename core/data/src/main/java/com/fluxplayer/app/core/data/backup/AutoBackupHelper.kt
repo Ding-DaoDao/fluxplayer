@@ -38,14 +38,18 @@ class AutoBackupHelper @Inject constructor(
             if (!runLocal && !runRemote) return
             val now = System.currentTimeMillis()
             if (now - config.lastAutoBackupAt < config.effectiveAutoBackupIntervalMs()) return
-            // 先记录时刻，失败的备份同样受间隔约束，避免故障时反复重试拖住后台任务。
+            // 先记录时刻，避免后台任务被重复触发；若本轮全部失败，再把时刻回退，让下次触发重试。
+            val previousLastAutoBackupAt = config.lastAutoBackupAt
             backupWebDavDataSource.updateOrThrow { it.copy(lastAutoBackupAt = now) }
             val keep = config.effectiveAutoBackupRetentionCount
+            var anySucceeded = false
             if (runLocal) {
                 val directory = android.net.Uri.parse(config.localDirectoryUri)
                 val result = backupResult { backupManager.exportToDirectory(directory, config.generateBackupFileName()) }
-                result.onSuccess { showSuccess(it.successMessage("本地自动备份成功")) }
-                    .onFailure { Log.e(TAG, "本地自动备份失败", it) }
+                result.onSuccess {
+                    anySucceeded = true
+                    showSuccess(it.successMessage("本地自动备份成功"))
+                }.onFailure { Log.e(TAG, "本地自动备份失败", it) }
                 // 只在备份成功后再清理，且清理失败不影响备份结果，仅留日志。
                 result.getOrNull()?.let { exported ->
                     backupManager.pruneLocalBackups(directory, keep, exported.fileName)
@@ -54,12 +58,18 @@ class AutoBackupHelper @Inject constructor(
             }
             if (runRemote) {
                 val result = backupManager.uploadToCloud(config)
-                result.onSuccess { showSuccess(it.successMessage("在线自动备份成功：${it.fileName}")) }
-                    .onFailure { Log.e(TAG, "WebDAV 自动备份失败", it) }
+                result.onSuccess {
+                    anySucceeded = true
+                    showSuccess(it.successMessage("在线自动备份成功：${it.fileName}"))
+                }.onFailure { Log.e(TAG, "WebDAV 自动备份失败", it) }
                 result.getOrNull()?.let { exported ->
                     backupManager.pruneRemoteBackups(config, keep, exported.fileName)
                         .onFailure { Log.w(TAG, "清理远端旧备份失败", it) }
                 }
+            }
+            // 一次都没成功时回退时间戳：否则默认一周的间隔会让一次网络抖动断掉整周的备份。
+            if (!anySucceeded) {
+                backupWebDavDataSource.updateOrThrow { it.copy(lastAutoBackupAt = previousLastAutoBackupAt) }
             }
         }
     }
@@ -72,7 +82,7 @@ class AutoBackupHelper @Inject constructor(
 
     suspend fun checkNewBackupAvailable(): Boolean {
         val config = backupWebDavDataSource.config.first()
-        if (!config.isConfigured || !config.autoCheckNewBackup) return false
+        if (!config.isConfigured) return false
         return backupResult {
             backupManager.listRemoteBackupFiles(config).getOrThrow().let { files ->
                 val latest = files.firstOrNull() ?: return@let false

@@ -20,7 +20,9 @@
 - 恢复时也不再把这些附件落盘：旧包里的封面与索引属于来源设备，换机后不适用，交由应用重建。解码仍接受这些条目，老包不会因此报错。
 - `backup.json` 用 `explicitNulls = false` 编码（空值不落盘），ZIP 压缩级别 9。`encodeDefaults` 必须保持 `true`，否则 `version` 不会写出，解码会直接拒绝。
 - 播放记录最多携带最近 500 条（`MAX_BACKUP_HISTORY_ITEMS`）。
-- 恢复改为一次性全量确认，`restoreIgnoreList` 不再有界面入口；`restoreFromBackup` 的 `ignoreList` 参数保留给内部调用。
+- 恢复改为一次性全量确认：`restoreIgnoreList` 与 `restoreFromBackup` 的 `ignoreList` 参数已移除，恢复始终全量执行。
+- 恢复 `backup_settings` 只迁移行为偏好（间隔、触发时机、保留数量）；本机已配置 WebDAV 时保留地址、账号密码与运行状态，仅在未配置时采用包内目标。
+- 打开应用即检测远端新备份（`MainActivity.onStart`，冷启动触发，30 分钟内不重复），不再依赖「自动检查」开关。
 - 备份仍是明文 ZIP：设置、各网盘凭证、OpenList 管理员密码全部包含，因此不可分享该文件。
 
 版本号未变（仍为 4）——字段结构没动，只是可选字段不再写出。

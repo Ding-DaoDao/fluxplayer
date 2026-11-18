@@ -231,15 +231,6 @@ fun BackupScreen(
                     enabled = config.autoBackupEnabled && !state.isLoading,
                     onClick = { showRetention = true },
                 )
-                HorizontalDivider()
-                PreferenceSwitch(
-                    title = stringResource(R.string.backup_auto_check),
-                    description = stringResource(R.string.backup_auto_check_desc),
-                    isChecked = config.autoCheckNewBackup,
-                    enabled = config.isConfigured && !state.isLoading,
-                    isLastItem = true,
-                    onClick = { viewModel.setAutoCheckNewBackup(!config.autoCheckNewBackup) },
-                )
                 Spacer(Modifier.height(24.dp))
             }
             SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
