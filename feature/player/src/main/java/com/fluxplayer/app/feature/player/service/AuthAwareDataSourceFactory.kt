@@ -146,6 +146,15 @@ private class AuthAwareDataSource(
             } catch (e: HttpDataSource.InvalidResponseCodeException) {
                 lastException = e
                 Log.w(TAG, "openWithRetry: attempt=$attempt HTTP ${e.responseCode}")
+                // 阿里云 CDN 把 Referer 纳入签名，历史上有两个域名。
+                // 首次 403 时用旧域名重试一次，避免签发域名切换期间直接播放失败。
+                if (e.responseCode == 403 && attempt == 0 && delegate is HttpDataSource &&
+                    (cloudProvider ?: CloudPlayHeaders.activeProvider) == "alipan"
+                ) {
+                    runCatching { delegate.close() }
+                    delegate.setRequestProperty("Referer", AliyunAuthProvider.LEGACY_PLAY_REFERER)
+                    continue
+                }
                 // 认证、链接失效和范围错误交给播放器处理，仅重试临时服务故障。
                 if (e.responseCode !in setOf(408, 429, 500, 502, 503, 504)) throw e
                 runCatching { delegate.close() }
@@ -231,7 +240,7 @@ private class AuthAwareDataSource(
         if ("alipanPlay" in fragment && AliyunAuthProvider.isActive) {
             Log.d(TAG, "applyHttpAuth: Applying Aliyun auth")
             http.setRequestProperty("Authorization", AliyunAuthProvider.authorization)
-            http.setRequestProperty("Referer", "https://www.alipan.com/")
+            http.setRequestProperty("Referer", AliyunAuthProvider.PLAY_REFERER)
             http.setRequestProperty("User-Agent", AliyunAuthProvider.userAgent)
             return
         }
@@ -294,7 +303,7 @@ private class AuthAwareDataSource(
                 http.setRequestProperty("User-Agent", auth.userAgent)
             } else if (playbackProvider == "alipan" && AliyunAuthProvider.isActive) {
                 http.setRequestProperty("Authorization", AliyunAuthProvider.authorization)
-                http.setRequestProperty("Referer", "https://www.alipan.com/")
+                http.setRequestProperty("Referer", AliyunAuthProvider.PLAY_REFERER)
                 http.setRequestProperty("User-Agent", AliyunAuthProvider.userAgent)
             } else if (playbackProvider == "pan123" && Pan123AuthProvider.isActive) {
                 Log.d(TAG, "applyHttpAuth: FALLBACK - Pan123AuthProvider.isActive, setting headers")

@@ -193,7 +193,7 @@ fun CloudFeaturesDialog(
     fun download(url: String, file: CloudRemoteFile) {
         val host = Uri.parse(url).host.orEmpty()
         val referer = when (features.provider) {
-            "alipan" -> "https://www.alipan.com/"
+            "alipan" -> com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider.PLAY_REFERER
             "cloud189" -> "https://cloud.189.cn/"
             "yun139" -> "https://yun.139.com/"
             "uc" -> "https://drive.uc.cn/"

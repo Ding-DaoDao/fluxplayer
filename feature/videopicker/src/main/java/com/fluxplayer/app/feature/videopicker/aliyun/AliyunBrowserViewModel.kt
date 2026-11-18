@@ -451,7 +451,16 @@ class AliyunBrowserViewModel @Inject constructor(
 
     fun triggerReLogin() {
         val prefs = getApplication<Application>().cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        prefs.edit().clear().apply()
+        // 只清理随 token 失效的字段。设备私钥/设备标识必须保留：网页登录只能拿回
+        // access_token，重建 X-Device-Id/X-Signature 设备会话要靠本机私钥，
+        // 否则重登后目录能浏览、取播放/下载地址会被服务端拒绝。
+        prefs.edit()
+            .remove("authorization")
+            .remove("refresh_token")
+            .remove("expires_at")
+            .remove("previous_authorization")
+            .putLong("device_session_expires_at", 0)
+            .apply()
         AliyunAuthProvider.clear()
         directoryCache.clear()
         // 不清理 Cookie/WebStorage！保留 WebView 中的登录会话，

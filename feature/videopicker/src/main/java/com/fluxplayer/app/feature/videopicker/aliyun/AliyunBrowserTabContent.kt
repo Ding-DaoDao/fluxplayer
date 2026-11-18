@@ -65,7 +65,13 @@ fun AliyunBrowserTabContent(
     viewModel: AliyunBrowserViewModel = hiltViewModel(),
 ) {
     val loginLaunchState = rememberCloudLoginLaunchState("alipan")
-    LaunchedEffect(Unit) { viewModel.tryRestoreSession() }
+    // 本地凭证恢复完成前不要自动弹网页登录，否则冷启动会先闪一次 WebView。
+    // 不能用 rememberSaveable：进程被回收后恢复界面会带着 true 直接跳过判断。
+    var restoreChecked by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        viewModel.tryRestoreSession()
+        restoreChecked = true
+    }
     LaunchedEffect(Unit) { onLogoutReady { viewModel.logout() } }
 
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -239,15 +245,19 @@ fun AliyunBrowserTabContent(
                 }
             },
             loginContent = {
-                AliyunLoginScreen(
-                    loginLaunchState = loginLaunchState,
-                    busy = state.isLoading,
-                    error = state.error,
-                    onBackToBrowse = onBackToBrowse,
-                    onLoginWithAuthorization = { auth -> viewModel.loginWithAuthorization(auth) },
-                    onLoginWithTokenJson = { json -> viewModel.loginWithTokenJson(json) },
-                    autoOpenWebView = state.reLoginRequired,
-                )
+                if (!restoreChecked) {
+                    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { MediaLoadingIndicator() }
+                } else {
+                    AliyunLoginScreen(
+                        loginLaunchState = loginLaunchState,
+                        busy = state.isLoading,
+                        error = state.error,
+                        onBackToBrowse = onBackToBrowse,
+                        onLoginWithAuthorization = { auth -> viewModel.loginWithAuthorization(auth) },
+                        onLoginWithTokenJson = { json -> viewModel.loginWithTokenJson(json) },
+                        autoOpenWebView = state.reLoginRequired,
+                    )
+                }
             },
             onCreateFolder = { showCreateFolderDialog = true },
             providerName = "阿里云盘",

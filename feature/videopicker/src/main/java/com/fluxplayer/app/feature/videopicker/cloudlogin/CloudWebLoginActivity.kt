@@ -46,6 +46,18 @@ class CloudWebLoginActivity : ComponentActivity() {
     private var completed = false
     private var resumed = false
     private var pageReady = false
+
+    // 阿里网页自身的接口请求会带设备会话头，登录成功时与 token 一起交给业务层。
+    @Volatile
+    private var aliyunDeviceId: String? = null
+
+    @Volatile
+    private var aliyunSignature: String? = null
+
+    @Volatile
+    private var aliyunAuthorization: String? = null
+
+    private var aliyunTokenSeenAt = 0L
     private val poll = object : Runnable {
         override fun run() {
             if (completed || !resumed) return
@@ -146,6 +158,7 @@ class CloudWebLoginActivity : ComponentActivity() {
                 return !CloudLoginPages.allowsNavigation(provider, request.url.toString())
             }
             override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+                if (provider == "alipan") captureAliyunDeviceHeaders(request)
                 if (provider == "xunlei" && request.isForMainFrame && request.url.toString() == CloudLoginPages.PREPARE) {
                     return WebResourceResponse("text/html", "UTF-8", ByteArrayInputStream(CloudLoginPages.bootstrap("Xqp0kJBXWhwaTpB6", CloudLoginPages.login(provider, false)).toByteArray(Charsets.UTF_8)))
                 }
@@ -256,10 +269,43 @@ class CloudWebLoginActivity : ComponentActivity() {
                     val refresh = GuangyaProtocol.first(data, "refresh_token", "refreshToken")
                     if (provider == "guangya" && (access.isBlank() || refresh.isBlank())) return@runCatching
                     if (provider == "alipan" && access.isBlank()) return@runCatching
-                    if (access.isNotBlank() || refresh.isNotBlank()) accept(raw)
+                    if (provider == "alipan" && aliyunSignature == null) {
+                        // token 先于接口请求出现时，最多再等 3 秒让网页把设备头带出来
+                        if (aliyunTokenSeenAt == 0L) aliyunTokenSeenAt = System.currentTimeMillis()
+                        if (System.currentTimeMillis() - aliyunTokenSeenAt < 3000) return@runCatching
+                    }
+                    if (access.isNotBlank() || refresh.isNotBlank()) accept(if (provider == "alipan") withAliyunDeviceHeaders(raw) else raw)
                 }
             }
         }
+    }
+
+    /** 网页自身请求头才是与 token 配套的设备会话，这里按接口域名收集。 */
+    private fun captureAliyunDeviceHeaders(request: WebResourceRequest) {
+        val host = request.url.host.orEmpty()
+        if (host != "api.aliyundrive.com" && host != "user.aliyundrive.com" &&
+            host != "api.alipan.com" && host != "user.alipan.com"
+        ) {
+            return
+        }
+        val headers = request.requestHeaders ?: return
+        headers["x-device-id"]?.takeIf { it.isNotBlank() }?.let { aliyunDeviceId = it }
+        headers["x-signature"]?.takeIf { it.isNotBlank() }?.let { aliyunSignature = it }
+        headers["authorization"]?.takeIf { it.isNotBlank() }?.let { aliyunAuthorization = it }
+    }
+
+    /** 只在设备头与本次 token 属于同一登录会话时合并，避免切换账号时串用。 */
+    private fun withAliyunDeviceHeaders(raw: String): String {
+        val deviceId = aliyunDeviceId ?: return raw
+        val signature = aliyunSignature ?: return raw
+        return runCatching {
+            val token = JSONObject(raw)
+            val access = token.optString("access_token", "")
+            if (access.isBlank()) return@runCatching raw
+            val authorization = aliyunAuthorization
+            if (!authorization.isNullOrBlank() && authorization != "Bearer $access") return@runCatching raw
+            token.put("device_id", deviceId).put("x_signature", signature).toString()
+        }.getOrDefault(raw)
     }
     override fun onResume() { super.onResume(); resumed = true; handler.removeCallbacks(poll); handler.post(poll) }
     override fun onPause() { resumed = false; handler.removeCallbacks(poll); super.onPause() }

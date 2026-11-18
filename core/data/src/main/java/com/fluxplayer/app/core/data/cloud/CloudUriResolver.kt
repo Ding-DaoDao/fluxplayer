@@ -482,7 +482,9 @@ class CloudUriResolver @Inject constructor(
         // 注册阿里云播放头（后缀匹配覆盖所有 *.alipan.com 子域名）
         CloudPlayHeaders.registerSuffix(".alipan.com") { AliyunAuthProvider.getPlayHeaders() }
 
-        val playResult = client.getVideoPreviewPlayInfo(fileId).getOrNull()
+        val playResult = client.getVideoPreviewPlayInfo(fileId)
+            .onFailure { Log.w(TAG, "resolveAlipan: 获取视频播放信息失败: ${it.message}") }
+            .getOrNull()
         if (playResult != null && playResult.urls.isNotEmpty()) {
             // 缓存所有清晰度选项，供播放器切换
             if (playResult.urls.size > 1) {
@@ -494,7 +496,9 @@ class CloudUriResolver @Inject constructor(
             return playResult.urls.first() + "#alipanPlay=true#"
         }
 
-        val dlUrl = client.getDownloadUrl(fileId).getOrNull()
+        val dlUrl = client.getDownloadUrl(fileId)
+            .onFailure { Log.w(TAG, "resolveAlipan: 获取下载地址失败: ${it.message}") }
+            .getOrNull()
         if (dlUrl != null) return dlUrl + "#alipanPlay=true#"
         return null
     }

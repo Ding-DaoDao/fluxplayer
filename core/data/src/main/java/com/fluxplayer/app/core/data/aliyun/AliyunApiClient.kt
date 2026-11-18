@@ -2,6 +2,7 @@ package com.fluxplayer.app.core.data.aliyun
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.util.Log
 import com.fluxplayer.app.core.data.BaseCloudApiClient
 import com.fluxplayer.app.core.data.CloudHttpClient
 import com.fluxplayer.app.core.data.cloud.CloudListGate
@@ -31,6 +32,7 @@ class AliyunApiClient(
     private var sessionPreferences: SharedPreferences? = null
 
     companion object {
+        private const val TAG = "AliyunApiClient"
         private val sessionMutex = Mutex()
         private const val UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
@@ -83,7 +85,14 @@ class AliyunApiClient(
         val prefs = sessionPreferences
         if (retry && prefs?.getSecret("alipan", "authorization") == initial) {
             if (CloudTokenExpiry.needsRefresh(prefs.getLong("expires_at", CloudTokenExpiry.fromToken(initial)))) refreshSession(initial)
-            if (!prefs.getSecret("alipan", "device_private_key").isNullOrBlank() && CloudTokenExpiry.needsRefresh(prefs.getLong("device_session_expires_at", 0))) renewDeviceSession(authorization)
+            val deviceKey = prefs.getSecret("alipan", "device_private_key")
+            val deviceSessionExpiresAt = prefs.getLong("device_session_expires_at", 0)
+            if (deviceKey.isNullOrBlank() || deviceSessionExpiresAt <= 0 || CloudTokenExpiry.needsRefresh(deviceSessionExpiresAt)) {
+                // 私钥缺失时也尝试建一次设备会话，否则重登后永远无法恢复设备签名。
+                // 失败不阻塞目录浏览，播放类接口收到签名错误后会再强制续期一次。
+                runCatching { renewDeviceSession(authorization) }
+                    .onFailure { Log.w(TAG, "预续期设备会话失败: ${it.message}") }
+            }
         }
         val expected = authorization
         val builder = Request.Builder().url(url)
@@ -166,7 +175,14 @@ class AliyunApiClient(
         val prefs = sessionPreferences ?: error("阿里设备会话已失效，请重新登录")
         check(authorization == expected && prefs.getSecret("alipan", "authorization") == expected) { "阿里账号已变化，请重试" }
         val identityRequest = Request.Builder().url("https://user.aliyundrive.com/v2/user/get")
-            .post("{}".toRequestBody(jsonMediaType)).header("Authorization", expected).build()
+            .post("{}".toRequestBody(jsonMediaType))
+            // 身份查询不能带旧设备的 X-Signature，但需要浏览器头，否则容易被服务端拒绝。
+            .header("Authorization", expected)
+            .header("Accept", "application/json, text/plain, */*")
+            .header("Referer", "https://www.alipan.com/")
+            .header("User-Agent", UA)
+            .header("X-Canary", "client=web,app=adrive,version=v6.7.7")
+            .build()
         val identity = JSONObject(executeRequest(identityRequest))
         val userId = identity.optString("user_id").also { check(it.isNotBlank()) { "阿里未返回账号标识" } }
         val key = prefs.getSecret("alipan", "device_private_key").orEmpty().ifBlank { AliyunDeviceSignature.privateKey() }
@@ -176,6 +192,9 @@ class AliyunApiClient(
             .post(JSONObject().put("deviceName", "FluxPlayer").put("modelName", "Android").put("pubKey", signed.second).toString().toRequestBody(jsonMediaType))
         (buildHeaders() + mapOf("X-Device-Id" to device, "X-Signature" to signed.first)).forEach { (name, value) -> request.header(name, value) }
         val response = JSONObject(executeRequest(request.build()))
+        if (!response.optBoolean("result")) {
+            Log.w(TAG, "创建设备会话失败: ${response.optString("message", "result=false")}")
+        }
         check(response.optBoolean("result")) { "阿里设备会话创建失败，请重新登录" }
         check(prefs.getSecret("alipan", "authorization") == expected) { "阿里账号已变化，请重新操作" }
         check(

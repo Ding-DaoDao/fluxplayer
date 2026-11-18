@@ -626,7 +626,7 @@ class CloudProviderFeatures private constructor(
 
     fun fileHeaders(): Map<String, String> = mapOf(
         "Referer" to when (provider) {
-            "alipan" -> "https://www.alipan.com/"
+            "alipan" -> com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider.PLAY_REFERER
             "quark" -> "https://pan.quark.cn/"
             "uc" -> "https://drive.uc.cn/"
             "yun139" -> "https://yun.139.com/"
