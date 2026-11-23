@@ -25,7 +25,15 @@ Flux Player 的「听书」首页以本地书库主卡片、在线书库网格�
 阿里云盘网页令牌源可实现 `WebLoginTokenSource : ILogin`。源提供官方登录地址，
 宿主在登录后的阿里云盘 `/drive` 页面读取 `localStorage.token`，调用
 `onWebLoginToken(tokenJson)`；书源负责验证账号成功后保存，失败时保留旧凭证。
-`isWebLoggedIn()` 用于显示登录状态。凭证只回传发起登录的源，其他网盘仍走原 Cookie 流程。
+`isWebLoggedIn()` 用于显示登录状态，宿主据此决定成功/失败提示，不再无条件报成功。
+凭证只回传发起登录的源。
+
+Cookie 类网盘源（移动/夸克/天翼）可实现 `WebLoginCookieSource : ILogin`。
+用户在登录窗口点「完成登录」（RESULT_OK 且无令牌）后，宿主在后台线程调用
+`onWebLoginFinished()`，书源立即从 CookieManager 抓取 Cookie 并转成自己的凭证
+（写回配置 / 落快照 / 换 token），返回配置面板即可看到凭证与书源反馈；
+系统返回键取消不触发回调。未实现该接口的旧版 JAR 跳过回调，凭证仍在首次进源时抓取。
+实现了该接口的新版 JAR 需要配套新版宿主，旧宿主加载会失败。
 
 第一版实现以下地址提取器：
 

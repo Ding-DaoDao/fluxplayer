@@ -10,6 +10,8 @@ import com.github.eprendre.tingshu.sources.CoverUrlExtraHeaders
 import com.github.eprendre.tingshu.sources.DynamicConfigSource
 import com.github.eprendre.tingshu.sources.SourceAliases
 import com.github.eprendre.tingshu.sources.TingShu
+import com.github.eprendre.tingshu.sources.WebLoginCookieSource
+import com.github.eprendre.tingshu.sources.WebLoginTokenSource
 import com.github.eprendre.tingshu.utils.Book
 import com.github.eprendre.tingshu.utils.BookDetail
 import com.github.eprendre.tingshu.utils.Category
@@ -508,8 +510,31 @@ class TingshuRepository private constructor(private val context: Context) {
         runCatching { SourceHost.captureMessages { SourceHost.loginInfo(source(sourceId)) } }.getOrNull()
     }
 
-    suspend fun completeWebLogin(sourceId: String, tokenJson: String) = withContext(dispatcher) {
-        deliverSourceLoginResult(source(sourceId), tokenJson)
+    /** 回传令牌/授权回调，并把书源在处理过程中发出的提示带回（成功/拒收都由书源自己说了算）。 */
+    suspend fun completeWebLogin(sourceId: String, tokenJson: String): String? = withContext(dispatcher) {
+        SourceHost.captureMessages { messages ->
+            deliverSourceLoginResult(source(sourceId), tokenJson)
+            messages.lastOrNull()
+        }
+    }
+
+    /**
+     * Cookie 类网页登录点「完成登录」返回后，通知书源立即抓取凭证，返回书源反馈文案。
+     * 未实现 [WebLoginCookieSource] 的旧版 JAR 跳过（返回 null，宿主用通用提示），
+     * 其凭证仍按旧行为在首次进源时抓取。
+     */
+    suspend fun finishCookieWebLogin(sourceId: String): String? = withContext(dispatcher) {
+        if (jdr.handles(sourceId)) return@withContext null
+        val cookieSource = source(sourceId) as? WebLoginCookieSource ?: return@withContext null
+        SourceHost.captureMessages { messages ->
+            val failure = runCatching { cookieSource.onWebLoginFinished() }.exceptionOrNull()
+            messages.lastOrNull() ?: failure?.message?.take(200)
+        }
+    }
+
+    /** 书源是否真正接受了凭证（阿里令牌路径），供宿主决定成功/失败提示，不再无条件报成功。 */
+    suspend fun isWebLoggedIn(sourceId: String): Boolean = withContext(dispatcher) {
+        runCatching { (source(sourceId) as? WebLoginTokenSource)?.isWebLoggedIn() == true }.getOrDefault(false)
     }
 
     suspend fun config(sourceId: String): List<ConfigItem> = withContext(dispatcher) {

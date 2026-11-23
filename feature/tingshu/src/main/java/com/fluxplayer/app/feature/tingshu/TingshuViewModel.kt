@@ -587,25 +587,40 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
     }
 
     /**
-     * 登录页返回后把配置项整份重读一遍：
-     * 阿里云这类源会把读到的令牌写回配置项，重读之后输入框里能直接看到；
-     * 其余网盘源把 Cookie 存在书源内部，输入框仍是空。
+     * 登录页返回后把配置项整份重读一遍。
+     *
+     * [completed] 为 true 表示用户点了「完成登录」（RESULT_OK）：先调书源的登录完成回调
+     * （新版 JAR 实现 WebLoginCookieSource），让移动/夸克/天翼这类 Cookie 源当场抓取凭证，
+     * 重读后输入框/登录态立即可见；旧版 JAR 没有回调，保持首次进源才抓取的旧行为。
+     * 阿里云这类源走令牌回传（[completeWebLogin]），不经过这里。
      * 不再猜「是否已登录」——Cookie 存在不代表凭证可用，判断交给书源自己。
      */
-    fun reloadConfigAfterLogin() = operation {
+    fun reloadConfigAfterLogin(completed: Boolean = false) = operation {
         val source = state.value.source ?: return@operation
+        val feedback = if (completed) repository.finishCookieWebLogin(source.id) else null
         val items = repository.config(source.id)
         mutableState.update {
-            it.copy(configItems = items, configRevision = it.configRevision + 1, configMessage = "已从登录页返回，配置项已刷新")
+            it.copy(
+                configItems = items,
+                configRevision = it.configRevision + 1,
+                configMessage = feedback ?: if (completed) "已从登录页返回，配置项已刷新" else "已返回书源配置",
+            )
         }
     }
 
     fun completeWebLogin(sourceId: String, tokenJson: String) {
         if (state.value.source?.id != sourceId) return
         operation {
-            repository.completeWebLogin(sourceId, tokenJson)
+            // 书源可能拒收不完整的令牌（只发提示不抛异常），成功与否以书源实际状态为准，
+            // 不再无条件显示「登录成功，授权已保存」。
+            val feedback = repository.completeWebLogin(sourceId, tokenJson)
+            val accepted = repository.isWebLoggedIn(sourceId)
             mutableState.update {
-                it.copy(configItems = repository.config(sourceId), configRevision = it.configRevision + 1, configMessage = "登录成功，授权已保存")
+                it.copy(
+                    configItems = repository.config(sourceId),
+                    configRevision = it.configRevision + 1,
+                    configMessage = feedback ?: if (accepted) "登录成功，授权已保存" else "登录未成功：书源未接受返回的凭证，请重新登录",
+                )
             }
         }
     }

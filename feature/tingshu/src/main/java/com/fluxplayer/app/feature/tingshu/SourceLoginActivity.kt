@@ -162,7 +162,15 @@ class SourceLoginActivity : ComponentActivity() {
                                 return@LoginPage
                             }
                             if (AliyunWebLogin.isLoginUrl(url)) {
-                                webView?.let(::readAliyunToken)
+                                val web = webView
+                                if (web != null && AliyunWebLogin.canReadToken(url, web.url.orEmpty())) {
+                                    readAliyunToken(web)
+                                } else {
+                                    // 还停在登录页/首页等非 /drive 页面：直接读令牌会静默失败，
+                                    // 按钮看起来像没反应。改为导航到网盘页——已登录会立刻被
+                                    // tokenReader 读到令牌自动返回；未登录则落在登录页继续登录。
+                                    web?.loadUrl("https://www.alipan.com/drive")
+                                }
                                 return@LoginPage
                             }
                             CookieManager.getInstance().flush()

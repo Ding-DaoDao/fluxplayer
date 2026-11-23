@@ -240,7 +240,9 @@ private fun WebLoginHost(viewModel: TingshuViewModel, source: ListeningSource?) 
         if (result.resultCode == Activity.RESULT_OK && sourceId != null && token.isNotBlank()) {
             viewModel.completeWebLogin(sourceId, token)
         } else {
-            viewModel.reloadConfigAfterLogin()
+            // 无令牌返回：点了「完成登录」(RESULT_OK) 才触发书源的 Cookie 抓取回调；
+            // 系统返回键取消 (RESULT_CANCELED) 只刷新表单，不动凭证。
+            viewModel.reloadConfigAfterLogin(completed = result.resultCode == Activity.RESULT_OK)
         }
     }
     LaunchedEffect(state.pendingLogin) {
