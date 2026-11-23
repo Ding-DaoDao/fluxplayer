@@ -15,6 +15,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -96,19 +97,52 @@ class BackupArchiveTest {
     // ==================== 旧备份清理（保留策略） ====================
 
     @Test
-    fun onlyStrictlyNamedBackupFilesArePrunable() {
-        // 旧版命名（无毫秒与随机串）与当前命名都必须能被识别。
+    fun automaticAndManualBackupsShareRetention() {
+        val config = BackupWebDavConfig(deviceName = "My_Phone_auto")
+        val automatic = config.generateBackupFileName(automatic = true)
+        val manual = config.generateBackupFileName()
+        assertTrue(isBackupFileName(automatic))
+        assertTrue(isBackupFileName(manual))
+        assertTrue(isPrunableBackupFileName(automatic))
+        assertTrue(isPrunableBackupFileName(manual))
+        assertNotNull(backupFileTimestampMillis(automatic))
+        assertNotNull(backupFileTimestampMillis(manual))
+        // 旧版命名和带哈希的手动备份同样参与保留份数清理。
         assertTrue(isPrunableBackupFileName("fluxplayer_backup_2026-05-01_10-00-00.zip"))
-        assertTrue(isPrunableBackupFileName("fluxplayer_backup_phone_2026-10-13_08-00-00.zip"))
-        assertTrue(isPrunableBackupFileName("fluxplayer_backup_2026-10-15_18-39-37_123_a1b2c3d4.zip"))
-        assertTrue(isPrunableBackupFileName("fluxplayer_backup_My_Phone_2026-10-15_18-39-37_123_a1b2c3d4.zip"))
-        // 宽松前缀能过、严格匹配必须拦住，否则会把用户自己改名的文件删掉。
-        assertTrue(isBackupFileName("fluxplayer_backup_重要资料.zip"))
-        assertFalse(isPrunableBackupFileName("fluxplayer_backup_重要资料.zip"))
-        assertFalse(isPrunableBackupFileName("fluxplayer_backup_2026-05-01.zip"))
-        assertFalse(isPrunableBackupFileName("fluxplayer_backup_2026-05-01_10-00-00.rar"))
+        assertTrue(isPrunableBackupFileName("fluxplayer_backup_phone_2026-10-15_18-39-37_123_a1b2c3d4.zip"))
+        // 用户改名或格式不对的文件一律不动。
+        assertFalse(isPrunableBackupFileName("fluxplayer_backup_重要资料_auto.zip"))
+        assertFalse(isPrunableBackupFileName("fluxplayer_backup_2026-10-15_18-39-37_123_a1b2c3d4_auto.zip.bak"))
         assertFalse(isPrunableBackupFileName("holiday.zip"))
-        assertFalse(isPrunableBackupFileName("fluxplayer_backup_photo.jpg"))
+    }
+
+    @Test
+    fun failedAutomaticTargetRemainsDueAfterOtherTargetSucceeds() {
+        val now = 1_700_000_000_000L
+        val config = BackupWebDavConfig(
+            url = "https://example.test/dav",
+            localDirectoryUri = "content://local/backup",
+            autoBackupSyncMode = BackupWebDavConfig.AUTO_SYNC_MODE_BOTH,
+        )
+        assertEquals(AutoBackupTargets(local = true, remote = true), dueAutoBackupTargets(config, now, onLaunch = false))
+        assertEquals(AutoBackupTargets(remote = true), dueAutoBackupTargets(config.copy(lastLocalAutoBackupAt = now), now, onLaunch = false))
+        assertEquals(AutoBackupTargets(local = true), dueAutoBackupTargets(config.copy(lastRemoteAutoBackupAt = now), now, onLaunch = false))
+        assertEquals(AutoBackupTargets(), dueAutoBackupTargets(config, now, onLaunch = true))
+    }
+
+    @Test
+    fun legacyScheduleIsRespectedUntilIndividualTargetTimeIsSet() {
+        val now = 1_700_000_000_000L
+        val config = BackupWebDavConfig(
+            url = "https://example.test/dav",
+            localDirectoryUri = "content://local/backup",
+            autoBackupSyncMode = BackupWebDavConfig.AUTO_SYNC_MODE_BOTH,
+            lastAutoBackupAt = now,
+        )
+        assertEquals(AutoBackupTargets(), dueAutoBackupTargets(config, now, onLaunch = false))
+        assertEquals(AutoBackupTargets(remote = true), dueAutoBackupTargets(config.copy(lastRemoteAutoBackupAt = 0L), now, onLaunch = false))
+        val next = now + config.effectiveAutoBackupIntervalMs()
+        assertEquals(AutoBackupTargets(local = true, remote = true), dueAutoBackupTargets(config, next, onLaunch = false))
     }
 
     @Test

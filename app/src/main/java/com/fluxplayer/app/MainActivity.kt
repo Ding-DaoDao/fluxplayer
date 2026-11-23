@@ -309,8 +309,8 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = {
                                     showNewBackupDialog = false
                                     backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
-                                    mainNavController.navigateToBackupSettings(openRemoteBackupList = true)
-                                }) { Text(stringResource(R.string.backup_remote_files)) }
+                                    mainNavController.navigateToBackupSettings()
+                                }) { Text(stringResource(R.string.backup_and_restore)) }
                             },
                             dismissButton = {
                                 TextButton(onClick = {

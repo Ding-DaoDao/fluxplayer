@@ -30,51 +30,50 @@ class AutoBackupHelper @Inject constructor(
     suspend fun performAutoBackup(onLaunch: Boolean = false) {
         backupMutex.withLock {
             val config = backupWebDavDataSource.config.first()
-            if (!config.autoBackupEnabled) return
-            if (!BackupWebDavConfig.shouldRunOnTrigger(config.autoBackupTrigger, onLaunch)) return
-            // 两个目标各自校验可用性：只跑已配置好的那个，未配置的不阻塞另一个。
-            val runLocal = config.autoBackupToLocal && config.localDirectoryUri.isNotBlank()
-            val runRemote = config.autoBackupToRemote && config.isConfigured
-            if (!runLocal && !runRemote) return
             val now = System.currentTimeMillis()
-            if (now - config.lastAutoBackupAt < config.effectiveAutoBackupIntervalMs()) return
-            // 先记录时刻，避免后台任务被重复触发；若本轮全部失败，再把时刻回退，让下次触发重试。
-            val previousLastAutoBackupAt = config.lastAutoBackupAt
-            backupWebDavDataSource.updateOrThrow { it.copy(lastAutoBackupAt = now) }
+            val targets = dueAutoBackupTargets(config, now, onLaunch)
             val keep = config.effectiveAutoBackupRetentionCount
-            var anySucceeded = false
-            if (runLocal) {
+            if (targets.local) {
                 val directory = android.net.Uri.parse(config.localDirectoryUri)
-                val result = backupResult { backupManager.exportToDirectory(directory, config.generateBackupFileName()) }
-                result.onSuccess {
-                    anySucceeded = true
-                    showSuccess(it.successMessage("本地自动备份成功"))
-                }.onFailure { Log.e(TAG, "本地自动备份失败", it) }
-                // 只在备份成功后再清理，且清理失败不影响备份结果，仅留日志。
-                result.getOrNull()?.let { exported ->
-                    backupManager.pruneLocalBackups(directory, keep, exported.fileName)
-                        .onFailure { Log.w(TAG, "清理本地旧备份失败", it) }
-                }
+                backupResult { backupManager.exportToDirectory(directory, config.generateBackupFileName(automatic = true)) }
+                    .onSuccess { exported ->
+                        recordSuccess(config, now, local = true)
+                        showMessage(exported.successMessage("本地自动备份成功"))
+                        backupManager.pruneLocalBackups(directory, keep, exported.fileName)
+                            .onFailure { Log.w(TAG, "清理本地旧备份失败", it) }
+                    }.onFailure {
+                        Log.e(TAG, "本地自动备份失败", it)
+                        showMessage("本地自动备份失败，下次触发时重试")
+                    }
             }
-            if (runRemote) {
-                val result = backupManager.uploadToCloud(config)
-                result.onSuccess {
-                    anySucceeded = true
-                    showSuccess(it.successMessage("在线自动备份成功：${it.fileName}"))
-                }.onFailure { Log.e(TAG, "WebDAV 自动备份失败", it) }
-                result.getOrNull()?.let { exported ->
-                    backupManager.pruneRemoteBackups(config, keep, exported.fileName)
-                        .onFailure { Log.w(TAG, "清理远端旧备份失败", it) }
-                }
-            }
-            // 一次都没成功时回退时间戳：否则默认一周的间隔会让一次网络抖动断掉整周的备份。
-            if (!anySucceeded) {
-                backupWebDavDataSource.updateOrThrow { it.copy(lastAutoBackupAt = previousLastAutoBackupAt) }
+            if (targets.remote) {
+                backupManager.uploadToCloud(config, automatic = true)
+                    .onSuccess { exported ->
+                        recordSuccess(config, now, local = false)
+                        showMessage(exported.successMessage("在线自动备份成功：${exported.fileName}"))
+                        backupManager.pruneRemoteBackups(config, keep, exported.fileName)
+                            .onFailure { Log.w(TAG, "清理远端旧备份失败", it) }
+                    }.onFailure {
+                        Log.e(TAG, "WebDAV 自动备份失败", it)
+                        showMessage("WebDAV 自动备份失败，下次触发时重试")
+                    }
             }
         }
     }
 
-    private suspend fun showSuccess(message: String) {
+    private suspend fun recordSuccess(config: BackupWebDavConfig, now: Long, local: Boolean) {
+        backupResult {
+            backupWebDavDataSource.updateOrThrow { current ->
+                when {
+                    local && current.localDirectoryUri == config.localDirectoryUri -> current.copy(lastLocalAutoBackupAt = now)
+                    !local && current.hasSameRemoteTarget(config) -> current.copy(lastRemoteAutoBackupAt = now)
+                    else -> current
+                }
+            }
+        }.onFailure { Log.w(TAG, "保存自动备份时间失败", it) }
+    }
+
+    private suspend fun showMessage(message: String) {
         withContext(Dispatchers.Main) {
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
@@ -127,4 +126,21 @@ class AutoBackupHelper @Inject constructor(
     companion object {
         private const val TAG = "AutoBackupHelper"
     }
+}
+
+internal data class AutoBackupTargets(val local: Boolean = false, val remote: Boolean = false)
+
+/** 旧配置沿用共享时间，之后仅由各目标的成功记录控制间隔。 */
+internal fun dueAutoBackupTargets(config: BackupWebDavConfig, now: Long, onLaunch: Boolean): AutoBackupTargets {
+    if (!config.autoBackupEnabled || !BackupWebDavConfig.shouldRunOnTrigger(config.autoBackupTrigger, onLaunch)) {
+        return AutoBackupTargets()
+    }
+    val interval = config.effectiveAutoBackupIntervalMs()
+    val lastLocal = config.lastLocalAutoBackupAt ?: config.lastAutoBackupAt
+    val lastRemote = config.lastRemoteAutoBackupAt ?: config.lastAutoBackupAt
+    fun isDue(previous: Long): Boolean = previous <= 0 || previous > now || now - previous >= interval
+    return AutoBackupTargets(
+        local = config.autoBackupToLocal && config.localDirectoryUri.isNotBlank() && isDue(lastLocal),
+        remote = config.autoBackupToRemote && config.isConfigured && isDue(lastRemote),
+    )
 }

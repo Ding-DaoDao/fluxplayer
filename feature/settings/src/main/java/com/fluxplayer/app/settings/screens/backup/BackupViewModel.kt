@@ -3,18 +3,16 @@ package com.fluxplayer.app.settings.screens.backup
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.data.backup.AutoBackupHelper
 import com.fluxplayer.app.core.data.backup.BackupArchive
-import com.fluxplayer.app.core.data.backup.BackupExportResult
 import com.fluxplayer.app.core.data.backup.BackupManager
 import com.fluxplayer.app.core.data.webdav.WebDavClient
 import com.fluxplayer.app.core.datastore.datasource.BackupWebDavDataSource
 import com.fluxplayer.app.core.datastore.datasource.WebDavServersDataSource
-import com.fluxplayer.app.core.model.BackupData
 import com.fluxplayer.app.core.model.BackupWebDavConfig
-import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.ui.R
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -42,9 +40,6 @@ class BackupViewModel @Inject constructor(
     private val state = MutableStateFlow(BackupUiState())
     val uiState: StateFlow<BackupUiState> = state.asStateFlow()
     val config = backupWebDavDataSource.config.stateIn(viewModelScope, SharingStarted.Eagerly, BackupWebDavConfig())
-    private var pendingArchive: BackupArchive? = null
-    /** 远程恢复时记录来源文件名，恢复成功后标记为已看过，避免下次启动重复提示。 */
-    private var pendingRemoteBackupPath: String? = null
     private var operation: Job? = null
 
     /** 所有页面操作串行执行，消息清理不会覆盖正在运行的状态。 */
@@ -72,16 +67,20 @@ class BackupViewModel @Inject constructor(
             require(parts.none { it == "." || it == ".." || it.contains('\\') }) { appContext.getString(R.string.backup_invalid_folder) }
             val normalizedUrl = draft.url.trimEnd('/')
             backupWebDavDataSource.updateOrThrow { current ->
-                val sameTarget = normalizedUrl == current.url &&
-                    draft.subfolder.trim('/') == current.subfolder.trim('/')
-                draft.copy(
+                val sameTarget = current.hasSameRemoteTarget(draft)
+                current.copy(
                     url = normalizedUrl,
+                    username = draft.username,
+                    password = draft.password,
+                    subfolder = draft.subfolder,
+                    deviceName = draft.deviceName,
+                    lastRemoteAutoBackupAt = if (sameTarget) current.lastRemoteAutoBackupAt else 0L,
                     hasPendingNewBackup = false,
                     lastSeenRemoteBackup = if (sameTarget) current.lastSeenRemoteBackup else "",
                     lastSeenRemoteBackupAt = if (sameTarget) current.lastSeenRemoteBackupAt else 0,
                 )
             }
-            state.update { it.copy(connectionMessage = null, remoteFiles = emptyList()) }
+            state.update { it.copy(connectionMessage = null) }
             // 新装或刚填好 WebDAV 时，不必等下次冷启动，立刻检测一次远端是否已有备份。
             val saved = backupWebDavDataSource.config.first()
             if (saved.isConfigured) {
@@ -112,21 +111,6 @@ class BackupViewModel @Inject constructor(
         }
     }
 
-    fun listRemoteFiles() {
-        execute {
-            state.update { it.copy(remoteFiles = emptyList()) }
-            val current = backupWebDavDataSource.config.first()
-            val files = backupManager.listRemoteBackupFiles(current).getOrThrow()
-            state.update { it.copy(remoteFiles = files) }
-            if (files.isEmpty()) {
-                // 远端已经没有备份了，顺手清掉可能残留的“发现新备份”提示。
-                backupManager.dismissPendingNewBackup()
-            } else {
-                backupManager.markRemoteBackupSeen(files.first().name)
-            }
-        }
-    }
-
     fun setLocalDirectory(uri: Uri, enableAutoBackup: Boolean = false) {
         execute {
             // 部分文件管理器返回的目录不支持持久授权；此时仍要保存路径，
@@ -140,6 +124,7 @@ class BackupViewModel @Inject constructor(
             backupWebDavDataSource.updateOrThrow { current ->
                 current.copy(
                     localDirectoryUri = uri.toString(),
+                    lastLocalAutoBackupAt = if (current.localDirectoryUri == uri.toString()) current.lastLocalAutoBackupAt else 0L,
                     autoBackupSyncMode = if (enableAutoBackup) {
                         current.withLocalAutoBackup(true).autoBackupSyncMode
                     } else {
@@ -159,79 +144,117 @@ class BackupViewModel @Inject constructor(
         }
     }
 
-    fun exportToLocalDirectory() {
+    /** 一键备份：本地目录和 WebDAV 只要配置了就各写一份，单个失败不影响另一个。 */
+    fun backupNow() {
         execute {
             val current = backupWebDavDataSource.config.first()
-            require(current.localDirectoryUri.isNotBlank()) { "请先选择本地备份目录" }
-            val result = backupManager.exportToDirectory(Uri.parse(current.localDirectoryUri), current.generateBackupFileName())
-            showBackupSuccess(result, appContext.getString(R.string.backup_export_success))
+            val localDirectory = current.localDirectoryUri.takeIf { it.isNotBlank() }
+            require(localDirectory != null || current.isConfigured) { "请先选择本地备份目录或配置 WebDAV" }
+            val succeeded = mutableListOf<String>()
+            val failures = mutableListOf<String>()
+            val warnings = mutableListOf<String>()
+            if (localDirectory != null) {
+                runCatching {
+                    backupManager.exportToDirectory(Uri.parse(localDirectory), current.generateBackupFileName())
+                }.onSuccess {
+                    succeeded += "本地"
+                    warnings += it.coverWarnings
+                }.onFailure {
+                    Log.w("BackupViewModel", "本地备份失败", it)
+                    failures += "本地：${it.message.orEmpty()}"
+                }
+            }
+            if (current.isConfigured) {
+                runCatching {
+                    backupManager.uploadToCloud(current).getOrThrow()
+                }.onSuccess {
+                    succeeded += "WebDAV"
+                    warnings += it.coverWarnings
+                }.onFailure {
+                    Log.w("BackupViewModel", "WebDAV 备份失败", it)
+                    failures += "WebDAV：${it.message.orEmpty()}"
+                }
+            }
+            check(succeeded.isNotEmpty()) { "备份失败：${failures.joinToString("；")}" }
+            val message = buildString {
+                append("备份完成：")
+                append(succeeded.joinToString("、"))
+                if (failures.isNotEmpty()) {
+                    append("；失败：")
+                    append(failures.joinToString("；"))
+                }
+            }
+            state.update { it.copy(successMessage = message, coverWarnings = warnings.distinct()) }
         }
-    }
-
-    fun createBackup(uri: Uri) {
-        execute {
-            val result = backupManager.exportToUri(uri)
-            showBackupSuccess(result, appContext.getString(R.string.backup_export_success))
-        }
-    }
-
-    fun uploadToCloud() {
-        execute {
-            val current = backupWebDavDataSource.config.first()
-            val result = backupManager.uploadToCloud(current).getOrThrow()
-            showBackupSuccess(result, appContext.getString(R.string.backup_upload_success, result.fileName))
-        }
-    }
-
-    private fun showBackupSuccess(result: BackupExportResult, message: String) {
-        state.update { it.copy(successMessage = result.successMessage(message), coverWarnings = result.coverWarnings) }
     }
 
     fun dismissCoverWarnings() {
         state.update { it.copy(coverWarnings = emptyList()) }
     }
 
-    fun restoreBackup(uri: Uri) {
-        pendingRemoteBackupPath = null
-        execute { prepareRestore(backupManager.importFromUri(uri).getOrThrow()) }
-    }
-
-    fun restoreFromRemoteFile(path: String) {
+    /** 打开恢复列表：本地读取备份目录，WebDAV 读取远端目录，由用户选择具体某一份。 */
+    fun openRestore(source: RestoreSource) {
         execute {
-            pendingRemoteBackupPath = path
-            prepareRestore(backupManager.downloadFromCloud(backupWebDavDataSource.config.first(), path).getOrThrow())
+            state.update { it.copy(restoreSource = source, restoreFiles = emptyList(), operationError = null) }
+            val current = backupWebDavDataSource.config.first()
+            val files = when (source) {
+                RestoreSource.LOCAL -> {
+                    require(current.localDirectoryUri.isNotBlank()) { "请先选择本地备份目录" }
+                    backupManager.listLocalBackupFiles(Uri.parse(current.localDirectoryUri)).getOrThrow()
+                        .map { RestoreFileEntry(it.name, localUri = it.uri) }
+                }
+                RestoreSource.REMOTE -> {
+                    require(current.isConfigured) { appContext.getString(R.string.backup_invalid_url) }
+                    backupManager.listRemoteBackupFiles(current).getOrThrow()
+                        .map { RestoreFileEntry(it.name, remotePath = it.path) }
+                }
+            }
+            state.update { it.copy(restoreFiles = files) }
         }
     }
 
-    private fun prepareRestore(archive: BackupArchive) {
-        pendingArchive = archive
-        state.update { it.copy(pendingBackup = archive.data) }
-    }
-
-    fun cancelRestore() {
+    fun closeRestore() {
         if (state.value.isLoading) return
-        pendingArchive = null
-        state.update { it.copy(pendingBackup = null) }
+        state.update { it.copy(restoreSource = null, restoreFiles = emptyList(), operationError = null) }
     }
 
-    fun confirmRestore() {
-        val archive = pendingArchive ?: return
+    /** 恢复用户选中的那份备份。 */
+    fun restoreSelected(file: RestoreFileEntry) {
         execute {
+            val current = backupWebDavDataSource.config.first()
+            val archive = when {
+                file.localUri != null -> backupManager.importFromUri(file.localUri).getOrThrow()
+                file.remotePath != null -> backupManager.downloadFromCloud(current, file.remotePath).getOrThrow()
+                else -> error("无效的备份文件")
+            }
+            performRestore(archive, file.remotePath?.substringAfterLast('/'))
+        }
+    }
+
+    private suspend fun performRestore(archive: BackupArchive, remoteFileName: String? = null) {
+        try {
+            backupManager.restoreFromBackup(archive)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            state.update {
+                it.copy(
+                    restoreSource = null,
+                    restoreFiles = emptyList(),
+                    errorMessage = appContext.getString(R.string.backup_restore_failed_partial, error.message.orEmpty()),
+                )
+            }
+            return
+        }
+        state.update { it.copy(restoreSource = null, restoreFiles = emptyList(), restoreCompleted = true) }
+        if (remoteFileName != null) {
             try {
-                backupManager.restoreFromBackup(archive)
+                backupManager.markRemoteBackupSeen(remoteFileName)
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                val message = appContext.getString(R.string.backup_restore_failed_partial, error.message.orEmpty())
-                state.update { it.copy(errorMessage = message, operationError = message) }
-                return@execute
+                Log.w("BackupViewModel", "备份已恢复，但未能更新远程备份提示", error)
             }
-            pendingArchive = null
-            pendingRemoteBackupPath?.let { path ->
-                backupManager.markRemoteBackupSeen(path.substringAfterLast('/'))
-                pendingRemoteBackupPath = null
-            }
-            state.update { it.copy(pendingBackup = null, restoreCompleted = true) }
         }
     }
 
@@ -256,9 +279,19 @@ data class BackupUiState(
     val errorMessage: String? = null,
     val operationError: String? = null,
     val connectionMessage: String? = null,
-    val remoteFiles: List<WebDavResource> = emptyList(),
     val servers: List<com.fluxplayer.app.core.model.WebDavServer> = emptyList(),
-    val pendingBackup: BackupData? = null,
+    val restoreSource: RestoreSource? = null,
+    val restoreFiles: List<RestoreFileEntry> = emptyList(),
     val restoreCompleted: Boolean = false,
     val coverWarnings: List<String> = emptyList(),
+)
+
+/** 恢复入口的来源。 */
+enum class RestoreSource { LOCAL, REMOTE }
+
+/** 恢复列表中的一项，本地用 URI，WebDAV 用远端路径。 */
+data class RestoreFileEntry(
+    val name: String,
+    val localUri: Uri? = null,
+    val remotePath: String? = null,
 )

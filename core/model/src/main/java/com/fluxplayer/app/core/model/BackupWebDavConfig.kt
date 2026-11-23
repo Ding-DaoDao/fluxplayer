@@ -43,6 +43,10 @@ data class BackupWebDavConfig(
     val lastSeenRemoteBackup: String = "",
     /** 最近已经检查或上传过的远程备份时间（毫秒），用于按时间而不是仅按文件名判断是否有更新的备份。 */
     val lastSeenRemoteBackupAt: Long = 0,
+    /** 最近一次成功写入本地的自动备份时间，空值沿用旧版记录。 */
+    val lastLocalAutoBackupAt: Long? = null,
+    /** 最近一次成功上传 WebDAV 的自动备份时间，空值沿用旧版记录。 */
+    val lastRemoteAutoBackupAt: Long? = null,
 ) {
     val isConfigured: Boolean
         get() = runCatching {
@@ -53,18 +57,22 @@ data class BackupWebDavConfig(
     val basicAuthHeader: String
         get() = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
 
-    /** 生成带时间戳的备份文件名，格式：fluxplayer_backup_2025-06-14_09-44-30.zip */
-    fun generateBackupFileName(): String {
+    /** 自动备份使用独立后缀，方便在同一个目录保护手动备份。 */
+    fun generateBackupFileName(automatic: Boolean = false): String {
         // minSdk 24 且未开启 core library desugaring，不能用 java.time（API 26+ 才有）。
         val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss_SSS", Locale.US).format(Date()) + "_" +
             UUID.randomUUID().toString().take(8)
         val device = deviceName.trim().replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").take(40)
-        return if (device.isEmpty()) {
-            "fluxplayer_backup_$timestamp.zip"
-        } else {
-            "fluxplayer_backup_${device}_$timestamp.zip"
-        }
+        val devicePrefix = if (device.isEmpty()) "" else "${device}_"
+        val suffix = if (automatic) "_auto.zip" else ".zip"
+        return "fluxplayer_backup_$devicePrefix$timestamp$suffix"
     }
+
+    /** 同一地址下不同用户可能访问不同的备份目录。 */
+    fun hasSameRemoteTarget(other: BackupWebDavConfig): Boolean =
+        url.trimEnd('/') == other.url.trimEnd('/') &&
+            username == other.username &&
+            subfolder.trim('/') == other.subfolder.trim('/')
 
     /** 构建远程备份文件的完整路径（包含子文件夹前缀） */
     fun remoteBackupPath(fileName: String): String {

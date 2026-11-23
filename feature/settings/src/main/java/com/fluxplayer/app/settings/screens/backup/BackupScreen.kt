@@ -51,20 +51,16 @@ import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.components.PreferenceSwitch
 import com.fluxplayer.app.core.ui.components.RadioTextButton
 import com.fluxplayer.app.settings.composables.OptionsDialog
-import java.text.DateFormat
-import java.util.Date
 
 @Composable
 fun BackupScreen(
     onNavigateUp: () -> Unit,
-    openRemoteBackupList: Boolean = false,
     viewModel: BackupViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val config by viewModel.config.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     var showAccount by remember { mutableStateOf(false) }
-    var showRemote by remember { mutableStateOf(false) }
     var showInterval by remember { mutableStateOf(false) }
     var showTrigger by remember { mutableStateOf(false) }
     var showRetention by remember { mutableStateOf(false) }
@@ -75,27 +71,12 @@ fun BackupScreen(
         uri?.let { viewModel.setLocalDirectory(it, enableAutoBackup = enableLocalAutoAfterPick) }
         enableLocalAutoAfterPick = false
     }
-    val createFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) {
-        it?.let(viewModel::createBackup)
-    }
-    val openFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        it?.let(viewModel::restoreBackup)
-    }
     BackHandler(enabled = state.isLoading) { }
     LaunchedEffect(state.successMessage, state.errorMessage) {
         val message = state.errorMessage ?: state.successMessage ?: return@LaunchedEffect
         // 提示显示结束后再消费消息，避免状态变化取消正在显示的提示。
         snackbar.showSnackbar(message, withDismissAction = true, duration = SnackbarDuration.Long)
         viewModel.clearMessages()
-    }
-    LaunchedEffect(openRemoteBackupList) {
-        if (openRemoteBackupList) {
-            showRemote = true
-            viewModel.listRemoteFiles()
-        }
-    }
-    LaunchedEffect(state.pendingBackup) {
-        if (state.pendingBackup != null) showRemote = false
     }
     FluxSettingsScaffold(
         title = stringResource(R.string.backup_and_restore),
@@ -125,17 +106,15 @@ fun BackupScreen(
                     description = stringResource(R.string.backup_export_local_desc),
                     enabled = !state.isLoading,
                     isFirstItem = false,
-                    onClick = {
-                        if (config.localDirectoryUri.isNotBlank()) viewModel.exportToLocalDirectory() else createFile.launch(config.generateBackupFileName())
-                    },
+                    onClick = viewModel::backupNow,
                 )
                 HorizontalDivider()
                 ClickablePreferenceItem(
                     title = stringResource(R.string.backup_restore_local),
                     description = stringResource(R.string.backup_restore_local_desc),
-                    enabled = !state.isLoading,
+                    enabled = !state.isLoading && config.localDirectoryUri.isNotBlank(),
                     isLastItem = true,
-                    onClick = { openFile.launch(arrayOf("*/*")) },
+                    onClick = { viewModel.openRestore(RestoreSource.LOCAL) },
                 )
                 ListSectionTitle(text = stringResource(R.string.backup_webdav_section))
                 ClickablePreferenceItem(
@@ -157,21 +136,11 @@ fun BackupScreen(
                 )
                 HorizontalDivider()
                 ClickablePreferenceItem(
-                    title = stringResource(R.string.backup_upload_to_cloud),
-                    description = stringResource(R.string.backup_upload_to_cloud_desc),
-                    enabled = config.isConfigured && !state.isLoading,
-                    onClick = viewModel::uploadToCloud,
-                )
-                HorizontalDivider()
-                ClickablePreferenceItem(
                     title = stringResource(R.string.backup_download_from_cloud),
                     description = stringResource(R.string.backup_restore_remote_desc),
                     enabled = config.isConfigured && !state.isLoading,
                     isLastItem = true,
-                    onClick = {
-                        showRemote = true
-                        viewModel.listRemoteFiles()
-                    },
+                    onClick = { viewModel.openRestore(RestoreSource.REMOTE) },
                 )
 
                 ListSectionTitle(text = stringResource(R.string.backup_automatic_section))
@@ -323,53 +292,41 @@ fun BackupScreen(
             },
         )
     }
-    if (showRemote) {
+    state.restoreSource?.let { source ->
         NextDialog(
-            title = { Text(stringResource(R.string.backup_remote_files)) },
-            onDismissRequest = { if (!state.isLoading) showRemote = false },
+            title = {
+                Text(
+                    stringResource(
+                        if (source == RestoreSource.LOCAL) R.string.backup_restore_local else R.string.backup_download_from_cloud,
+                    ),
+                )
+            },
+            onDismissRequest = viewModel::closeRestore,
             confirmButton = {
-                TextButton(onClick = viewModel::listRemoteFiles, enabled = !state.isLoading) { Text(stringResource(R.string.backup_refresh)) }
+                TextButton(onClick = { viewModel.openRestore(source) }, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.backup_refresh))
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showRemote = false }, enabled = !state.isLoading) { Text(stringResource(R.string.cancel)) }
+                TextButton(onClick = viewModel::closeRestore, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.cancel))
+                }
             },
             content = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     state.operationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                     if (state.isLoading) {
                         MediaLoadingIndicator()
-                    } else if (state.remoteFiles.isEmpty()) Text(stringResource(R.string.backup_no_remote_files))
-                    state.remoteFiles.forEach { file ->
+                    } else if (state.restoreFiles.isEmpty()) {
+                        Text(stringResource(R.string.backup_no_restore_files))
+                    }
+                    state.restoreFiles.forEach { file ->
                         TextButton(
-                            onClick = { viewModel.restoreFromRemoteFile(file.path) },
+                            onClick = { viewModel.restoreSelected(file) },
                             enabled = !state.isLoading,
                             modifier = Modifier.fillMaxWidth(),
                         ) { Text(file.name) }
                     }
-                }
-            },
-        )
-    }
-    state.pendingBackup?.let { backup ->
-        NextDialog(
-            title = { Text(stringResource(R.string.backup_restore_preview)) },
-            onDismissRequest = viewModel::cancelRestore,
-            confirmButton = {
-                TextButton(onClick = viewModel::confirmRestore, enabled = !state.isLoading) {
-                    Text(stringResource(R.string.restore_backup))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = viewModel::cancelRestore, enabled = !state.isLoading) {
-                    Text(stringResource(R.string.cancel))
-                }
-            },
-            content = {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Text(stringResource(R.string.backup_created_at, DateFormat.getDateTimeInstance().format(Date(backup.backupTime))))
-                    Text(stringResource(R.string.backup_restore_all_description), modifier = Modifier.padding(vertical = 12.dp))
-                    if (state.isLoading) MediaLoadingIndicator()
-                    state.operationError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 }
             },
         )

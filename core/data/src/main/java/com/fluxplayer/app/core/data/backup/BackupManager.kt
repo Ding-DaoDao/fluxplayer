@@ -7,6 +7,7 @@ import android.provider.DocumentsContract
 import android.util.Log
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
 import com.fluxplayer.app.core.data.cache.PlaybackCacheManager
+import com.fluxplayer.app.core.data.cloud.CloudAccountStore
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
 import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
@@ -76,7 +77,14 @@ class BackupManager @Inject constructor(
     private fun encodeArchive(archive: BackupArchive): ByteArray = BackupArchiveCodec.encode(archive)
 
     private fun decodeArchive(bytes: ByteArray): BackupArchive =
-        ByteArrayInputStream(bytes).use { BackupArchiveCodec.decode(it) }
+        ByteArrayInputStream(bytes).use { BackupArchiveCodec.decode(it) }.also { validateRestoreData(it.data) }
+
+    /** 检查嵌套数据，避免在写入其他模块后才发现备份内容无效。 */
+    private fun validateRestoreData(backup: BackupData) {
+        BackupArchiveCodec.validate(backup)
+        backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
+        backup.cloudAccounts?.let(CloudAccountStore::validateData)
+    }
 
     /** 直接读取持久化设置，避免启动阶段的默认状态被误备份。 */
     private suspend fun createBackup(): BackupData {
@@ -95,9 +103,12 @@ class BackupManager @Inject constructor(
                 hasPendingNewBackup = false,
                 lastSeenRemoteBackup = "",
                 lastSeenRemoteBackupAt = 0,
+                lastAutoBackupAt = 0,
+                lastLocalAutoBackupAt = null,
+                lastRemoteAutoBackupAt = null,
             ),
             onlineListeningLibrary = tingshu.exportLibrary(),
-            cloudAccounts = com.fluxplayer.app.core.data.cloud.CloudAccountStore.exportData(context),
+            cloudAccounts = CloudAccountStore.exportData(context),
             // 查询本身按最近播放倒序，只带最近的若干条，避免历史无限增长把包撑大。
             playbackHistory = playbackHistoryDao.getAll().take(MAX_BACKUP_HISTORY_ITEMS).map { it.toBackup() },
             mediaStates = mediumStateDao.getAll().first().map { it.toBackup() },
@@ -124,8 +135,7 @@ class BackupManager @Inject constructor(
     suspend fun restoreFromBackup(archive: BackupArchive) = withContext(Dispatchers.IO) {
         operationMutex.withLock {
             val backup = archive.data
-            BackupArchiveCodec.validate(backup)
-            backup.onlineListeningLibrary?.let { TingshuRepository.validateLibraryBackup(it) }
+            validateRestoreData(backup)
             backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
             audiobookProgressRepository.restore(backup.appPreferences)
             appPreferencesDataSource.updateOrThrow { AudiobookProgressRepository.withoutLegacyProgress(backup.appPreferences) }
@@ -133,18 +143,20 @@ class BackupManager @Inject constructor(
             restorePlaybackHistory(backup.playbackHistory)
             restoreMediaStates(backup.mediaStates)
             backup.searchHistory?.let { restoreSearchHistory(it) }
-            backup.listeningSourceConfig?.takeIf { it.isNotEmpty() }?.let { SourceHost.importConfig(it) }
+            backup.listeningSourceConfig?.takeIf { it.isNotEmpty() }?.let {
+                check(SourceHost.importConfig(it)) { "保存听书书源配置失败" }
+            }
             webDavServersDataSource.updateOrThrow { backup.webDavServers }
             backup.openListConfig?.let(::restoreOpenListConfig)
             if (backup.cloudAccounts != null) {
-                com.fluxplayer.app.core.data.cloud.CloudAccountStore.importData(context, requireNotNull(backup.cloudAccounts))
+                CloudAccountStore.importData(context, requireNotNull(backup.cloudAccounts))
             } else {
                 backup.alipanConfig?.let(::restoreAlipanConfig)
                 backup.cloud189Config?.let(::restoreCloud189Config)
                 backup.pan123Config?.let(::restorePan123Config)
                 backup.quarkConfig?.let(::restoreQuarkConfig)
                 backup.yun139Config?.let(::restoreYun139Config)
-                com.fluxplayer.app.core.data.cloud.CloudAccountStore.notifyCredentialsRestored()
+                CloudAccountStore.notifyCredentialsRestored()
             }
             // 备份设置只迁移“行为偏好”。本机已经配置过服务器时，地址、账号与运行状态保持本机值：
             // 否则同机恢复旧包会悄悄把备份写到包里的另一台服务器，且自动备份被静默关闭。
@@ -298,7 +310,10 @@ class BackupManager @Inject constructor(
     }
 
     /** 新建子目录后上传，旧备份始终保留，返回本次实际创建的文件名。 */
-    suspend fun uploadToCloud(config: BackupWebDavConfig): Result<BackupExportResult> = withContext(Dispatchers.IO) {
+    suspend fun uploadToCloud(
+        config: BackupWebDavConfig,
+        automatic: Boolean = false,
+    ): Result<BackupExportResult> = withContext(Dispatchers.IO) {
         backupResult {
             operationMutex.withLock {
                 require(config.isConfigured) { "请先配置有效的 WebDAV 地址" }
@@ -316,15 +331,18 @@ class BackupManager @Inject constructor(
                         webDavRepository.createFolder(config.url, folder, config.basicAuthHeader).getOrThrow()
                     }
                 }
-                val name = config.generateBackupFileName()
+                val name = config.generateBackupFileName(automatic)
                 webDavRepository.uploadFile(config.url, config.remoteBackupPath(name), config.basicAuthHeader, bytes).getOrThrow()
-                backupWebDavDataSource.updateOrThrow {
-                    it.copy(
-                        lastSeenRemoteBackup = name,
-                        lastSeenRemoteBackupAt = backupFileTimestampMillis(name) ?: System.currentTimeMillis(),
-                        hasPendingNewBackup = false,
-                    )
-                }
+                backupResult {
+                    backupWebDavDataSource.updateOrThrow {
+                        if (!it.hasSameRemoteTarget(config)) return@updateOrThrow it
+                        it.copy(
+                            lastSeenRemoteBackup = name,
+                            lastSeenRemoteBackupAt = backupFileTimestampMillis(name) ?: System.currentTimeMillis(),
+                            hasPendingNewBackup = false,
+                        )
+                    }
+                }.onFailure { Log.w(TAG, "备份已上传，但未能更新远程备份提示", it) }
                 BackupExportResult(name, archive.coverWarnings)
             }
         }
@@ -353,6 +371,19 @@ class BackupManager @Inject constructor(
                 )
         }
     }
+
+    /** 列举本地备份目录里可恢复的备份文件，按时间从新到旧排列。 */
+    suspend fun listLocalBackupFiles(directory: Uri): Result<List<LocalBackupFile>> = withContext(Dispatchers.IO) {
+        backupResult {
+            listLocalDocuments(directory)
+                .filter { isBackupFileName(it.name) && backupFileTimestampKey(it.name) != null }
+                .sortedByDescending { backupFileTimestampKey(it.name).orEmpty() }
+                .map { LocalBackupFile(it.name, it.uri) }
+        }
+    }
+
+    /** 本地目录里的一份备份，恢复时直接使用它的文档 URI。 */
+    data class LocalBackupFile(val name: String, val uri: Uri)
 
     /** 记录用户已经看过或恢复过的远程备份，避免下次启动重复提示。 */
     suspend fun markRemoteBackupSeen(fileName: String) {
@@ -390,7 +421,7 @@ class BackupManager @Inject constructor(
     }
 
     /**
-     * 清理本地目录中的旧自动备份，只保留最近 [keep] 份。
+     * 清理本地目录中的旧备份，只保留最近 [keep] 份；自动与手动备份统一计数。
      *
      * 三条安全底线：只删文件名严格匹配备份格式的文件（[isPrunableBackupFileName]）；
      * [keep] 非正数表示不清理；[except]（本次刚创建的文件）永不删除。
@@ -405,14 +436,14 @@ class BackupManager @Inject constructor(
                 .drop(keep)
                 .filter { it.name != except }
             stale.count { document ->
-                runCatching { DocumentsContract.deleteDocument(context.contentResolver, document.uri) }
+                backupResult { DocumentsContract.deleteDocument(context.contentResolver, document.uri) }
                     .onFailure { Log.w(TAG, "删除本地旧备份失败：${document.name}", it) }
-                    .isSuccess
+                    .getOrDefault(false)
             }
         }
     }
 
-    /** 清理 WebDAV 上的旧自动备份，只保留最近 [keep] 份；规则与 [pruneLocalBackups] 相同。 */
+    /** 清理 WebDAV 上的旧备份，只保留最近 [keep] 份；自动与手动备份统一计数，规则与 [pruneLocalBackups] 相同。 */
     suspend fun pruneRemoteBackups(config: BackupWebDavConfig, keep: Int, except: String): Result<Int> = withContext(Dispatchers.IO) {
         backupResult {
             if (keep <= 0) return@backupResult 0
