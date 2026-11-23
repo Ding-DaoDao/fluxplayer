@@ -64,7 +64,8 @@ import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
 import com.fluxplayer.app.navigation.MediaRootRoute
 import com.fluxplayer.app.navigation.mediaNavGraph
 import com.fluxplayer.app.navigation.settingsNavGraph
-import com.fluxplayer.app.settings.navigation.navigateToBackupSettings
+import com.fluxplayer.app.settings.screens.backup.BackupViewModel
+import com.fluxplayer.app.settings.screens.backup.RemoteRestoreDialog
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
@@ -89,6 +90,9 @@ class MainActivity : ComponentActivity() {
     lateinit var backupManager: BackupManager
 
     private val viewModel: MainViewModel by viewModels()
+
+    /** 应用内直接恢复用的备份视图模型，避免为了看远端列表跳去设置页。 */
+    private val backupRestoreViewModel: BackupViewModel by viewModels()
 
     /** 应用回到前台时重新检测远程备份，至少间隔一段时间，避免频繁请求 WebDAV。 */
     private val backupCheckMinIntervalMs = 30 * 60 * 1000L
@@ -293,6 +297,7 @@ class MainActivity : ComponentActivity() {
                     // 启动时如果检测到 WebDAV 上有新备份，在应用内直接提示，而不是等用户进入设置页。
                     val backupConfig by backupManager.backupConfig.collectAsState(initial = BackupWebDavConfig())
                     var showNewBackupDialog by rememberSaveable { mutableStateOf(false) }
+                    var showRemoteRestore by rememberSaveable { mutableStateOf(false) }
                     val backupDialogScope = rememberCoroutineScope()
                     LaunchedEffect(backupConfig.hasPendingNewBackup) {
                         if (backupConfig.hasPendingNewBackup) showNewBackupDialog = true
@@ -309,8 +314,9 @@ class MainActivity : ComponentActivity() {
                                 TextButton(onClick = {
                                     showNewBackupDialog = false
                                     backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
-                                    mainNavController.navigateToBackupSettings()
-                                }) { Text(stringResource(R.string.backup_and_restore)) }
+                                    // 就地弹出远端备份列表，不跳转任何页面。
+                                    showRemoteRestore = true
+                                }) { Text(stringResource(R.string.backup_remote_files)) }
                             },
                             dismissButton = {
                                 TextButton(onClick = {
@@ -318,6 +324,12 @@ class MainActivity : ComponentActivity() {
                                     backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
                                 }) { Text(stringResource(R.string.cancel)) }
                             },
+                        )
+                    }
+                    if (showRemoteRestore) {
+                        RemoteRestoreDialog(
+                            viewModel = backupRestoreViewModel,
+                            onFinished = { showRemoteRestore = false },
                         )
                     }
                 }
