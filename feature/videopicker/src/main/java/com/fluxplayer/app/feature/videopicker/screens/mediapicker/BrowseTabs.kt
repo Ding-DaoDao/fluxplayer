@@ -35,6 +35,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -55,6 +56,7 @@ import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.R as UiR
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import com.fluxplayer.app.feature.videopicker.composables.LocalCloudSelectionChanged
 import com.fluxplayer.app.feature.videopicker.persondrive.PersonalDriveBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.persondrive.Pan115BrowserViewModel
 import com.fluxplayer.app.feature.videopicker.persondrive.XunleiBrowserViewModel
@@ -138,6 +140,7 @@ fun BrowseTabs(
     navigateToDirParam: Pair<String, String>? = null,
     onNavigateToDirConsumed: () -> Unit = {},
     webDavServers: List<WebDavServer> = emptyList(),
+    onCloudSelectionModeChanged: (String, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     BackHandler(enabled = selectedProvider != null) {
@@ -236,130 +239,132 @@ fun BrowseTabs(
                 }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
-                when (provider) {
-                    "pan115" -> PersonalDriveBrowserTabContent(
-                        viewModel = hiltViewModel<Pan115BrowserViewModel>(key = "pan115_browser"),
-                        onBackToBrowse = { onProviderSelected(null) },
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    "xunlei" -> PersonalDriveBrowserTabContent(
-                        viewModel = hiltViewModel<XunleiBrowserViewModel>(key = "xunlei_browser"),
-                        onBackToBrowse = { onProviderSelected(null) },
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    "guangya" -> GuangyaBrowserTabContent(
-                        onBackToBrowse = { onProviderSelected(null) },
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "alipan" -> AliyunBrowserTabContent(
-                        onBackToBrowse = { onProviderSelected(null) },
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    // quark/uc 各自独立 ViewModel 类与实例：各自的客户端、偏好文件、播放鉴权，
-                    // 不再靠一个 VM 内部切 driveType（那会把列表和凭据一起带过去）。
-                    "quark" -> QuarkBrowserTabContent(
-                        onBackToBrowse = { onProviderSelected(null) },
-                        viewModel = hiltViewModel<QuarkBrowserViewModel>(key = "quark_browser"),
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "uc" -> QuarkBrowserTabContent(
-                        onBackToBrowse = { onProviderSelected(null) },
-                        viewModel = hiltViewModel<UcBrowserViewModel>(key = "uc_browser"),
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "cloud189" -> C189BrowserTabContent(
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "pan123" -> Pan123BrowserTabContent(
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "yun139" -> Yun139BrowserTabContent(
-                        onBackToBrowse = { onProviderSelected(null) },
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onLogoutReady = onProviderLogoutChanged,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    "openlist" -> OpenListBrowserTabContent(
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    // 旧格式（历史跳转）—— 不带 serverId，由 ViewModel 内部自动选择第一个服务器
-                    "webdav" -> WebDavBrowserTabContent(
-                        modifier = Modifier.fillMaxSize(),
-                        onPlayVideo = onPlayVideo,
-                        onPlayVideos = onPlayVideos,
-                        onSettingsClick = onSettingsClick,
-                        navigateToDirParam = navigateToDirParam,
-                        onNavigateToDirConsumed = onNavigateToDirConsumed,
-                    )
-                    else -> {
-                        // 动态 WebDAV 实例（id 格式: webdav:{serverId}）
-                        if (provider.startsWith("webdav:")) {
-                            val serverId = provider.removePrefix("webdav:")
-                            WebDavBrowserTabContent(
-                                modifier = Modifier.fillMaxSize(),
-                                serverId = serverId,
-                                onPlayVideo = onPlayVideo,
-                                onPlayVideos = onPlayVideos,
-                                onSettingsClick = onSettingsClick,
-                                navigateToDirParam = navigateToDirParam,
-                                onNavigateToDirConsumed = onNavigateToDirConsumed,
-                            )
+            CompositionLocalProvider(LocalCloudSelectionChanged provides { active -> onCloudSelectionModeChanged(provider, active) }) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (provider) {
+                        "pan115" -> PersonalDriveBrowserTabContent(
+                            viewModel = hiltViewModel<Pan115BrowserViewModel>(key = "pan115_browser"),
+                            onBackToBrowse = { onProviderSelected(null) },
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        "xunlei" -> PersonalDriveBrowserTabContent(
+                            viewModel = hiltViewModel<XunleiBrowserViewModel>(key = "xunlei_browser"),
+                            onBackToBrowse = { onProviderSelected(null) },
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                        "guangya" -> GuangyaBrowserTabContent(
+                            onBackToBrowse = { onProviderSelected(null) },
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "alipan" -> AliyunBrowserTabContent(
+                            onBackToBrowse = { onProviderSelected(null) },
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        // quark/uc 各自独立 ViewModel 类与实例：各自的客户端、偏好文件、播放鉴权，
+                        // 不再靠一个 VM 内部切 driveType（那会把列表和凭据一起带过去）。
+                        "quark" -> QuarkBrowserTabContent(
+                            onBackToBrowse = { onProviderSelected(null) },
+                            viewModel = hiltViewModel<QuarkBrowserViewModel>(key = "quark_browser"),
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "uc" -> QuarkBrowserTabContent(
+                            onBackToBrowse = { onProviderSelected(null) },
+                            viewModel = hiltViewModel<UcBrowserViewModel>(key = "uc_browser"),
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "cloud189" -> C189BrowserTabContent(
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "pan123" -> Pan123BrowserTabContent(
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "yun139" -> Yun139BrowserTabContent(
+                            onBackToBrowse = { onProviderSelected(null) },
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onLogoutReady = onProviderLogoutChanged,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        "openlist" -> OpenListBrowserTabContent(
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        // 旧格式（历史跳转）—— 不带 serverId，由 ViewModel 内部自动选择第一个服务器
+                        "webdav" -> WebDavBrowserTabContent(
+                            modifier = Modifier.fillMaxSize(),
+                            onPlayVideo = onPlayVideo,
+                            onPlayVideos = onPlayVideos,
+                            onSettingsClick = onSettingsClick,
+                            navigateToDirParam = navigateToDirParam,
+                            onNavigateToDirConsumed = onNavigateToDirConsumed,
+                        )
+                        else -> {
+                            // 动态 WebDAV 实例（id 格式: webdav:{serverId}）
+                            if (provider.startsWith("webdav:")) {
+                                val serverId = provider.removePrefix("webdav:")
+                                WebDavBrowserTabContent(
+                                    modifier = Modifier.fillMaxSize(),
+                                    serverId = serverId,
+                                    onPlayVideo = onPlayVideo,
+                                    onPlayVideos = onPlayVideos,
+                                    onSettingsClick = onSettingsClick,
+                                    navigateToDirParam = navigateToDirParam,
+                                    onNavigateToDirConsumed = onNavigateToDirConsumed,
+                                )
+                            }
                         }
                     }
                 }

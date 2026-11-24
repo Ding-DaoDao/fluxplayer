@@ -36,12 +36,10 @@ import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
-import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
-import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
 
 /**
  * WebDAV 浏览标签页内容。
@@ -89,8 +87,6 @@ fun WebDavBrowserTabContent(
 
     val server = extraState.selectedServer
     val scope = rememberCoroutineScope()
-    var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
-    var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
 
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
@@ -142,34 +138,11 @@ fun WebDavBrowserTabContent(
                     )
                 }
             },
-            onItemMoreClick = { index -> contextMenuIndex = index },
-            expandedMenuIndex = contextMenuIndex,
-            onMenuDismiss = { contextMenuIndex = null },
-            menuContent = { index, onDismiss ->
-                val item = currentDir?.items?.getOrNull(index)
-                if (item != null) {
-                    ContextActionMenu(
-                        item = item,
-                        onDismiss = onDismiss,
-                        onMove = {
-                            onDismiss()
-                            viewModel.startMove(index)
-                        },
-                        onDelete = {
-                            onDismiss()
-                            viewModel.deleteItem(index)
-                        },
-                        onRename = {
-                            renameIndex = index
-                            onDismiss()
-                        },
-                        onDownload = {
-                            onDismiss()
-                            viewModel.downloadFile(index)
-                        },
-                    )
-                }
-            },
+            onSelectionDownload = viewModel::downloadFile,
+            onSelectionCopy = viewModel::startCopy,
+            onSelectionMove = viewModel::startMove,
+            onSelectionDelete = viewModel::deleteItem,
+            onSelectionRename = viewModel::renameItem,
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = {},
@@ -197,18 +170,6 @@ fun WebDavBrowserTabContent(
             notificationEvents = viewModel.messageEvents,
         )
 
-        val renameItem = currentDir?.items?.getOrNull(renameIndex)
-        if (renameItem != null) {
-            RenameDialog(
-                name = renameItem.name,
-                onDismiss = { renameIndex = -1 },
-                onDone = { newName ->
-                    viewModel.renameItem(renameIndex, newName)
-                    renameIndex = -1
-                },
-            )
-        }
-
         if (showCreateFolderDialog) {
             CreateFolderDialog(
                 onDismiss = { showCreateFolderDialog = false },
@@ -219,14 +180,14 @@ fun WebDavBrowserTabContent(
             )
         }
 
-        // 移动文件 —— 目标文件夹选择器
-        if (state.pendingAction == "move") {
+        val transfer = state.pendingAction
+        if (transfer == "move" || transfer == "copy") {
             FolderPickerDialog(
-                action = "move",
+                action = transfer,
                 folders = state.pickerFolders,
                 isLoading = state.pickerIsLoading,
                 onDismiss = { viewModel.dismissPicker() },
-                onConfirm = { targetFolderId -> viewModel.moveTo(targetFolderId) },
+                onConfirm = viewModel::transferTo,
                 onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
                 onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
             )

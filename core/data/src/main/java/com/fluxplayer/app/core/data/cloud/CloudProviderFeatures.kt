@@ -53,7 +53,11 @@ class CloudProviderFeatures private constructor(
     private val resolveDownload: suspend (CloudRemoteFile) -> String = resolvePersonal,
     private val searchAccount: () -> String = { "" },
     internal val manageFiles: suspend (List<CloudRemoteFile>, String?) -> Unit = { _, _ -> error("当前网盘不支持批量管理") },
+    private val renameFile: (suspend (CloudRemoteFile, String) -> Unit)? = null,
+    private val copyFiles: (suspend (List<CloudRemoteFile>, String) -> Unit)? = null,
 ) {
+    val supportsRename: Boolean get() = renameFile != null
+    val supportsCopy: Boolean get() = copyFiles != null
     val accountId = com.fluxplayer.app.core.common.CloudAccountIdentity.active(provider)
     internal fun checkAccount() {
         check(accountId == com.fluxplayer.app.core.common.CloudAccountIdentity.active(provider)) { "账号已切换，请重新打开操作界面" }
@@ -74,7 +78,7 @@ class CloudProviderFeatures private constructor(
                 check(markers.size < 200) { "目录过大，请缩小范围" }
             } while (marker != null)
             result to false
-        }, resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { client.driveId }, manageFiles = { files, target -> client.manageFiles(files.map { it.id }, target).getOrThrow() })
+        }, resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { client.driveId }, manageFiles = { files, target -> client.manageFiles(files.map { it.id }, target).getOrThrow() }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "阿里云盘未确认重命名" } }, copyFiles = { files, target -> files.forEach { check(client.copyFile(it.id, target).getOrThrow()) { "阿里云盘未确认复制" } } })
 
         /** [type] 必须与 client 的来源一致；默认直接取客户端来源，避免两处传参不一致。 */
         fun from(client: QuarkApiClient, type: String = client.provider) = CloudProviderFeatures(type, { path, body, query, headers ->
@@ -88,7 +92,7 @@ class CloudProviderFeatures private constructor(
             identity.ifBlank { cookie }
         }, manageFiles = { files, target ->
             check((if (target == null) client.deleteFiles(files.map { it.id }) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "网盘未确认文件操作" }
-        })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "夸克网盘未确认重命名" } })
 
         fun from(client: Pan123ApiClient) = CloudProviderFeatures("pan123", { path, body, _, _ ->
             client.featureRequest(path, body ?: JSONObject())
@@ -123,7 +127,7 @@ class CloudProviderFeatures private constructor(
             client.resolveDownloadUrlViaHead(pan123Item(file)).getOrThrow()
         }, httpClient = client.featureHttpClient, searchAccount = { searchTokenAccount(client.getToken().orEmpty()) }, manageFiles = { files, target ->
             check((if (target == null) client.trashFile(files.map(::pan123Item)) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "123 未确认文件操作" }
-        })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "123 云盘未确认重命名" } })
 
         fun from(client: Yun139ApiClient) = CloudProviderFeatures("yun139", { path, body, _, _ ->
             client.featureRequest(path, body ?: JSONObject())
@@ -141,7 +145,7 @@ class CloudProviderFeatures private constructor(
             result to false
         }, resolvePersonal = { file -> client.getDownloadUrl(file.id, file.name).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { Yun139AuthProvider.phoneNumber.ifBlank { Yun139AuthProvider.userDomainId }.ifBlank { Yun139AuthProvider.authorization } }, manageFiles = { files, target ->
             check((if (target == null) client.deleteFiles(files.map { it.id }) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "移动未确认文件操作" }
-        })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "移动云盘未确认重命名" } })
 
         fun from(client: C189ApiClient) = CloudProviderFeatures("cloud189", { path, body, query, headers ->
             val params = body?.let { json -> json.keys().asSequence().associateWith { json.get(it).toString() } } ?: query
@@ -165,7 +169,7 @@ class CloudProviderFeatures private constructor(
         }, legacyShare = C189ShareGateway(client), resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { com.fluxplayer.app.core.data.cloud189.C189AuthProvider.searchIdentity }, manageFiles = { files, target ->
             val entries = files.map { com.fluxplayer.app.core.data.cloud189.C189FileItem(it.id, it.name, it.directory, it.size) }
             check((if (target == null) client.deleteFiles(entries) else client.moveFiles(entries, target)).getOrThrow()) { "天翼未确认文件操作" }
-        })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name, file.directory).getOrThrow()) { "天翼云盘未确认重命名" } })
     }
 
     /** 只暴露不可逆的账号空间摘要，不把令牌和 Cookie 写入历史键。 */
@@ -622,6 +626,16 @@ class CloudProviderFeatures private constructor(
         require(!file.directory) { "文件夹不能直接下载" }
         val complete = if (provider == "pan123" && file.token.isBlank()) listPersonalFiles(file.parentId).single { it.id == file.id } else file
         return resolveDownload(complete)
+    }
+
+    suspend fun renamePersonalFile(file: CloudRemoteFile, newName: String) {
+        checkAccount()
+        checkNotNull(renameFile) { "当前网盘不支持重命名" }(file, newName)
+    }
+
+    suspend fun copyPersonalFiles(files: List<CloudRemoteFile>, target: String) {
+        checkAccount()
+        checkNotNull(copyFiles) { "当前网盘不支持复制" }(files, target)
     }
 
     fun fileHeaders(): Map<String, String> = mapOf(

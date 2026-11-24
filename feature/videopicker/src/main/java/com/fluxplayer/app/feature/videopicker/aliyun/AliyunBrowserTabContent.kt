@@ -42,12 +42,10 @@ import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
-import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
-import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
 
 /**
  * 阿里云盘浏览器 Tab 内容
@@ -94,8 +92,6 @@ fun AliyunBrowserTabContent(
         viewModel.navigateUp()
     }
 
-    var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
-    var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showDriveMenu by remember { mutableStateOf(false) }
 
@@ -150,34 +146,6 @@ fun AliyunBrowserTabContent(
                         buildPlaylistUri = { CloudUriScheme.buildCloudUri("alipan", it.path, cloudFolderPath) },
                         onPlayVideos = onPlayVideos,
                         scope = scope,
-                    )
-                }
-            },
-            onItemMoreClick = { index -> contextMenuIndex = index },
-            expandedMenuIndex = contextMenuIndex,
-            onMenuDismiss = { contextMenuIndex = null },
-            menuContent = { index, onDismiss ->
-                val item = state.items.getOrNull(index)
-                if (item != null) {
-                    ContextActionMenu(
-                        item = item,
-                        onDismiss = onDismiss,
-                        onMove = {
-                            onDismiss()
-                            viewModel.startMove(index)
-                        },
-                        onDelete = {
-                            onDismiss()
-                            viewModel.deleteItem(index)
-                        },
-                        onRename = {
-                            renameIndex = index
-                            onDismiss()
-                        },
-                        onDownload = {
-                            onDismiss()
-                            viewModel.downloadFile(index)
-                        },
                     )
                 }
             },
@@ -267,22 +235,11 @@ fun AliyunBrowserTabContent(
             cloudProviderKey = "alipan",
             notificationEvents = viewModel.messageEvents,
             providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient) },
+            onBatchDownload = { features, files -> viewModel.downloadCloudFiles(features, files) },
             isCurrentDirectoryComplete = state.nextMarker.isNullOrBlank(),
             currentFolderId = state.currentFileId,
             onPlayExtraFile = onPlayVideo,
         )
-
-        val renameItem = state.items.getOrNull(renameIndex)
-        if (renameItem != null) {
-            RenameDialog(
-                name = renameItem.name,
-                onDismiss = { renameIndex = -1 },
-                onDone = { newName ->
-                    viewModel.renameItem(renameIndex, newName)
-                    renameIndex = -1
-                },
-            )
-        }
 
         if (showCreateFolderDialog) {
             CreateFolderDialog(

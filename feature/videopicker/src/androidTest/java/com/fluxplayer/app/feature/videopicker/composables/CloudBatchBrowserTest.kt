@@ -10,6 +10,9 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
@@ -57,16 +60,16 @@ class CloudBatchBrowserTest {
         assertTrue(checkbox.fetchSemanticsNode().boundsInRoot.left > compose.onNodeWithText("电影.mp4", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.right)
         checkbox.performClick()
         checkbox.assertIsOn()
-        compose.onNodeWithText("已选择 1 项").assertExists()
+        compose.onNodeWithText("已选 1 个文件").assertExists()
         assertEquals(0, opens.get())
         assertEquals(0, requests.get())
         compose.onNodeWithText("电影.mp4").performClick()
         assertEquals(0, opens.get())
         compose.onNodeWithText("全选").assertDoesNotExist()
-        compose.onNodeWithContentDescription("退出多选").assertDoesNotExist()
+        compose.onNodeWithText("取消").assertDoesNotExist()
         compose.onNodeWithText("电影.mp4").performClick()
         assertEquals(1, opens.get())
-        compose.onNodeWithText("已选择 1 项").assertDoesNotExist()
+        compose.onNodeWithText("已选 1 个文件").assertDoesNotExist()
         compose.onNodeWithContentDescription("菜单").performClick()
         compose.onNodeWithText("批量管理").assertDoesNotExist()
     }
@@ -92,11 +95,11 @@ class CloudBatchBrowserTest {
             }
         }
         compose.onNodeWithContentDescription("选择：影视").performClick()
-        compose.onNodeWithText("已选择 1 项").assertExists()
-        compose.onNodeWithContentDescription("退出多选").performClick()
+        compose.onNodeWithText("已选 1 个文件").assertExists()
+        compose.onNodeWithText("取消").performClick()
         compose.onNodeWithText("影视").performClick()
         waitFor("电影.mp4")
-        compose.onNodeWithText("已选择 1 项").assertDoesNotExist()
+        compose.onNodeWithText("已选 1 个文件").assertDoesNotExist()
         compose.onNodeWithContentDescription("选择：电影.mp4").assertExists()
     }
 
@@ -112,13 +115,13 @@ class CloudBatchBrowserTest {
         compose.onNodeWithText("全选").assertDoesNotExist()
         compose.onNodeWithContentDescription("全选当前目录").assertDoesNotExist()
         compose.onNodeWithContentDescription("选择：视频1.mp4").performClick()
-        assertTrue(compose.onNodeWithText("全选").fetchSemanticsNode().boundsInRoot.bottom <= compose.onNodeWithText("移动").fetchSemanticsNode().boundsInRoot.top)
+        assertTrue(compose.onNodeWithText("全选").fetchSemanticsNode().boundsInRoot.top < compose.onNodeWithText("移动到").fetchSemanticsNode().boundsInRoot.top)
         compose.onNodeWithText("全选").performClick()
-        compose.onNodeWithText("已选择 2 项").assertExists()
+        compose.onNodeWithText("已选 2 个文件").assertExists()
         compose.onNodeWithContentDescription("选择：视频2.mp4").assertIsOn()
         assertEquals(0, reads.get())
         compose.onNodeWithText("取消全选").performClick()
-        compose.onNodeWithText("移动").assertDoesNotExist()
+        compose.onNodeWithText("移动到").assertDoesNotExist()
         assertEquals(0, reads.get())
     }
 
@@ -136,7 +139,7 @@ class CloudBatchBrowserTest {
         compose.onNodeWithContentDescription("选择：视频2.mp4").performClick()
         compose.onNodeWithText("取消全选").performClick()
         compose.onNodeWithText("全选").assertDoesNotExist()
-        compose.onNodeWithContentDescription("退出多选").assertDoesNotExist()
+        compose.onNodeWithText("取消").assertDoesNotExist()
         assertEquals(0, reads.get())
     }
 
@@ -152,10 +155,10 @@ class CloudBatchBrowserTest {
         compose.onNodeWithContentDescription("选择：视频1.mp4").performClick()
         assertEquals(0, reads.get())
         compose.onNodeWithText("全选").performClick()
-        waitFor("已选择 102 项")
+        waitFor("已选 102 个文件")
         assertEquals(2, reads.get())
         compose.onNodeWithText("取消全选").performClick()
-        compose.onNodeWithText("移动").assertDoesNotExist()
+        compose.onNodeWithText("移动到").assertDoesNotExist()
         assertEquals(2, reads.get())
     }
 
@@ -182,13 +185,13 @@ class CloudBatchBrowserTest {
         compose.onNodeWithText("搜索文件及子文件夹").assertDoesNotExist()
         compose.onNodeWithContentDescription("选择：视频1.mp4").performClick()
         compose.onNodeWithContentDescription("选择：视频2.mp4").performClick()
-        compose.onNodeWithText("已选择 2 项").assertExists()
+        compose.onNodeWithText("已选 2 个文件").assertExists()
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         File(context.getExternalFilesDir(null), "cloud-batch-management.png").outputStream().use {
             compose.onRoot().captureToImage().asAndroidBitmap().compress(Bitmap.CompressFormat.PNG, 100, it)
         }
         compose.onNodeWithText("删除").performClick()
-        compose.onNodeWithText("取消").performClick()
+        compose.onNode(hasText("取消") and hasAnyAncestor(isDialog())).performClick()
         assertEquals(0, writes.get())
         compose.onNodeWithText("删除").performClick()
         compose.onNodeWithText("确认删除").performClick()
@@ -222,7 +225,7 @@ class CloudBatchBrowserTest {
         }
         showBrowser(features, { synchronized(source) { source.toList() } })
         compose.onNodeWithContentDescription("选择：影视").performClick()
-        compose.onNodeWithText("移动").performClick()
+        compose.onNodeWithText("移动到").performClick()
         waitFor("移动到：根目录")
         compose.onNodeWithText("移动到此处").assertIsNotEnabled()
         compose.waitUntil(5000) { compose.onAllNodes(hasText("目标") and hasAnyAncestor(isDialog())).fetchSemanticsNodes().isNotEmpty() }
@@ -233,7 +236,7 @@ class CloudBatchBrowserTest {
         compose.onNodeWithText("移动到此处").performClick()
         waitFor("已移动 1 项")
         compose.onNodeWithContentDescription("选择：影视").assertDoesNotExist()
-        compose.onNodeWithText("已选择 1 项").assertDoesNotExist()
+        compose.onNodeWithText("已选 1 个文件").assertDoesNotExist()
         assertEquals(1, writes.get())
     }
 

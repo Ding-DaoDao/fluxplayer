@@ -36,7 +36,6 @@ import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
-import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
@@ -75,7 +74,6 @@ fun OpenListBrowserTabContent(
     }
 
     val context = LocalContext.current
-    var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
 
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
 
@@ -135,34 +133,10 @@ fun OpenListBrowserTabContent(
                     )
                 }
             },
-            onItemMoreClick = { index -> contextMenuIndex = index },
-            expandedMenuIndex = contextMenuIndex,
-            onMenuDismiss = { contextMenuIndex = null },
-            menuContent = { index, onDismiss ->
-                val item = state.items.getOrNull(index)
-                if (item != null) {
-                    ContextActionMenu(
-                        item = item,
-                        onDismiss = onDismiss,
-                        onMove = {
-                            onDismiss()
-                            viewModel.startMove(index)
-                        },
-                        onDelete = {
-                            onDismiss()
-                            viewModel.notifier.info("暂不支持删除")
-                        },
-                        onRename = {
-                            onDismiss()
-                            viewModel.notifier.info("暂不支持重命名")
-                        },
-                        onDownload = {
-                            onDismiss()
-                            viewModel.downloadFile(index)
-                        },
-                    )
-                }
-            },
+            onSelectionDownload = viewModel::downloadFile,
+            onSelectionMove = viewModel::startMove,
+            onSelectionDelete = viewModel::deleteItem,
+            onSelectionRename = viewModel::renameItem,
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = {},

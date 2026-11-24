@@ -1,21 +1,34 @@
 package com.fluxplayer.app.feature.videopicker.composables
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,6 +39,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
@@ -33,6 +48,12 @@ import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.manageBatch
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.ui.components.MediaLoadingRow
+import com.fluxplayer.app.core.ui.theme.FluxTheme
+import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
+import com.fluxplayer.app.core.ui.theme.isFlatSurface
+import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
+import com.fluxplayer.app.feature.videopicker.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
@@ -69,6 +90,10 @@ class CloudBatchSelection internal constructor(
 
     fun clear() {
         if (!busy) selected = emptyMap()
+    }
+
+    fun dismissMessage() {
+        message = null
     }
 
     /** 已加载完整目录时直接复用列表，只有分页未读完才请求全部条目。 */
@@ -134,6 +159,60 @@ class CloudBatchSelection internal constructor(
         }
     }
 
+    fun renameSelected(newName: String) {
+        val file = selected.values.singleOrNull() ?: return
+        if (busy || !features.supportsRename || newName.isBlank() || newName == file.name) return
+        busy = true
+        message = null
+        progress = 0 to 0
+        val owner = features.searchSessionKey()
+        job = scope.launch {
+            try {
+                features.renamePersonalFile(file, newName.trim())
+                check(owner == features.searchSessionKey()) { "账号已变化，请重新打开目录" }
+                check(features.listPersonalFiles(parentId).any { it.id == file.id && it.name == newName.trim() }) { "重命名尚未确认，请刷新目录" }
+                selected = emptyMap()
+                allIds = null
+                message = "已重命名"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                message = error.message ?: "重命名失败"
+            } finally {
+                busy = false
+                onRefresh()
+            }
+        }
+    }
+
+    fun runCopy(target: String) {
+        if (busy || selected.isEmpty() || !features.supportsCopy) return
+        val snapshot = selected.values.toList()
+        busy = true
+        message = null
+        progress = 0 to snapshot.size
+        val owner = features.searchSessionKey()
+        job = scope.launch {
+            try {
+                for (file in snapshot) {
+                    check(owner == features.searchSessionKey()) { "账号已变化，请重新打开目录" }
+                    features.copyPersonalFiles(listOf(file), target)
+                    selected = selected - file.id
+                    progress = (progress.first + 1) to progress.second
+                }
+                message = "已复制 ${progress.first} 项"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                message = "已确认复制 ${progress.first}/${snapshot.size} 项。${error.message ?: "复制未完成"}"
+            } finally {
+                allIds = null
+                busy = false
+                onRefresh()
+            }
+        }
+    }
+
     internal fun dispose() {
         job?.cancel()
     }
@@ -146,54 +225,230 @@ fun rememberCloudBatchSelection(features: CloudProviderFeatures, parentId: Strin
     val complete by androidx.compose.runtime.rememberUpdatedState(if (directoryComplete) loadedFiles else null)
     val state = remember(features.searchSessionKey(), parentId) { CloudBatchSelection(features, parentId, scope, { refresh() }, { complete }) }
     androidx.compose.runtime.DisposableEffect(state) { onDispose { state.dispose() } }
-    BackHandler(enabled = state.busy || state.selected.isNotEmpty()) { state.clear() }
     return state
 }
 
-/** 操作栏直接嵌入原目录，不再切换到单独的批量管理页面。 */
+/** 底部操作卡片由所有网盘共用，缺少接口的操作保留在原位置。 */
 @Composable
-fun CloudBatchToolbar(state: CloudBatchSelection) {
-    var confirmDelete by remember { mutableStateOf(false) }
-    var chooseDestination by remember { mutableStateOf(false) }
-    if (state.selected.isNotEmpty()) {
-        Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("批量操作", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-            if (state.selected.isNotEmpty()) {
-                TextButton(enabled = !state.busy, onClick = { chooseDestination = true }) { Text("移动") }
-                TextButton(enabled = !state.busy, onClick = { confirmDelete = true }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+internal fun CloudSelectionActionCard(
+    onDownload: (() -> Unit)?,
+    onCopy: (() -> Unit)?,
+    onMove: (() -> Unit)?,
+    onDelete: (() -> Unit)?,
+    onRename: (() -> Unit)?,
+    onDetails: (() -> Unit)?,
+    status: String? = null,
+) {
+    val shape = RoundedCornerShape(24.dp)
+    val colors = FluxTheme.colorScheme
+    val glass = mediaGlassEnabled()
+    val flat = isFlatSurface()
+    val translucency = LocalMediaPreferences.current.glassTranslucency.coerceIn(0f, 1f)
+    val containerColor = when {
+        glass -> colors.surfaceContainer.copy(alpha = 0.78f - translucency * 0.48f)
+        flat -> colors.surfaceContainer
+        else -> colors.surfaceContainerLow
+    }
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+            .mediaGlass(shape)
+            .border(1.dp, colors.outlineVariant.copy(alpha = if (glass) 0.24f else 0.6f), shape),
+        shape = shape,
+        color = containerColor,
+        contentColor = colors.onSurface,
+        shadowElevation = if (glass || flat) 0.dp else 8.dp,
+    ) {
+        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth()) {
+                CloudBatchAction("下载", R.drawable.ic_cloud_action_download, onDownload)
+                CloudBatchAction("复制到", R.drawable.ic_cloud_action_copy, onCopy)
+                CloudBatchAction("移动到", R.drawable.ic_cloud_action_move, onMove)
+            }
+            Row(Modifier.fillMaxWidth()) {
+                CloudBatchAction("删除", R.drawable.ic_cloud_action_delete, onDelete)
+                CloudBatchAction("重命名", R.drawable.ic_cloud_action_rename, onRename)
+                CloudBatchAction("查看详情", R.drawable.ic_cloud_action_info, onDetails)
+            }
+            status?.let {
+                Text(
+                    it,
+                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
             }
         }
     }
-    if (state.busy) {
-        MediaLoadingRow(Modifier.fillMaxWidth())
-        Text(if (state.selectingAll) "正在选择当前目录的全部文件…" else "正在处理并核对结果 ${state.progress.first}/${state.progress.second}", Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall)
-    }
-    state.message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall) }
+}
+
+@Composable
+internal fun CloudBatchToolbar(
+    state: CloudBatchSelection,
+    onDownload: ((List<CloudRemoteFile>) -> Unit)?,
+    onDetails: (() -> Unit)?,
+) {
+    var confirmDelete by remember { mutableStateOf(false) }
+    var destinationForCopy by remember { mutableStateOf<Boolean?>(null) }
+    var renameFile by remember { mutableStateOf<CloudRemoteFile?>(null) }
+    val files = state.selected.values.toList()
+    val canAct = files.isNotEmpty() && !state.busy
+    CloudSelectionActionCard(
+        onDownload = onDownload?.takeIf { canAct && files.none { it.directory } }?.let { download -> { download(files) } },
+        onCopy = cloudAction(canAct && state.features.supportsCopy && files.none { it.directory }) { destinationForCopy = true },
+        onMove = cloudAction(canAct) { destinationForCopy = false },
+        onDelete = cloudAction(canAct) { confirmDelete = true },
+        onRename = cloudAction(canAct && files.size == 1 && state.features.supportsRename) { renameFile = files.single() },
+        onDetails = onDetails?.takeIf { canAct },
+        status = when {
+            state.selectingAll -> "正在选择当前目录的全部文件…"
+            state.busy && state.progress.second > 0 -> "正在处理 ${state.progress.first}/${state.progress.second} 项…"
+            state.busy -> "正在处理…"
+            state.message != null -> state.message
+            !state.features.supportsCopy -> "当前网盘暂不支持复制到"
+            else -> null
+        },
+    )
     if (confirmDelete) {
-        AlertDialog(
-            onDismissRequest = { confirmDelete = false },
-            title = { Text("删除 ${state.selected.size} 项？") },
-            text = { Text("${state.selected.values.take(3).joinToString("\n") { it.name }}\n\n所选文件夹及其中的内容也会删除。") },
-            confirmButton = {
-                TextButton(onClick = {
-                    confirmDelete = false
-                    state.runBatch(null)
-                }) { Text("确认删除", color = MaterialTheme.colorScheme.error) }
+        CloudSelectionDeleteDialog(
+            names = files.map { it.name },
+            onDismiss = { confirmDelete = false },
+            onConfirm = {
+                confirmDelete = false
+                state.runBatch(null)
             },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("取消") } },
         )
     }
-    if (chooseDestination) {
+    renameFile?.let { file ->
+        RenameDialog(
+            name = file.name,
+            onDismiss = { renameFile = null },
+            onDone = { name ->
+                renameFile = null
+                state.renameSelected(name)
+            },
+        )
+    }
+    destinationForCopy?.let { copyMode ->
         CloudBatchDestinationDialog(
             state.features,
             state.parentId,
-            state.selected.values.filter { it.directory }.map { it.id }.toSet(),
-            onDismiss = { chooseDestination = false },
+            files.filter { it.directory }.map { it.id }.toSet(),
+            copyMode = copyMode,
+            onDismiss = { destinationForCopy = null },
             onConfirm = { target ->
-                chooseDestination = false
-                state.runBatch(target)
+                destinationForCopy = null
+                if (copyMode) state.runCopy(target) else state.runBatch(target)
             },
         )
+    }
+}
+
+@Composable
+internal fun CloudLocalSelectionToolbar(
+    item: WebDavResource?,
+    onDownload: ((WebDavResource) -> Unit)?,
+    onCopy: ((WebDavResource) -> Unit)?,
+    onMove: ((WebDavResource) -> Unit)?,
+    onDelete: ((WebDavResource) -> Unit)?,
+    onRename: ((WebDavResource, String) -> Unit)?,
+    onDetails: (() -> Unit)?,
+) {
+    var deleteItem by remember { mutableStateOf<WebDavResource?>(null) }
+    var renameItem by remember { mutableStateOf<WebDavResource?>(null) }
+    CloudSelectionActionCard(
+        onDownload = item?.takeUnless { it.isDirectory }?.let { file -> onDownload?.let { { it(file) } } },
+        onCopy = item?.let { file -> onCopy?.let { { it(file) } } },
+        onMove = item?.let { file -> onMove?.let { { it(file) } } },
+        onDelete = cloudAction(item != null && onDelete != null) { deleteItem = item },
+        onRename = cloudAction(item != null && onRename != null) { renameItem = item },
+        onDetails = onDetails,
+        status = when {
+            onDownload == null && onMove == null && onDelete == null -> "当前网盘暂只支持查看详情"
+            item == null -> "当前网盘每次只能操作一项"
+            onCopy == null -> "当前网盘暂不支持复制到"
+            else -> null
+        },
+    )
+    deleteItem?.let { file ->
+        CloudSelectionDeleteDialog(
+            names = listOf(file.name),
+            onDismiss = { deleteItem = null },
+            onConfirm = {
+                deleteItem = null
+                onDelete?.invoke(file)
+            },
+        )
+    }
+    renameItem?.let { file ->
+        RenameDialog(
+            name = file.name,
+            onDismiss = { renameItem = null },
+            onDone = { name ->
+                renameItem = null
+                onRename?.invoke(file, name)
+            },
+        )
+    }
+}
+
+internal fun cloudAction(enabled: Boolean, action: () -> Unit): (() -> Unit)? = action.takeIf { enabled }
+
+@Composable
+internal fun CloudSelectionDeleteDialog(names: List<String>, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("删除 ${names.size} 项？") },
+        text = { Text("${names.take(3).joinToString("\n")}\n\n所选文件夹及其中的内容也会删除。") },
+        confirmButton = { TextButton(onClick = onConfirm) { Text("确认删除") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun CloudSelectionDetails(file: WebDavResource, location: String, onDismiss: () -> Unit) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 24.dp, end = 24.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("文件详情", style = MaterialTheme.typography.titleLarge)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FileTypeIcon(file, Modifier.size(40.dp))
+                Text(file.name, style = MaterialTheme.typography.titleMedium)
+            }
+            val type = if (file.isDirectory) "文件夹" else file.fileTypeLabel.ifBlank { "文件" }
+            Text("类型：$type")
+            if (!file.isDirectory && file.size > 0L) Text("大小：${formatFileSize(file.size)}")
+            if (location.isNotBlank()) Text("位置：$location")
+            if (file.lastModified.isNotBlank()) Text("修改时间：${file.lastModified}")
+            TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("关闭") }
+        }
+    }
+}
+
+@Composable
+private fun RowScope.CloudBatchAction(label: String, @DrawableRes icon: Int, onClick: (() -> Unit)?) {
+    val colors = FluxTheme.colorScheme
+    TextButton(
+        modifier = Modifier.weight(1f),
+        enabled = onClick != null,
+        onClick = { onClick?.invoke() },
+        colors = ButtonDefaults.textButtonColors(
+            contentColor = colors.onSurface,
+            disabledContentColor = colors.onSurface.copy(alpha = 0.38f),
+        ),
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(26.dp))
+            Text(label, maxLines = 1, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -202,6 +457,7 @@ private fun CloudBatchDestinationDialog(
     features: CloudProviderFeatures,
     source: String,
     excludedFolders: Set<String>,
+    copyMode: Boolean = false,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
@@ -233,7 +489,7 @@ private fun CloudBatchDestinationDialog(
     BackHandler { if (path.size > 1) navigate(path.dropLast(1)) else onDismiss() }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("移动到：${current.second}") },
+        title = { Text("${if (copyMode) "复制到" else "移动到"}：${current.second}") },
         text = {
             Column(Modifier.fillMaxWidth().height(360.dp)) {
                 if (path.size > 1) TextButton(onClick = { navigate(path.dropLast(1)) }) { Text("返回上一级") }
@@ -255,7 +511,7 @@ private fun CloudBatchDestinationDialog(
                 if (!loading && error == null && folders.isEmpty()) Text("此目录没有可选的子文件夹")
             }
         },
-        confirmButton = { Button(enabled = !loading && error == null && current.first != source, onClick = { onConfirm(current.first) }) { Text("移动到此处") } },
+        confirmButton = { Button(enabled = !loading && error == null && current.first != source, onClick = { onConfirm(current.first) }) { Text(if (copyMode) "复制到此处" else "移动到此处") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

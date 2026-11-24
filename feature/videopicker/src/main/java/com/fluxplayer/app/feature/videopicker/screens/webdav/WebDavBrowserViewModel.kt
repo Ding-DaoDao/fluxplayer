@@ -562,13 +562,17 @@ class WebDavBrowserViewModel @Inject constructor(
 
     // region ==================== 移动 ====================
 
-    fun startMove(index: Int) {
+    fun startMove(index: Int) = startTransfer(index, "move")
+
+    fun startCopy(index: Int) = startTransfer(index, "copy")
+
+    private fun startTransfer(index: Int, action: String) {
         dismissPicker()
         val current = _navigationStack.value.lastOrNull() ?: return
         val item = current.items.getOrNull(index) ?: return
         _stateFlow.update {
             it.copy(
-                pendingAction = "move",
+                pendingAction = action,
                 moveFileId = item.path,
             )
         }
@@ -649,31 +653,36 @@ class WebDavBrowserViewModel @Inject constructor(
         }
     }
 
-    fun moveTo(targetPath: String) {
+    fun transferTo(targetPath: String) {
         val server = _extraState.value.selectedServer ?: return
-        val sourcePath = _stateFlow.value.moveFileId ?: return
-        val fileName = sourcePath.substringAfterLast("/")
-        val actualTarget = targetPath.ifEmpty { "/" }
-        val destPath = actualTarget.trimEnd('/') + "/" + fileName
-
+        val picker = _stateFlow.value
+        val sourcePath = picker.moveFileId ?: return
+        val copy = picker.pendingAction == "copy"
+        val actionLabel = if (copy) "复制" else "移动"
+        val fileName = sourcePath.trimEnd('/').substringAfterLast('/')
+        val destPath = targetPath.trimEnd('/') + "/" + fileName
+        if (sourcePath.trimEnd('/') == destPath) {
+            notifier.error("请选择其他目标目录")
+            return
+        }
+        dismissPicker()
         viewModelScope.launch {
-            val result = webDavRepository.move(
-                baseUrl = server.normalizedUrl,
-                sourcePath = sourcePath,
-                destinationPath = destPath,
-                authHeader = server.basicAuthHeader,
-            )
+            val result = if (copy) {
+                webDavRepository.copy(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
+            } else {
+                webDavRepository.move(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
+            }
             result.fold(
                 onSuccess = {
-                    notifier.success("移动成功")
-                    dismissPicker()
-                    val current = _navigationStack.value.lastOrNull() ?: return@launch
-                    directoryCache.remove(current.path)
-                    loadDirectory(current.path)
+                    notifier.success("${actionLabel}成功")
+                    directoryCache.remove(targetPath.ifEmpty { "/" })
+                    if (_extraState.value.selectedServer == server) {
+                        val current = _navigationStack.value.lastOrNull() ?: return@launch
+                        directoryCache.remove(current.path)
+                        loadDirectory(current.path)
+                    }
                 },
-                onFailure = { e ->
-                    notifier.error("移动失败: ${e.message}")
-                },
+                onFailure = { error -> notifier.error("${actionLabel}失败：${error.message}") },
             )
         }
     }

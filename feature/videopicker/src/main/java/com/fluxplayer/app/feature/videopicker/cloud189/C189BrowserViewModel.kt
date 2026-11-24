@@ -1,5 +1,9 @@
 package com.fluxplayer.app.feature.videopicker.cloud189
 
+import com.fluxplayer.app.core.common.CloudAccountIdentity
+import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
+import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -792,6 +796,21 @@ class C189BrowserViewModel @Inject constructor(
     // endregion
 
     // region ==================== 下载 ====================
+
+    fun downloadCloudFiles(features: CloudProviderFeatures, files: List<CloudRemoteFile>) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
+            cloudDownloadRepository.downloadCloudSelection(
+                features = features,
+                files = files,
+                headers = { C189AuthProvider.getPlayHeaders() },
+                onProgress = { name, fraction, downloaded, total, path ->
+                    _downloadProgress.value = DownloadProgressData(name, fraction, downloaded, total, path)
+                },
+                onFailure = { notifier.error(it) },
+            )
+        }
+    }
 
     fun downloadFile(index: Int) {
         val res = _uiState.value.items.getOrNull(index) ?: return

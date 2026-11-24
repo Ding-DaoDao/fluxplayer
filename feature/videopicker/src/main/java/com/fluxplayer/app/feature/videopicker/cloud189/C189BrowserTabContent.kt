@@ -53,12 +53,10 @@ import com.fluxplayer.app.core.ui.components.CancelButton
 import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.components.NextDialog
-import com.fluxplayer.app.feature.videopicker.composables.ContextActionMenu
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
-import com.fluxplayer.app.feature.videopicker.composables.RenameDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareBrowseDialog
 import com.fluxplayer.app.feature.videopicker.composables.SharedShareTargetPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
@@ -111,8 +109,6 @@ fun C189BrowserTabContent(
         viewModel.navigateUp()
     }
 
-    var contextMenuIndex by remember { mutableStateOf<Int?>(null) }
-    var renameIndex by remember { mutableStateOf(-1) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
 
     val cloudFolderPath = remember(navigationStack) { navigationStack.joinToString("/") { it.label } }
@@ -165,34 +161,6 @@ fun C189BrowserTabContent(
                     )
                 }
             },
-            onItemMoreClick = { index -> contextMenuIndex = index },
-            expandedMenuIndex = contextMenuIndex,
-            onMenuDismiss = { contextMenuIndex = null },
-            menuContent = { index, onDismiss ->
-                val item = state.items.getOrNull(index)
-                if (item != null) {
-                    ContextActionMenu(
-                        item = item,
-                        onDismiss = onDismiss,
-                        onMove = {
-                            onDismiss()
-                            viewModel.startMove(index)
-                        },
-                        onDelete = {
-                            onDismiss()
-                            viewModel.deleteItem(index)
-                        },
-                        onRename = {
-                            renameIndex = index
-                            onDismiss()
-                        },
-                        onDownload = {
-                            onDismiss()
-                            viewModel.downloadFile(index)
-                        },
-                    )
-                }
-            },
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = { viewModel.loadMore() },
@@ -227,6 +195,7 @@ fun C189BrowserTabContent(
             cloudProviderKey = "cloud189",
             notificationEvents = viewModel.messageEvents,
             providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient) },
+            onBatchDownload = { features, files -> viewModel.downloadCloudFiles(features, files) },
             isCurrentDirectoryComplete = !state.hasMore,
             currentFolderId = state.currentFolderId,
             onPlayExtraFile = onPlayVideo,
@@ -247,18 +216,6 @@ fun C189BrowserTabContent(
                 )
             },
         )
-
-        val renameItem = state.items.getOrNull(renameIndex)
-        if (renameItem != null) {
-            RenameDialog(
-                name = renameItem.name,
-                onDismiss = { renameIndex = -1 },
-                onDone = { newName ->
-                    viewModel.renameItem(renameIndex, newName)
-                    renameIndex = -1
-                },
-            )
-        }
 
         if (showCreateFolderDialog) {
             CreateFolderDialog(

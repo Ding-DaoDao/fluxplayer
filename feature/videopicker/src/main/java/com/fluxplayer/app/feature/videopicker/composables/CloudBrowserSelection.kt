@@ -23,6 +23,10 @@ internal class CloudBrowserSelection(private val batch: CloudBatchSelection?) {
         }
     }
 
+    fun select(item: WebDavResource) {
+        if (!contains(item)) toggle(item)
+    }
+
     fun allSelected(items: List<WebDavResource>): Boolean = batch?.allSelected ?: (items.isNotEmpty() && items.all(::contains))
 
     fun toggleAll(items: List<WebDavResource>) {

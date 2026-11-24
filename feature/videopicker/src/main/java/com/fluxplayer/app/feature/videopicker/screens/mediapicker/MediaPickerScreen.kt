@@ -239,6 +239,7 @@ internal fun MediaPickerScreen(
     var showDeleteVideosConfirmation by rememberSaveable { mutableStateOf(false) }
 
     var selectedProvider by rememberSaveable { mutableStateOf<String?>(null) }
+    var cloudSelectionProvider by remember { mutableStateOf<String?>(null) }
     var providerLogout by remember { mutableStateOf<(() -> Unit)?>(null) }
     var showLogoutConfirmation by rememberSaveable { mutableStateOf(false) }
     // 从历史页面跳转到云盘目录的目标（fileId, label）
@@ -246,6 +247,11 @@ internal fun MediaPickerScreen(
     // 听书详情页是否正在展示（用于隐藏外层顶栏）
     var audiobookInDetail by remember { mutableStateOf(false) }
     var audiobookNavigation by remember { mutableStateOf<AudiobookNavigation?>(null) }
+    LaunchedEffect(selectedTab, selectedProvider) {
+        if (selectedTab != 1 || selectedProvider == null) cloudSelectionProvider = null
+    }
+
+    val cloudSelectionActive = selectedTab == 1 && selectedProvider != null && cloudSelectionProvider == selectedProvider
 
     val selectedItemsSize = selectionManager.selectedFolders.size + selectionManager.selectedVideos.size
     val totalItemsSize = (uiState.mediaDataState as? DataState.Success)?.value?.run { folderList.size + mediaList.size } ?: 0
@@ -261,7 +267,7 @@ internal fun MediaPickerScreen(
     CompositionLocalProvider(
         LocalHazeState provides hazeState,
         LocalMediaBackdrop provides backdrop,
-        LocalMediaScrollBottomPadding provides if (useFloatingBottomBar) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
+        LocalMediaScrollBottomPadding provides if (useFloatingBottomBar && !cloudSelectionActive) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
@@ -385,7 +391,9 @@ internal fun MediaPickerScreen(
                     }
                 },
                 bottomBar = {
-                    if (selectionManager.isInSelectionMode && selectionManager.allSelectedVideos.isNotEmpty()) {
+                    if (cloudSelectionActive) {
+                        // 云盘选择操作栏显示在文件列表上方，暂时隐藏主导航栏。
+                    } else if (selectionManager.isInSelectionMode && selectionManager.allSelectedVideos.isNotEmpty()) {
                         SelectionActionsSheet(
                             show = true,
                             showRenameAction = selectionManager.isSingleVideoSelected,
@@ -590,7 +598,15 @@ internal fun MediaPickerScreen(
                                         onPlayVideos = onPlayVideos,
                                         onSettingsClick = onSettingsClick,
                                         selectedProvider = selectedProvider,
-                                        onProviderSelected = { selectedProvider = it },
+                                        onProviderSelected = {
+                                            selectedProvider = it
+                                            cloudSelectionProvider = null
+                                        },
+                                        onCloudSelectionModeChanged = { provider, active ->
+                                            if (provider == selectedProvider && selectedTab == 1) {
+                                                cloudSelectionProvider = provider.takeIf { active }
+                                            }
+                                        },
                                         onProviderLogoutChanged = { providerLogout = it },
                                         preferences = uiState.preferences,
                                         onProviderReordered = { onEvent(MediaPickerUiEvent.ReorderProviders(it)) },
@@ -599,7 +615,13 @@ internal fun MediaPickerScreen(
                                         webDavServers = activeWebDavServers,
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(if (selectedProvider == null) contentPadding.copy(bottom = 0.dp) else contentPadding),
+                                            .padding(
+                                                if (selectedProvider == null || cloudSelectionActive) {
+                                                    contentPadding.copy(bottom = 0.dp)
+                                                } else {
+                                                    contentPadding
+                                                },
+                                            ),
                                     )
                                 }
 
@@ -635,7 +657,7 @@ internal fun MediaPickerScreen(
             }
 
             // Floating bar overlay
-            if (useFloatingBottomBar && !selectionManager.isInSelectionMode && !audiobookInDetail) {
+            if (useFloatingBottomBar && !selectionManager.isInSelectionMode && !audiobookInDetail && !cloudSelectionActive) {
                 Box(
                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
                 ) {
