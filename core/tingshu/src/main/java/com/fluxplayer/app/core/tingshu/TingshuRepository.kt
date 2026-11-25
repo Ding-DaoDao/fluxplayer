@@ -25,6 +25,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.zip.ZipFile
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -80,13 +81,14 @@ class TingshuRepository private constructor(private val context: Context) {
     private val dispatcher = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
     private val coverDispatcher = Executors.newFixedThreadPool(4).asCoroutineDispatcher()
     private val scope = CoroutineScope(SupervisorJob() + dispatcher)
-    private val directory = File(context.filesDir, "tingshu/packages").apply { mkdirs() }
-    private val bookDirectory = File(context.filesDir, "tingshu/books").apply { mkdirs() }
-    private val prefs = context.getSharedPreferences("tingshu_library", Context.MODE_PRIVATE)
+    private val directory = File(context.filesDir, "tingshu/packages")
+    private val bookDirectory = File(context.filesDir, "tingshu/books")
+    private val prefs by lazy { context.getSharedPreferences("tingshu_library", Context.MODE_PRIVATE) }
     private val progressLock = Any()
     private val loaded = linkedMapOf<String, TingShu>()
     private val jdr = JdrSourceBackend(context)
     private val packageMutex = Mutex()
+    private val sourcesReady = CompletableDeferred<Unit>()
     private val _packages = MutableStateFlow<List<SourcePackage>>(emptyList())
     val packages = _packages.asStateFlow()
     private val _sources = MutableStateFlow<List<ListeningSource>>(emptyList())
@@ -99,68 +101,96 @@ class TingshuRepository private constructor(private val context: Context) {
     init {
         SourceHost.initialize(context)
         scope.launch {
-            // 历史只读取本地快照，先恢复进度再发布书籍，不等待书源加载或网络请求。
-            val keys = runCatching { readRecentKeys() }.getOrDefault(emptyList()).distinct().take(20)
-            val books = keys.mapNotNull { key -> runCatching { book(key) }.getOrNull() }
-            _progresses.value = keys.mapNotNull { key ->
-                runCatching { readProgress(key) }.getOrNull()?.let { key to it }
-            }.toMap() + _progresses.value
-            _recentBooks.value = books
-            managePackages { reload(readPackages()) }
+            try {
+                directory.mkdirs()
+                bookDirectory.mkdirs()
+                // 先发布本地持久化的书源元数据快照，打开听书页首帧即可展示全部书源卡片，不闪空。
+                val cachedPackages = runCatching { readPackages() }.getOrDefault(emptyList())
+                if (cachedPackages.isNotEmpty()) {
+                    _packages.value = cachedPackages
+                    val cachedSources = cachedPackages.filter { it.enabled }.flatMap { it.sources }
+                    if (cachedSources.isNotEmpty()) _sources.value = cachedSources
+                }
+                // 历史只读取本地快照，先恢复进度再发布书籍，不等待书源加载或网络请求。
+                val keys = runCatching { readRecentKeys() }.getOrDefault(emptyList()).distinct().take(20)
+                val books = keys.mapNotNull { key -> runCatching { book(key) }.getOrNull() }
+                _progresses.value = keys.mapNotNull { key ->
+                    runCatching { readProgress(key) }.getOrNull()?.let { key to it }
+                }.toMap() + _progresses.value
+                _recentBooks.value = books
+                managePackages { reload(cachedPackages, persistOnlyIfChanged = true) }
+            } finally {
+                sourcesReady.complete(Unit)
+            }
         }
+    }
+
+    private suspend fun <T> withReadySources(block: suspend () -> T): T {
+        sourcesReady.await()
+        return withContext(dispatcher) { block() }
     }
 
     suspend fun importJar(uri: Uri) = importSource(uri)
 
-    suspend fun importSource(uri: Uri): Unit = managePackages {
-        val filename = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }?.trim() ?: uri.lastPathSegment.orEmpty().trim()
-        if (filename.endsWith(".jdr", ignoreCase = true)) {
-            importJdr(uri)
-            return@managePackages
-        }
-        if (filename.endsWith(".zip", ignoreCase = true)) {
-            importBundle(uri)
-            return@managePackages
-        }
-        val entry = jarSourceEntry(filename)
-        val destination = File(directory, "$entry-${UUID.randomUUID()}.jar")
-        try {
-            context.contentResolver.openInputStream(uri).use { input ->
-                requireNotNull(input) { "无法读取所选文件" }
-                writeJarFile(input, destination, MAX_JAR_SIZE, "书源包不能超过 20 MB")
+    suspend fun importSource(uri: Uri) {
+        sourcesReady.await()
+        managePackages {
+            directory.mkdirs()
+            val filename = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }?.trim() ?: uri.lastPathSegment.orEmpty().trim()
+            if (filename.endsWith(".jdr", ignoreCase = true)) {
+                importJdr(uri)
+                return@managePackages
             }
-            validateDex(destination)
-            val imported = loadPackage(SourcePackage(entry, destination.name))
-            val otherIds = _sources.value.filter { it.packageEntry != entry }.map { it.id }.toSet()
-            require(imported.none { it.first.id in otherIds }) { "书源 ID 与已导入的其他包重复" }
-            val previous = readPackages()
-            val replacement = previous.filter { it.entry != entry } + SourcePackage(entry, destination.name)
-            persistPackages(replacement)
-            reload(replacement)
-            previous.filter { it.entry == entry }.forEach { File(directory, it.file).delete() }
-        } catch (error: Throwable) {
-            destination.delete()
-            throw error
+            if (filename.endsWith(".zip", ignoreCase = true)) {
+                importBundle(uri)
+                return@managePackages
+            }
+            val entry = jarSourceEntry(filename)
+            val destination = File(directory, "$entry-${UUID.randomUUID()}.jar")
+            try {
+                context.contentResolver.openInputStream(uri).use { input ->
+                    requireNotNull(input) { "无法读取所选文件" }
+                    writeJarFile(input, destination, MAX_JAR_SIZE, "书源包不能超过 20 MB")
+                }
+                validateDex(destination)
+                val imported = loadPackage(SourcePackage(entry, destination.name))
+                val otherIds = _sources.value.filter { it.packageEntry != entry }.map { it.id }.toSet()
+                require(imported.none { it.first.id in otherIds }) { "书源 ID 与已导入的其他包重复" }
+                val previous = readPackages()
+                val replacement = previous.filter { it.entry != entry } + SourcePackage(entry, destination.name)
+                persistPackages(replacement)
+                reload(replacement)
+                previous.filter { it.entry == entry }.forEach { File(directory, it.file).delete() }
+            } catch (error: Throwable) {
+                destination.delete()
+                throw error
+            }
         }
     }
 
-    suspend fun setEnabled(entry: String, enabled: Boolean) = managePackages {
-        val updated = readPackages().map { if (it.entry == entry) it.copy(enabled = enabled) else it }
-        persistPackages(updated)
-        reload(updated)
+    suspend fun setEnabled(entry: String, enabled: Boolean) {
+        sourcesReady.await()
+        managePackages {
+            val updated = readPackages().map { if (it.entry == entry) it.copy(enabled = enabled) else it }
+            persistPackages(updated)
+            reload(updated)
+        }
     }
 
-    suspend fun remove(entry: String) = managePackages {
-        val previous = readPackages()
-        val updated = previous.filter { it.entry != entry }
-        persistPackages(updated)
-        reload(updated)
-        previous.filter { it.entry == entry }.forEach { File(directory, it.file).delete() }
+    suspend fun remove(entry: String) {
+        sourcesReady.await()
+        managePackages {
+            val previous = readPackages()
+            val updated = previous.filter { it.entry != entry }
+            persistPackages(updated)
+            reload(updated)
+            previous.filter { it.entry == entry }.forEach { File(directory, it.file).delete() }
+        }
     }
 
-    suspend fun menus(sourceId: String): List<CategoryMenu> = withContext(dispatcher) {
+    suspend fun menus(sourceId: String): List<CategoryMenu> = withReadySources {
         if (jdr.handles(sourceId)) {
             emptyList()
         } else {
@@ -170,7 +200,7 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun category(sourceId: String, url: String, sortMode: String? = null): Category = withContext(dispatcher) {
+    suspend fun category(sourceId: String, url: String, sortMode: String? = null): Category = withReadySources {
         val overrides = sortMode?.let { mapOf("$sourceId.sortMode" to it) }.orEmpty()
         SourceHost.withPreferences(overrides) {
             SourceHost.captureMessages { messages ->
@@ -182,8 +212,8 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun search(sourceId: String, keywords: String, page: Int): Pair<List<Book>, Int> = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) return@withContext jdr.search(sourceId, keywords, page)
+    suspend fun search(sourceId: String, keywords: String, page: Int): Pair<List<Book>, Int> = withReadySources {
+        if (jdr.handles(sourceId)) return@withReadySources jdr.search(sourceId, keywords, page)
         val selected = source(sourceId)
         require(selected.isSearchable()) { "该书源不支持搜索" }
         runInterruptible { selected.search(keywords, page) }.also { (books, _) -> prepareNetdiskCovers(sourceId, books) }
@@ -200,14 +230,14 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun detail(sourceId: String, book: Book, refreshMetadata: Boolean = false): ListeningBook = withContext(dispatcher) {
+    suspend fun detail(sourceId: String, book: Book, refreshMetadata: Boolean = false): ListeningBook = withReadySources {
         if (jdr.handles(sourceId)) {
             val latest = if (refreshMetadata) jdr.refreshMetadata(sourceId, book) else book
             val snapshot = jdr.detail(sourceId, latest, digest("$sourceId\u0000${book.bookUrl}"))
             require(snapshot.episodes.isNotEmpty()) { "书源没有返回可播放章节" }
             writeBook(snapshot)
             _recentBooks.value = _recentBooks.value.map { if (it.key == snapshot.key) snapshot else it }
-            return@withContext snapshot
+            return@withReadySources snapshot
         }
         val selected = source(sourceId)
         SourceHost.currentBook.set(book)
@@ -290,6 +320,7 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     suspend fun restoreLibrary(raw: String) = withContext(dispatcher) {
+        bookDirectory.mkdirs()
         val backup = ListeningLibraryBackup.parse(raw)
         val playback = context.getSharedPreferences("tingshu_playback", Context.MODE_PRIVATE)
         val history = context.getSharedPreferences("listening_home", Context.MODE_PRIVATE)
@@ -377,8 +408,8 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun resolve(book: ListeningBook, index: Int): ListeningResource = withContext(dispatcher) {
-        if (jdr.handles(book.sourceId)) return@withContext jdr.resolve(book, index)
+    suspend fun resolve(book: ListeningBook, index: Int): ListeningResource = withReadySources {
+        if (jdr.handles(book.sourceId)) return@withReadySources jdr.resolve(book, index)
         val selected = source(book.sourceId)
         val episode = book.episodes[index]
         SourceHost.currentBook.set(
@@ -402,8 +433,8 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun coverHeaders(sourceId: String, url: String): Map<String, String> = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) return@withContext emptyMap()
+    suspend fun coverHeaders(sourceId: String, url: String): Map<String, String> = withReadySources {
+        if (jdr.handles(sourceId)) return@withReadySources emptyMap()
         val result = mutableMapOf<String, String>()
         (source(sourceId) as? CoverUrlExtraHeaders)?.coverHeaders(url, result)
         result
@@ -412,7 +443,7 @@ class TingshuRepository private constructor(private val context: Context) {
     suspend fun resolveCover(sourceId: String, url: String, forceRefresh: Boolean = false): ListeningResource? {
         val bookUrl = JarCoverReference.bookUrl(url)
         if (bookUrl != null) {
-            val selected = withContext(dispatcher) {
+            val selected = withReadySources {
                 val selected = source(sourceId)
                 check(_sources.value.any { it.id == selected.getSourceId() && it.packageEntry in NETDISK_COVER_PACKAGES }) { "书源已停用或删除" }
                 selected
@@ -432,7 +463,7 @@ class TingshuRepository private constructor(private val context: Context) {
                 ListeningResource(resolved, headers)
             }
         }
-        return withContext(dispatcher) {
+        return withReadySources {
             if (jdr.handles(sourceId)) {
                 if (forceRefresh) jdr.invalidateCover(sourceId, url)
                 jdr.resolveCover(sourceId, url)
@@ -445,7 +476,7 @@ class TingshuRepository private constructor(private val context: Context) {
     suspend fun playbackHeaders(sourceId: String, url: String): Map<String, String> {
         // JDR 已随音频资源返回请求头，分片请求不必排队等待其他书源的同步网络调用。
         if (jdr.handles(sourceId)) return emptyMap()
-        return withContext(dispatcher) {
+        return withReadySources {
             (source(sourceId) as? AudioUrlExtraHeaders)?.headers(url).orEmpty()
         }
     }
@@ -484,34 +515,34 @@ class TingshuRepository private constructor(private val context: Context) {
         return List(keys.length()) { keys.getString(it) }
     }
 
-    suspend fun clearJdrMetadataCache(id: String) = withContext(dispatcher) { jdr.clearMetadataCache(id) }
-    suspend fun jdrConfiguration(id: String) = withContext(dispatcher) {
+    suspend fun clearJdrMetadataCache(id: String) = withReadySources { jdr.clearMetadataCache(id) }
+    suspend fun jdrConfiguration(id: String) = withReadySources {
         jdr.configuration(id).also { config ->
             _sources.value = _sources.value.map { source ->
                 if (source.id == id) source.copy(capabilities = source.capabilities + listOfNotNull("login".takeIf { config.canLogin }, "browse".takeIf { config.canBrowse })) else source
             }
         }
     }
-    suspend fun saveJdrConfiguration(id: String, values: Map<String, String>) = withContext(dispatcher) { jdr.saveConfiguration(id, values) }
+    suspend fun saveJdrConfiguration(id: String, values: Map<String, String>) = withReadySources { jdr.saveConfiguration(id, values) }
     suspend fun jdrLogin(id: String, action: String, state: kotlinx.serialization.json.JsonObject = kotlinx.serialization.json.JsonObject(emptyMap()), cookies: String = "", webToken: String = "") =
-        withContext(dispatcher) { jdr.login(id, action, state, cookies, webToken) }
-    suspend fun jdrConfigAction(id: String, action: String, values: Map<String, String>) = withContext(dispatcher) { jdr.configAction(id, action, values) }
-    suspend fun browseJdr(id: String, directory: String?, page: Int = 1) = withContext(dispatcher) { jdr.browse(id, directory, page) }
+        withReadySources { jdr.login(id, action, state, cookies, webToken) }
+    suspend fun jdrConfigAction(id: String, action: String, values: Map<String, String>) = withReadySources { jdr.configAction(id, action, values) }
+    suspend fun browseJdr(id: String, directory: String?, page: Int = 1) = withReadySources { jdr.browse(id, directory, page) }
 
     /**
      * 取书源的 WebView 登录页信息（URL + UA + 登录态探测规则）。
      * 天翼/夸克/移动等网盘源实现了 ILogin，仅 JAR 书源走这条路径；
      * JDR 源有各自的登录实现，不在此列。书源未给出可用地址时返回 null，由调用方降级提示。
      */
-    suspend fun loginInfo(sourceId: String): SourceHost.LoginInfo? = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) return@withContext null
+    suspend fun loginInfo(sourceId: String): SourceHost.LoginInfo? = withReadySources {
+        if (jdr.handles(sourceId)) return@withReadySources null
         // 139/189 的 getLoginUrl() 里会 showToast 提示「登录成功后返回 App」，
         // 那是点进登录页之后的提示；这里只是探测有没有登录入口，不该提前弹给用户。
         runCatching { SourceHost.captureMessages { SourceHost.loginInfo(source(sourceId)) } }.getOrNull()
     }
 
     /** 回传令牌/授权回调，并把书源在处理过程中发出的提示带回（成功/拒收都由书源自己说了算）。 */
-    suspend fun completeWebLogin(sourceId: String, tokenJson: String): String? = withContext(dispatcher) {
+    suspend fun completeWebLogin(sourceId: String, tokenJson: String): String? = withReadySources {
         SourceHost.captureMessages { messages ->
             deliverSourceLoginResult(source(sourceId), tokenJson)
             messages.lastOrNull()
@@ -523,9 +554,9 @@ class TingshuRepository private constructor(private val context: Context) {
      * 未实现 [WebLoginCookieSource] 的旧版 JAR 跳过（返回 null，宿主用通用提示），
      * 其凭证仍按旧行为在首次进源时抓取。
      */
-    suspend fun finishCookieWebLogin(sourceId: String): String? = withContext(dispatcher) {
-        if (jdr.handles(sourceId)) return@withContext null
-        val cookieSource = source(sourceId) as? WebLoginCookieSource ?: return@withContext null
+    suspend fun finishCookieWebLogin(sourceId: String): String? = withReadySources {
+        if (jdr.handles(sourceId)) return@withReadySources null
+        val cookieSource = source(sourceId) as? WebLoginCookieSource ?: return@withReadySources null
         SourceHost.captureMessages { messages ->
             val failure = runCatching { cookieSource.onWebLoginFinished() }.exceptionOrNull()
             messages.lastOrNull() ?: failure?.message?.take(200)
@@ -533,12 +564,12 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     /** 书源是否真正接受了凭证（阿里令牌路径），供宿主决定成功/失败提示，不再无条件报成功。 */
-    suspend fun isWebLoggedIn(sourceId: String): Boolean = withContext(dispatcher) {
+    suspend fun isWebLoggedIn(sourceId: String): Boolean = withReadySources {
         runCatching { (source(sourceId) as? WebLoginTokenSource)?.isWebLoggedIn() == true }.getOrDefault(false)
     }
 
-    suspend fun config(sourceId: String): List<ConfigItem> = withContext(dispatcher) {
-        if (!jdr.handles(sourceId)) return@withContext (source(sourceId) as? ConfigurableSource)?.getCustomConfigItems().orEmpty()
+    suspend fun config(sourceId: String): List<ConfigItem> = withReadySources {
+        if (!jdr.handles(sourceId)) return@withReadySources (source(sourceId) as? ConfigurableSource)?.getCustomConfigItems().orEmpty()
         val config = jdr.configuration(sourceId)
         config.fields.map { field ->
             val value = config.values[field.key].orEmpty()
@@ -556,25 +587,25 @@ class TingshuRepository private constructor(private val context: Context) {
         }
     }
 
-    suspend fun configReloadKeys(sourceId: String): Set<String> = withContext(dispatcher) {
+    suspend fun configReloadKeys(sourceId: String): Set<String> = withReadySources {
         (source(sourceId) as? DynamicConfigSource)?.getConfigReloadKeys().orEmpty().toSet()
     }
 
-    suspend fun loginButtonLabel(sourceId: String): String = withContext(dispatcher) {
+    suspend fun loginButtonLabel(sourceId: String): String = withReadySources {
         (source(sourceId) as? DynamicConfigSource)?.getLoginButtonLabel() ?: "打开网页登录"
     }
 
-    suspend fun configAction(action: () -> Unit): String? = withContext(dispatcher) {
+    suspend fun configAction(action: () -> Unit): String? = withReadySources {
         SourceHost.captureMessages { messages ->
             action()
             messages.lastOrNull()
         }
     }
 
-    suspend fun saveConfig(sourceId: String, values: Map<String, String>) = withContext(dispatcher) {
+    suspend fun saveConfig(sourceId: String, values: Map<String, String>) = withReadySources {
         if (jdr.handles(sourceId)) {
             jdr.saveConfiguration(sourceId, values)
-            return@withContext
+            return@withReadySources
         }
         source(sourceId).reset()
         // 走 SourceHost.saveAll：和书源自己的 ExternalSourcePrefs.putString 同一条加密路径
@@ -791,13 +822,14 @@ class TingshuRepository private constructor(private val context: Context) {
         return sources
     }
 
-    private suspend fun reload(packages: List<SourcePackage>) {
+    private suspend fun reload(packages: List<SourcePackage>, persistOnlyIfChanged: Boolean = false) {
         loaded.clear()
         jdr.clear()
         val sources = mutableListOf<ListeningSource>()
         _packages.value = packages.map { pkg ->
             if (!pkg.enabled) {
-                // 停用只卸载运行实例，设置页仍保留包名及内部源的本地快照。
+                // 停用只卸载运行实例，设置页仍保留包名及内部源的本地快照；已有缓存则不再重复读盘解析。
+                if (pkg.sources.isNotEmpty() && pkg.name.isNotBlank()) return@map pkg
                 if (pkg.file.endsWith(".jdr")) {
                     return@map runCatching {
                         val archive = voice.core.extension.engine.JdrArchive.parse(packageFile(pkg).readBytes())
@@ -819,11 +851,10 @@ class TingshuRepository private constructor(private val context: Context) {
             try {
                 if (pkg.file.endsWith(".jdr")) {
                     val file = packageFile(pkg)
-                    val entries = jdr.load(pkg.entry, file.readBytes())
+                    val (packageName, entries) = jdr.load(pkg.entry, file.readBytes())
                     require(entries.none { it.id in loaded || sources.any { existing -> existing.id == it.id } }) { "书源 ID 重复" }
                     sources.addAll(entries)
-                    val archive = voice.core.extension.engine.JdrArchive.parse(file.readBytes())
-                    return@map pkg.copy(error = null, name = archive.manifest.name, sources = entries)
+                    return@map pkg.copy(error = null, name = packageName, sources = entries)
                 }
                 val entries = loadPackage(pkg)
                 require(entries.none { entry -> entry.first.id in loaded || sources.any { it.id == entry.first.id } }) { "书源 ID 重复" }
@@ -840,7 +871,7 @@ class TingshuRepository private constructor(private val context: Context) {
             }
         }
         _sources.value = sources
-        persistPackages(_packages.value)
+        persistPackages(_packages.value, onlyIfChanged = persistOnlyIfChanged)
     }
 
     private fun readPackages(): List<SourcePackage> {
@@ -856,25 +887,33 @@ class TingshuRepository private constructor(private val context: Context) {
                 name = item.optString("name", ""),
                 sources = List(metadata.length()) { sourceIndex ->
                     val source = metadata.getJSONObject(sourceIndex)
-                    ListeningSource(source.getString("id"), source.getString("name"), source.optString("description", ""), entry)
+                    val caps = source.optJSONArray("capabilities")?.let { array ->
+                        List(array.length()) { array.getString(it) }.toSet()
+                    }.orEmpty()
+                    ListeningSource(source.getString("id"), source.getString("name"), source.optString("description", ""), entry, caps)
                 },
             )
         }
     }
 
-    private fun persistPackages(packages: List<SourcePackage>) {
+    private fun persistPackages(packages: List<SourcePackage>, onlyIfChanged: Boolean = false) {
         val data = JSONArray()
         packages.forEach {
             val metadata = JSONArray()
             it.sources.forEach { source ->
-                metadata.put(JSONObject().put("id", source.id).put("name", source.name).put("description", source.description))
+                val item = JSONObject().put("id", source.id).put("name", source.name).put("description", source.description)
+                if (source.capabilities.isNotEmpty()) item.put("capabilities", JSONArray(source.capabilities.sorted()))
+                metadata.put(item)
             }
             data.put(JSONObject().put("entry", it.entry).put("file", it.file).put("enabled", it.enabled).put("name", it.name).put("sources", metadata))
         }
-        check(prefs.edit().putString("packages", data.toString()).commit()) { "书源列表保存失败" }
+        val encoded = data.toString()
+        if (onlyIfChanged && prefs.getString("packages", null) == encoded) return
+        check(prefs.edit().putString("packages", encoded).commit()) { "书源列表保存失败" }
     }
 
     private fun writeBook(book: ListeningBook) {
+        bookDirectory.mkdirs()
         val episodes = JSONArray()
         book.episodes.forEach { episodes.put(JSONObject().put("title", it.title).put("url", it.url)) }
         val data = JSONObject().put("sourceId", book.sourceId).put("url", book.url).put("title", book.title)

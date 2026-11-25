@@ -123,15 +123,18 @@ fun ListeningLibraryHome(
     val preferences = remember { context.getSharedPreferences("listening_home", android.content.Context.MODE_PRIVATE) }
     var grid by rememberSaveable { mutableStateOf(preferences.getBoolean("grid", true)) }
     val historyRevision by com.fluxplayer.app.core.common.ListeningHistoryReset.revision.collectAsStateWithLifecycle()
-    fun readHistoryVisibility(): ListeningHistoryVisibility = ListeningHistoryVisibility(
-        removedAt = preferences.all.mapNotNull { (key, value) ->
-            if (key.startsWith("removed.") && value is Long) key.removePrefix("removed.") to value else null
-        }.toMap(),
-        clearedAt = preferences.getLong("historyClearedAt", -1L),
-        restoredAt = preferences.all.mapNotNull { (key, value) ->
-            if (key.startsWith("restored.") && value is Long) key.removePrefix("restored.") to value else null
-        }.toMap(),
-    )
+    fun readHistoryVisibility(): ListeningHistoryVisibility {
+        val all = preferences.all
+        return ListeningHistoryVisibility(
+            removedAt = all.mapNotNull { (key, value) ->
+                if (key.startsWith("removed.") && value is Long) key.removePrefix("removed.") to value else null
+            }.toMap(),
+            clearedAt = (all["historyClearedAt"] as? Long) ?: -1L,
+            restoredAt = all.mapNotNull { (key, value) ->
+                if (key.startsWith("restored.") && value is Long) key.removePrefix("restored.") to value else null
+            }.toMap(),
+        )
+    }
     var historyVisibility by remember { mutableStateOf(readHistoryVisibility()) }
     LaunchedEffect(historyRevision) { historyVisibility = readHistoryVisibility() }
     var removingBook by remember { mutableStateOf<ListeningBook?>(null) }

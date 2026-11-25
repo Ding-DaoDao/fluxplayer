@@ -78,6 +78,11 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
             autoBackupHelper.performAutoBackup(onLaunch = true)
         }
 
+        // 预热听书仓库（书源元数据、JAR/JDR 装载与最近收听历史），避免首次切到听书页才开始初始化
+        applicationScope.launch(Dispatchers.IO) {
+            com.fluxplayer.app.core.tingshu.TingshuRepository.get(this@NextPlayerApplication)
+        }
+
         // 清理超过 30 天未播放的 media_state 记录
         applicationScope.launch(Dispatchers.IO) {
             val thirtyDaysMs = 30L * 24 * 60 * 60 * 1000

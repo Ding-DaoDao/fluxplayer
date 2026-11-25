@@ -65,12 +65,12 @@ internal class JdrSourceBackend(private val context: Context) {
     private val idleCoverEngines = mutableListOf<Pair<String, JsSourceEngine>>()
     private val freshCoverRequests = mutableSetOf<Pair<String, String>>()
     private var coverRevision = 0L
-    private val client = OkHttpClient()
+    private val client by lazy { OkHttpClient() }
     private val mutex = Mutex()
 
     fun handles(id: String): Boolean = id.startsWith("jdr:")
 
-    suspend fun load(entry: String, bytes: ByteArray): List<ListeningSource> = mutex.withLock {
+    suspend fun load(entry: String, bytes: ByteArray): Pair<String, List<ListeningSource>> = mutex.withLock {
         val archive = JdrArchive.parse(bytes)
         require(entry == "jdr:${archive.manifest.id}") { "JDR 包标识不匹配，请重新导入" }
         val entries = archive.manifest.sources.map { metadata ->
@@ -82,7 +82,7 @@ internal class JdrSourceBackend(private val context: Context) {
             val compatible = if (archive.isLegacyNetdisk() && metadata.id == "cloud189") metadata.copy(initialDirectory = "-11") else metadata
             sources[entry.id] = Source(archive, compatible)
         }
-        entries
+        archive.manifest.name to entries
     }
 
     suspend fun clear() = mutex.withLock {
