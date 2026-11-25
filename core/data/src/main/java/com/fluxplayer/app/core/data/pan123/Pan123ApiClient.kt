@@ -300,6 +300,13 @@ class Pan123ApiClient(
 
             val items = (0 until infoList.length()).map { i ->
                 val item = infoList.getJSONObject(i)
+                val resolvedParentId = listOf("ParentFileId", "parentFileId", "Pid", "pid")
+                    .firstNotNullOfOrNull { key ->
+                        item.opt(key)?.takeIf { it != JSONObject.NULL }?.let { rawId ->
+                            runCatching { parsePan123FileId(rawId) }.getOrNull()
+                        }
+                    }
+                    .orEmpty()
                 Pan123FileItem(
                     fileId = parsePan123FileId(item.get("FileId")),
                     fileName = item.getString("FileName"),
@@ -314,6 +321,7 @@ class Pan123ApiClient(
                     starredStatus = item.optInt("StarredStatus", 0),
                     thumbnailUrl = thumbnailUrl(item),
                     raw = item,
+                    parentFileId = resolvedParentId,
                 )
             }
             // 只有服务端真的下发可用游标时才按游标翻页；否则按「满一页才继续」判定

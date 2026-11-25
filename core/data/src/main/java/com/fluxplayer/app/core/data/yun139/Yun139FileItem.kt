@@ -8,7 +8,8 @@ data class Yun139FileItem(
     val createDate: String,
     val lastOpTime: String,
     val contentType: String,
-    val thumbnailUrl: String? = null
+    val thumbnailUrl: String? = null,
+    val parentFileId: String = "",
 ) {
     val isVideo: Boolean
         get() {

@@ -1015,12 +1015,44 @@ class C189ApiClient(
         )
         // 直接用 openApi GET 请求（cloud.189.cn/api/open/），与 openApiPost 同样的 MD5 签名
         val json = openApiGet("file/listFiles.action", params)
+        parseFileListResponse(json, defaultParentId = folderId)
+    }
 
-        // 尝试两种响应格式: "data" 数组 或 "fileListAO"
-        val fileListAO = json.optJSONObject("fileListAO")
-        val items = if (fileListAO != null) {
-            val folders = fileListAO.optJSONArray("folderList") ?: JSONArray()
-            val files = fileListAO.optJSONArray("fileList") ?: JSONArray()
+    /**
+     * 服务端递归搜索（`open/file/searchFiles.action`）。
+     * 支持从根目录（`-11`）或任意子目录递归搜索。
+     * @param fileType `"0"`=全部、`"1"`=仅文件、`"2"`=仅文件夹
+     */
+    suspend fun searchFiles(
+        filename: String,
+        folderId: String = "-11",
+        pageNum: Int = 1,
+        pageSize: Int = 100,
+        fileType: String = "0",
+    ): Result<C189ListResult> = runCatching {
+        val trimmed = filename.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val params = linkedMapOf(
+            "folderId" to folderId,
+            "pageNum" to pageNum.toString(),
+            "pageSize" to pageSize.toString(),
+            "recursive" to "1",
+            "fileType" to fileType,
+            "mediaType" to "0",
+            "iconOption" to "5",
+            "filename" to trimmed,
+        )
+        val json = openApiGet("file/searchFiles.action", params)
+        parseFileListResponse(json, defaultParentId = folderId)
+    }
+
+    private fun parseFileListResponse(json: JSONObject, defaultParentId: String): C189ListResult {
+        // 尝试两种响应格式: "fileListAO"（或顶层 folderList/fileList） 或 "data" 数组
+        val container = json.optJSONObject("fileListAO")
+            ?: json.takeIf { it.has("folderList") || it.has("fileList") }
+        val items = if (container != null) {
+            val folders = container.optJSONArray("folderList") ?: JSONArray()
+            val files = container.optJSONArray("fileList") ?: JSONArray()
             val result = mutableListOf<C189FileItem>()
 
             // 文件夹（isDir = true, 缩略图无）
@@ -1038,6 +1070,7 @@ class C189ApiClient(
                         folderSize = f.optLong("fileListSize", 0),
                         mediaType = -1,
                         thumbnailUrl = null,
+                        parentId = f.optString("parentId", "").ifBlank { defaultParentId },
                     ),
                 )
             }
@@ -1057,6 +1090,7 @@ class C189ApiClient(
                         fileCount = 0,
                         mediaType = f.optInt("mediaType", -1),
                         thumbnailUrl = icon?.optString("smallUrl", null) ?: icon?.optString("largeUrl", null),
+                        parentId = f.optString("parentId", "").ifBlank { defaultParentId },
                     ),
                 )
             }
@@ -1076,10 +1110,13 @@ class C189ApiClient(
                     folderSize = item.optLong("fileListSize", 0),
                     mediaType = item.optInt("mediaType", -1),
                     thumbnailUrl = item.optString("thumbnailUrl", null),
+                    parentId = item.optString("parentId", "").ifBlank { defaultParentId },
                 )
             }
         }
-        C189ListResult(items, fileListAO?.optInt("count", 0) ?: json.optInt("totalCount", 0))
+        val total = container?.optInt("count", json.optInt("count", 0))
+            ?: json.optInt("count", json.optInt("totalCount", 0))
+        return C189ListResult(items, total)
     }
 
     suspend fun getVideoPlayUrl(fileId: String, retry: Boolean = true): Result<String> = runCatching {

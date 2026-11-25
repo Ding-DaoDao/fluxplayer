@@ -12,6 +12,7 @@ data class C189FileItem(
     val mediaType: Int = -1,
     val thumbnailUrl: String? = null,
     val md5: String = "",
+    val parentId: String = "",
 ) {
     val isVideo: Boolean
         get() {

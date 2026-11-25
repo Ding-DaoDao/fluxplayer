@@ -14,6 +14,8 @@ data class CloudRemoteFile(
     val size: Long = 0,
     val token: String = "",
     val parentId: String = "",
+    val thumbnailUrl: String? = null,
+    val lastModified: String = "",
 )
 
 data class CloudShareSession(

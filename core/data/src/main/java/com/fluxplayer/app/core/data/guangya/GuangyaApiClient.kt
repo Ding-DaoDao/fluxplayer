@@ -183,6 +183,18 @@ class GuangyaApiClient(private val context: Context) {
         GuangyaProtocol.page(data, page)
     }
 
+    /** 服务端搜索（`POST https://api.guangyapan.com/userres/v1/file/search_files`），支持全盘与指定目录。 */
+    suspend fun searchFiles(
+        keyword: String,
+        parent: String = "root",
+        page: Int = 0,
+        pageSize: Int = 100,
+    ): GuangyaProtocol.SearchPage = owned { session ->
+        val body = GuangyaProtocol.searchRequestBody(keyword, parent, page, pageSize)
+        val data = request(session, "/userres/v1/file/search_files", body)
+        GuangyaProtocol.searchPage(data, parent.ifBlank { "root" }, page, pageSize)
+    }
+
     suspend fun downloadUrl(fileId: String): String = owned { session ->
         GuangyaProtocol.downloadUrl(request(session, "/userres/v1/get_res_download_url", JSONObject().put("fileId", fileId)))
     }

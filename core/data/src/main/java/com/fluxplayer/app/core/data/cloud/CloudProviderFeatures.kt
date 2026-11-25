@@ -62,14 +62,39 @@ class CloudProviderFeatures private constructor(
     private val downloadHeaders: (String) -> Map<String, String> = { emptyMap() },
     /** 上传/新建/转存等扩展入口：个人盘只提供选中后的批量文件操作。 */
     val supportsExtendedMenu: Boolean = true,
+    private val remoteSearcher: (suspend (keyword: String, rootId: String, category: CloudSearchCategory, cursor: String?) -> CloudRemoteSearchPage)? = null,
+    private val supportsSubfolderRemoteSearch: Boolean = false,
 ) {
     val supportsRename: Boolean get() = renameFile != null
     val supportsCopy: Boolean get() = copyFiles != null
+    fun supportsRemoteSearch(root: String): Boolean =
+        remoteSearcher != null && (supportsSubfolderRemoteSearch || root == rootId)
+
+    suspend fun searchPersonalPage(
+        keyword: String,
+        root: String,
+        category: CloudSearchCategory,
+        cursor: String? = null,
+    ): CloudRemoteSearchPage {
+        checkAccount()
+        val searcher = requireNotNull(remoteSearcher) { "当前网盘暂不支持服务端搜索" }
+        return searcher(keyword, root, category, cursor)
+    }
+
     val accountId = com.fluxplayer.app.core.common.CloudAccountIdentity.active(provider)
     internal fun checkAccount() {
         check(accountId == com.fluxplayer.app.core.common.CloudAccountIdentity.active(provider)) { "账号已切换，请重新打开操作界面" }
     }
     companion object {
+        private fun parsePageCursor(cursor: String?): Pair<Int, Int> {
+            val parts = cursor?.split(':').orEmpty()
+            val page = parts.getOrNull(0)?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val consumed = parts.getOrNull(1)?.toIntOrNull()?.coerceAtLeast(0) ?: 0
+            return page to consumed
+        }
+
+        private fun formatPageCursor(nextPage: Int, consumed: Int): String = "$nextPage:$consumed"
+
         fun from(client: AliyunApiClient) = CloudProviderFeatures("alipan", { path, body, _, headers ->
             client.featureRequest(path, body ?: JSONObject(), headers)
         }, { client.driveId }, { parent, page ->
@@ -85,21 +110,56 @@ class CloudProviderFeatures private constructor(
                 check(markers.size < 200) { "目录过大，请缩小范围" }
             } while (marker != null)
             result to false
-        }, resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { client.driveId }, manageFiles = { files, target -> client.manageFiles(files.map { it.id }, target).getOrThrow() }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "阿里云盘未确认重命名" } }, copyFiles = { files, target -> files.forEach { check(client.copyFile(it.id, target).getOrThrow()) { "阿里云盘未确认复制" } } })
+        }, resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { client.driveId }, manageFiles = { files, target -> client.manageFiles(files.map { it.id }, target).getOrThrow() }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "阿里云盘未确认重命名" } }, copyFiles = { files, target -> files.forEach { check(client.copyFile(it.id, target).getOrThrow()) { "阿里云盘未确认复制" } } }, remoteSearcher = { keyword, _, category, cursor ->
+            val listing = client.searchFiles(keyword, nextMarker = cursor, onlyFolders = category == CloudSearchCategory.Folder).getOrThrow()
+            CloudRemoteSearchPage(
+                files = listing.items.map {
+                    CloudRemoteFile(
+                        it.fileId,
+                        it.fileName,
+                        it.type == "folder",
+                        it.size,
+                        parentId = it.parentFileId.ifBlank { "root" },
+                        thumbnailUrl = it.thumbnail.ifBlank { null },
+                        lastModified = it.updatedAt.ifBlank { it.createdAt },
+                    )
+                },
+                nextCursor = listing.nextMarker.takeIf { it.isNotBlank() },
+            )
+        })
 
         /** [type] 必须与 client 的来源一致；默认直接取客户端来源，避免两处传参不一致。 */
         fun from(client: QuarkApiClient, type: String = client.provider) = CloudProviderFeatures(type, { path, body, query, headers ->
             client.featureRequest(path, body, query, headers)
         }, folderLoader = { parent, page ->
             val items = client.listFiles(parent, page).getOrThrow()
-            items.map { CloudRemoteFile(it.fid, it.fileName, it.dir, it.size, parentId = parent) } to (items.size >= client.pageSize)
+            items.map { CloudRemoteFile(it.fid, it.fileName, it.dir, it.size, parentId = parent, thumbnailUrl = it.thumbnail.ifBlank { null }) } to (items.size >= client.pageSize)
         }, resolvePersonal = { file -> client.resolvePlaybackUrl(file.id, file.name) }, httpClient = client.featureHttpClient, mediaHeaders = { client.featureHeaders() }, resolveDownload = { client.getDownloadUrl(it.id).getOrThrow() }, searchAccount = {
             val cookie = client.getCookie()
             val identity = Regex("(?:^|;\\s*)(__uid|__pus)=([^;]+)").findAll(cookie).associate { it.groupValues[1] to it.groupValues[2] }.toSortedMap().entries.joinToString(";") { "${it.key}=${it.value}" }
             identity.ifBlank { cookie }
         }, manageFiles = { files, target ->
             check((if (target == null) client.deleteFiles(files.map { it.id }) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "网盘未确认文件操作" }
-        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "夸克网盘未确认重命名" } })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "夸克网盘未确认重命名" } }, remoteSearcher = { keyword, _, _, cursor ->
+            val (page, prevConsumed) = parsePageCursor(cursor)
+            val (items, total) = client.searchFiles(keyword, page = page, size = client.pageSize).getOrThrow()
+            val consumed = prevConsumed + items.size
+            val hasMore = items.isNotEmpty() && if (total >= 0) consumed < total else items.size >= client.pageSize
+            CloudRemoteSearchPage(
+                files = items.map {
+                    CloudRemoteFile(
+                        it.fid,
+                        it.fileName,
+                        it.dir,
+                        it.size,
+                        parentId = it.pdirFid.ifBlank { "0" },
+                        thumbnailUrl = it.thumbnail.ifBlank { null },
+                        lastModified = it.updatedAt.takeIf { ts -> ts > 0 }?.toString().orEmpty(),
+                    )
+                },
+                nextCursor = if (hasMore) formatPageCursor(page + 1, consumed) else null,
+            )
+        })
 
         fun from(client: Pan123ApiClient) = CloudProviderFeatures("pan123", { path, body, _, _ ->
             client.featureRequest(path, body ?: JSONObject())
@@ -117,7 +177,7 @@ class CloudProviderFeatures private constructor(
                 val listing = client.listFiles(parentFileId = parent, page = page, next = cursor).getOrThrow()
                 val unique = listing.items.filter { seen.add(it.fileId) }
                 check(unique.isNotEmpty() || !listing.hasMore) { "目录分页重复，请刷新" }
-                result.addAll(unique.map { CloudRemoteFile(it.fileId, it.fileName, it.isDirectory, it.size, jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "raw" to it.raw).toString(), parent) })
+                result.addAll(unique.map { CloudRemoteFile(it.fileId, it.fileName, it.isDirectory, it.size, jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "raw" to it.raw).toString(), parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.createAt) })
                 if (!listing.hasMore) {
                     finished = true
                 } else {
@@ -134,7 +194,31 @@ class CloudProviderFeatures private constructor(
             client.resolveDownloadUrlViaHead(pan123Item(file)).getOrThrow()
         }, httpClient = client.featureHttpClient, searchAccount = { searchTokenAccount(client.getToken().orEmpty()) }, manageFiles = { files, target ->
             check((if (target == null) client.trashFile(files.map(::pan123Item)) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "123 未确认文件操作" }
-        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "123 云盘未确认重命名" } })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "123 云盘未确认重命名" } }, remoteSearcher = { keyword, _, _, cursor ->
+            val serverNext = cursor?.takeIf { it.startsWith("n:") }?.removePrefix("n:")
+            val page = cursor?.takeIf { it.startsWith("p:") }?.removePrefix("p:")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val listing = client.listFiles(parentFileId = "0", page = page, searchData = keyword, next = serverNext).getOrThrow()
+            val nextCursor = when {
+                listing.items.isEmpty() || !listing.hasMore -> null
+                listing.nextCursor != null -> "n:${listing.nextCursor}"
+                else -> "p:${page + 1}"
+            }
+            CloudRemoteSearchPage(
+                files = listing.items.map {
+                    CloudRemoteFile(
+                        it.fileId,
+                        it.fileName,
+                        it.isDirectory,
+                        it.size,
+                        jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "raw" to it.raw).toString(),
+                        it.parentFileId.ifBlank { "0" },
+                        thumbnailUrl = it.thumbnailUrl,
+                        lastModified = it.createAt,
+                    )
+                },
+                nextCursor = nextCursor,
+            )
+        })
 
         fun from(client: Yun139ApiClient) = CloudProviderFeatures("yun139", { path, body, _, _ ->
             client.featureRequest(path, body ?: JSONObject())
@@ -144,7 +228,7 @@ class CloudProviderFeatures private constructor(
             val cursors = mutableSetOf<String>()
             do {
                 val listing = client.listFiles(parent, pageCursor = cursor).getOrThrow()
-                result.addAll(listing.items.map { CloudRemoteFile(it.fileId, it.fileName, it.isDir, it.fileSize, parentId = parent) })
+                result.addAll(listing.items.map { CloudRemoteFile(it.fileId, it.fileName, it.isDir, it.fileSize, parentId = parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.lastOpTime.ifBlank { it.createDate }) })
                 cursor = listing.nextMarker.takeIf { it.isNotBlank() && it != "null" }
                 check(cursor == null || cursors.add(cursor)) { "目录分页重复，请重试" }
                 check(cursors.size < 200) { "目录过大，请缩小范围" }
@@ -154,6 +238,22 @@ class CloudProviderFeatures private constructor(
             check((if (target == null) client.deleteFiles(files.map { it.id }) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "移动未确认文件操作" }
         }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "移动云盘未确认重命名" } }, copyFiles = { files, target ->
             check(client.copyFiles(files.map { it.id }, target).getOrThrow()) { "移动云盘未确认复制" }
+        }, remoteSearcher = { keyword, _, _, cursor ->
+            val listing = client.searchFiles(keyword, pageCursor = cursor).getOrThrow()
+            CloudRemoteSearchPage(
+                files = listing.items.map {
+                    CloudRemoteFile(
+                        it.fileId,
+                        it.fileName,
+                        it.isDir,
+                        it.fileSize,
+                        parentId = it.parentFileId.ifBlank { "/" },
+                        thumbnailUrl = it.thumbnailUrl,
+                        lastModified = it.lastOpTime.ifBlank { it.createDate },
+                    )
+                },
+                nextCursor = listing.nextMarker.takeIf { it.isNotBlank() },
+            )
         })
 
         fun from(client: C189ApiClient) = CloudProviderFeatures("cloud189", { path, body, query, headers ->
@@ -167,7 +267,7 @@ class CloudProviderFeatures private constructor(
             for (page in 1..200) {
                 val listing = client.listFiles(folderId = parent, pageNum = page, pageSize = pageSize).getOrThrow()
                 val unique = listing.items.filter { seen.add(it.id) }
-                result.addAll(unique.map { CloudRemoteFile(it.id, it.name, it.isDir, it.size, parentId = parent) })
+                result.addAll(unique.map { CloudRemoteFile(it.id, it.name, it.isDir, it.size, parentId = parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.lastOpTime.ifBlank { it.createDate }) })
                 // 用实际累计数量判断，服务端缩小每页数量时也不会漏掉后面的文件。
                 finished = if (listing.totalCount > 0) result.size >= listing.totalCount else listing.items.size < pageSize
                 if (finished) break
@@ -181,7 +281,32 @@ class CloudProviderFeatures private constructor(
         }, renameFile = { file, name -> check(client.renameFile(file.id, name, file.directory).getOrThrow()) { "天翼云盘未确认重命名" } }, copyFiles = { files, target ->
             val entries = files.map { com.fluxplayer.app.core.data.cloud189.C189FileItem(it.id, it.name, it.directory, it.size) }
             check(client.copyFiles(entries, target).getOrThrow()) { "天翼云盘未确认复制" }
-        })
+        }, remoteSearcher = { keyword, root, category, cursor ->
+            val pageSize = 100
+            val (page, prevConsumed) = parsePageCursor(cursor)
+            val fileType = when (category) {
+                CloudSearchCategory.All -> "0"
+                CloudSearchCategory.Folder -> "2"
+                else -> "1"
+            }
+            val listing = client.searchFiles(filename = keyword, folderId = root, pageNum = page, pageSize = pageSize, fileType = fileType).getOrThrow()
+            val consumed = prevConsumed + listing.items.size
+            val hasMore = listing.items.isNotEmpty() && if (listing.totalCount > 0) consumed < listing.totalCount else listing.items.size >= pageSize
+            CloudRemoteSearchPage(
+                files = listing.items.map {
+                    CloudRemoteFile(
+                        it.id,
+                        it.name,
+                        it.isDir,
+                        it.size,
+                        parentId = it.parentId.ifBlank { root },
+                        thumbnailUrl = it.thumbnailUrl,
+                        lastModified = it.lastOpTime.ifBlank { it.createDate },
+                    )
+                },
+                nextCursor = if (hasMore) formatPageCursor(page + 1, consumed) else null,
+            )
+        }, supportsSubfolderRemoteSearch = true)
 
         /** 115 的目录分页用 offset 游标，写操作区分文件 fid 与目录 cid。 */
         fun from(client: Pan115ApiClient) = CloudProviderFeatures(
@@ -193,7 +318,7 @@ class CloudProviderFeatures private constructor(
                 val cursors = mutableSetOf<String>()
                 do {
                     val page = client.list(parent, cursor)
-                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent) })
+                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent, it.file.thumbnailUrl, it.file.lastModified) })
                     cursor = page.next.orEmpty()
                     check(cursor.isEmpty() || cursors.add(cursor)) { "目录分页重复，请重试" }
                     check(cursors.size < 200) { "目录过大，请缩小范围" }
@@ -207,6 +332,16 @@ class CloudProviderFeatures private constructor(
             copyFiles = { files, target -> client.copyFiles(files, target) },
             downloadHeaders = { url -> client.cachedDownloadHeaders(url) },
             supportsExtendedMenu = false,
+            remoteSearcher = { keyword, root, _, cursor ->
+                val page = client.searchFiles(keyword, root, cursor.orEmpty())
+                CloudRemoteSearchPage(
+                    files = page.entries.map {
+                        CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, it.parentId.ifBlank { root }, it.file.thumbnailUrl, it.file.lastModified)
+                    },
+                    nextCursor = page.next,
+                )
+            },
+            supportsSubfolderRemoteSearch = true,
         )
 
         /** 迅雷：命令式接口（batchMove/batchTrash/PATCH 重命名），根目录 parent_id 为空。 */
@@ -219,7 +354,7 @@ class CloudProviderFeatures private constructor(
                 val cursors = mutableSetOf<String>()
                 do {
                     val page = client.list(parent, cursor)
-                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent) })
+                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent, it.file.thumbnailUrl, it.file.lastModified) })
                     cursor = page.next.orEmpty()
                     check(cursor.isEmpty() || cursors.add(cursor)) { "目录分页重复，请重试" }
                     check(cursors.size < 200) { "目录过大，请缩小范围" }
@@ -233,6 +368,16 @@ class CloudProviderFeatures private constructor(
             copyFiles = { files, target -> client.copyFiles(files, target) },
             downloadHeaders = { url -> client.cachedDownloadHeaders(url) },
             supportsExtendedMenu = false,
+            remoteSearcher = { keyword, root, category, cursor ->
+                val page = client.searchFiles(keyword, root, cursor.orEmpty(), onlyFolders = category == CloudSearchCategory.Folder)
+                CloudRemoteSearchPage(
+                    files = page.entries.map {
+                        CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, it.parentId.ifBlank { root }, it.file.thumbnailUrl, it.file.lastModified)
+                    },
+                    nextCursor = page.next,
+                )
+            },
+            supportsSubfolderRemoteSearch = true,
         )
 
         /** 光鸭：写操作返回异步任务号，客户端等到任务成功才结束。 */
@@ -247,7 +392,7 @@ class CloudProviderFeatures private constructor(
                     pageNumber += 1
                     check(pageNumber < 200) { "目录过大，请缩小范围" }
                 }
-                state.files.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size, parentId = parent) } to false
+                state.files.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size, parentId = parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.lastModified) } to false
             },
             resolvePersonal = { file -> client.downloadUrl(file.id) },
             resolveDownload = { file -> client.downloadUrl(file.id) },
@@ -255,6 +400,20 @@ class CloudProviderFeatures private constructor(
             renameFile = { file, name -> client.renameFile(file, name) },
             downloadHeaders = { GuangyaProtocol.playbackHeaders },
             supportsExtendedMenu = false,
+            remoteSearcher = { keyword, root, _, cursor ->
+                val pageSize = 100
+                val (pageNum, prevConsumed) = parsePageCursor(cursor)
+                val page = client.searchFiles(keyword, root, pageNum - 1, pageSize)
+                val consumed = prevConsumed + page.entries.size
+                val hasMore = page.entries.isNotEmpty() && if (page.total >= 0) consumed < page.total else page.hasMore
+                CloudRemoteSearchPage(
+                    files = page.entries.map {
+                        CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, parentId = it.parentId.ifBlank { root }, thumbnailUrl = it.file.thumbnailUrl, lastModified = it.file.lastModified)
+                    },
+                    nextCursor = if (hasMore) formatPageCursor(pageNum + 1, consumed) else null,
+                )
+            },
+            supportsSubfolderRemoteSearch = true,
         )
     }
 

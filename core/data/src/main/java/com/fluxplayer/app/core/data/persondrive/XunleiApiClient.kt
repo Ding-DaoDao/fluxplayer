@@ -102,9 +102,10 @@ class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei")
         managed: Boolean = true,
         method: String = "GET",
         body: JSONObject? = null,
+        baseUrl: String = XunleiDriveProtocol.API,
     ): JSONObject {
         if (t.access.isBlank() || CloudTokenExpiry.needsRefresh(t.expiry)) renew(session, t, managed)
-        val url = (XunleiDriveProtocol.API + path).toHttpUrl().newBuilder().apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
+        val url = (baseUrl + path).toHttpUrl().newBuilder().apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val retry = XunleiRetryPolicy()
         repeat(4) {
             CloudSessionFence.checkCurrent(provider, session.revision)
@@ -137,6 +138,27 @@ class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei")
     override suspend fun list(parent: String, cursor: String): DrivePage = owned { session ->
         XunleiDriveProtocol.page(pan(session, token(session), "/drive/v1/files", mapOf("parent_id" to parent.takeUnless { it == "root" }.orEmpty(), "page_token" to cursor,
             "limit" to "100", "with_audit" to "true", "filters" to "{\"trashed\":{\"eq\":false}}")), cursor)
+    }
+
+    /** 服务端搜索（`GET https://api-gateway-pan.xunlei.com/xlppc.searcher.api/drive_file_search`），支持全盘与指定目录。 */
+    suspend fun searchFiles(
+        keyword: String,
+        parent: String = "",
+        cursor: String = "",
+        onlyFolders: Boolean = false,
+    ): DrivePage = owned { session ->
+        val t = token(session)
+        if (t.access.isBlank() || CloudTokenExpiry.needsRefresh(t.expiry)) renew(session, t, managed = true)
+        val defaultParent = parentId(parent)
+        val params = XunleiDriveProtocol.searchParams(
+            keyword = keyword,
+            parent = defaultParent,
+            cursor = cursor,
+            userId = XunleiDriveProtocol.subject(t.access),
+            onlyFolders = onlyFolders,
+        )
+        val data = pan(session, t, XunleiDriveProtocol.SEARCH_PATH, params, baseUrl = XunleiDriveProtocol.GATEWAY_API)
+        XunleiDriveProtocol.searchPage(data, defaultParent, cursor)
     }
     override suspend fun playback(fileId: String, pickCode: String, size: Long): DrivePlayback = owned { session ->
         require(fileId.isNotBlank() && !fileId.contains('/') && fileId !in setOf(".", "..")) { "迅雷文件标识无效" }

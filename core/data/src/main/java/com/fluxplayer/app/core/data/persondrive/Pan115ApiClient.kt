@@ -54,6 +54,42 @@ object Pan115Protocol {
         val more = entries.isNotEmpty() && if (total >= 0) end < total else entries.size >= 500
         return DrivePage(entries, if (more) end.toString() else null)
     }
+
+    fun searchParams(keyword: String, parent: String, offset: Int, limit: Int = 100): Map<String, String> {
+        val trimmed = keyword.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val directory = parent.removePrefix("dir:").ifBlank { "0" }
+        require(directory.matches(Regex("[0-9]+"))) { "115 目录标识无效" }
+        return linkedMapOf(
+            "aid" to "1",
+            "cid" to directory,
+            "search_value" to trimmed,
+            "offset" to offset.coerceAtLeast(0).toString(),
+            "limit" to limit.coerceIn(1, 500).toString(),
+            "format" to "json",
+        )
+    }
+
+    fun searchPage(json: JSONObject, defaultParent: String, offset: Int, limit: Int = 100): DrivePage {
+        val rows = json.optJSONArray("data") ?: return DrivePage(emptyList(), null)
+        val total = json.optLong("count", -1)
+        val entries = (0 until rows.length()).map { index ->
+            val row = rows.getJSONObject(index)
+            val base = entry(row)
+            val rawParent = if (base.file.isDirectory) {
+                DriveJson.text(row, "pid", "parent_id")
+            } else {
+                DriveJson.text(row, "cid", "category_id", "pid")
+            }
+            val parentId = rawParent.takeIf { it.matches(Regex("[0-9]+")) }
+                ?.let { if (it == "0") "0" else "dir:$it" }
+                ?: defaultParent
+            base.copy(parentId = parentId)
+        }
+        val end = offset.toLong() + entries.size
+        val more = entries.isNotEmpty() && if (total >= 0) end < total else entries.size >= limit
+        return DrivePage(entries, if (more) end.toString() else null)
+    }
     fun downloadCookies(setCookies: List<String>): String {
         val cookies = linkedMapOf<String, String>()
         for (raw in setCookies) {
@@ -106,6 +142,13 @@ class Pan115ApiClient(context: Context) : PersonalDriveClient(context, "pan115")
         val data = call(session, "/files", mapOf("cid" to directory, "offset" to "$offset", "limit" to "500", "asc" to "1", "o" to "file_name",
             "aid" to "1", "show_dir" to "1", "count_folders" to "1", "cur" to "1", "custom_order" to "1"))
         Pan115Protocol.page(data, directory, offset)
+    }
+
+    /** 服务端搜索（`GET https://webapi.115.com/files/search`），支持根目录与指定子目录。 */
+    suspend fun searchFiles(keyword: String, parent: String = "0", cursor: String = "", limit: Int = 100): DrivePage = owned { session ->
+        val offset = cursor.toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val data = call(session, "/files/search", Pan115Protocol.searchParams(keyword, parent, offset, limit))
+        Pan115Protocol.searchPage(data, parent.ifBlank { "0" }, offset, limit)
     }
     override suspend fun playback(fileId: String, pickCode: String, size: Long): DrivePlayback = owned { session ->
         require(fileId.matches(Regex("[0-9]+")) && pickCode.matches(Regex("[A-Za-z0-9]+"))) { "115 播放信息缺失，请重新打开文件目录" }

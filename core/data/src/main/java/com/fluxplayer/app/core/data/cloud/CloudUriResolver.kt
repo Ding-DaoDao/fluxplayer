@@ -13,9 +13,12 @@ import com.fluxplayer.app.core.data.aliyun.AliyunApiClient
 import com.fluxplayer.app.core.data.aliyun.AliyunAuthProvider
 import com.fluxplayer.app.core.data.cloud189.C189ApiClient
 import com.fluxplayer.app.core.data.cloud189.C189AuthProvider
+import com.fluxplayer.app.core.data.guangya.GuangyaApiClient
 import com.fluxplayer.app.core.data.pan123.PAN123_REFERER
 import com.fluxplayer.app.core.data.pan123.Pan123ApiClient
 import com.fluxplayer.app.core.data.pan123.Pan123AuthProvider
+import com.fluxplayer.app.core.data.persondrive.Pan115ApiClient
+import com.fluxplayer.app.core.data.persondrive.XunleiApiClient
 import com.fluxplayer.app.core.data.quark.QuarkApiClient
 import com.fluxplayer.app.core.data.quark.quarkPlaybackAuth
 import com.fluxplayer.app.core.data.security.getSecret
@@ -121,7 +124,7 @@ class CloudUriResolver @Inject constructor(
             }
             CloudPlaylistCache.putResolvedUrl(cacheProvider, fileId, url)
             val host = Uri.parse(url).host.orEmpty()
-            if (!CloudPlayHeaders.isExplicitlyAnonymous(host)) CloudPlayHeaders.registerFor(provider, host, features.fileHeaders())
+            if (!CloudPlayHeaders.isExplicitlyAnonymous(host)) CloudPlayHeaders.registerFor(provider, host, features.downloadHeadersFor(url))
             return Uri.parse(url)
         }
 
@@ -202,6 +205,21 @@ class CloudUriResolver @Inject constructor(
                 C189AuthProvider.restoreSavedSession()
                 if (!C189AuthProvider.hasValidSession()) return null
                 CloudProviderFeatures.from(C189ApiClient())
+            }
+            "pan115" -> {
+                val client = Pan115ApiClient(context)
+                if (!client.isConfigured()) return null
+                CloudProviderFeatures.from(client)
+            }
+            "xunlei" -> {
+                val client = XunleiApiClient(context)
+                if (!client.isConfigured()) return null
+                CloudProviderFeatures.from(client)
+            }
+            "guangya" -> {
+                val client = GuangyaApiClient(context)
+                if (!client.isConfigured()) return null
+                CloudProviderFeatures.from(client)
             }
             else -> null
         }

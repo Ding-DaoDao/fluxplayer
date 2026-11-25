@@ -238,24 +238,56 @@ class AliyunApiClient(
         listingGate.run {
             val body = buildListBody(parentFileId, orderBy = orderBy, orderDirection = orderDirection, nextMarker = nextMarker)
             val json = apiPost("https://api.aliyundrive.com/adrive/v3/file/list", body)
-            val itemsArray = json.optJSONArray("items") ?: JSONArray()
-            val items = (0 until itemsArray.length()).map { i ->
-                val item = itemsArray.getJSONObject(i)
-                AliyunFileItem(
-                    fileId = item.getString("file_id"),
-                    fileName = item.getString("name"),
-                    type = item.getString("type"),
-                    category = item.optString("category", ""),
-                    size = item.optLong("size", 0),
-                    createdAt = item.optString("created_at", ""),
-                    updatedAt = item.optString("updated_at", ""),
-                    thumbnail = item.optString("thumbnail", ""),
-                    mimeType = item.optString("mime_type", ""),
-                    parentFileId = item.optString("parent_file_id", ""),
-                )
-            }
-            AliyunListResult(items, json.optString("next_marker", ""))
+            parseFileList(json)
         }
+    }
+
+    /** 服务端全盘搜索（`/adrive/v3/file/search`），支持同时返回文件与文件夹，游标分页。 */
+    suspend fun searchFiles(
+        keyword: String,
+        nextMarker: String? = null,
+        limit: Int = 100,
+        onlyFolders: Boolean = false,
+    ): Result<AliyunListResult> = runCatching {
+        val trimmed = keyword.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val escaped = trimmed.replace("\\", "\\\\").replace("\"", "\\\"")
+        val query = buildString {
+            append("name match \"").append(escaped).append('"')
+            if (onlyFolders) append(" and type = \"folder\"")
+        }
+        val body = JSONObject().apply {
+            put("drive_id", driveId)
+            put("limit", limit)
+            put("fields", "*")
+            put("query", query)
+            put("order_by", "name ASC")
+            if (!nextMarker.isNullOrBlank()) put("marker", nextMarker)
+        }
+        listingGate.run {
+            val json = apiPost("https://api.aliyundrive.com/adrive/v3/file/search", body)
+            parseFileList(json)
+        }
+    }
+
+    private fun parseFileList(json: JSONObject): AliyunListResult {
+        val itemsArray = json.optJSONArray("items") ?: JSONArray()
+        val items = (0 until itemsArray.length()).map { i ->
+            val item = itemsArray.getJSONObject(i)
+            AliyunFileItem(
+                fileId = item.getString("file_id"),
+                fileName = item.getString("name"),
+                type = item.getString("type"),
+                category = item.optString("category", ""),
+                size = item.optLong("size", 0),
+                createdAt = item.optString("created_at", ""),
+                updatedAt = item.optString("updated_at", ""),
+                thumbnail = item.optString("thumbnail", ""),
+                mimeType = item.optString("mime_type", ""),
+                parentFileId = item.optString("parent_file_id", ""),
+            )
+        }
+        return AliyunListResult(items, json.optString("next_marker", ""))
     }
 
     suspend fun getVideoPreviewPlayInfo(fileId: String): Result<AliyunPlayResult> = runCatching {

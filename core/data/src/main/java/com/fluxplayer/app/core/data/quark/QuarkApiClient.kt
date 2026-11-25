@@ -368,11 +368,50 @@ class QuarkApiClient(
         }
         val data = json.optJSONObject("data") ?: json
         val list = data.optJSONArray("list") ?: JSONArray()
+        parseFileItems(list)
+    }
+
+    /** 服务端全盘搜索（`/1/clouddrive/file/search`），夸克与 UC 均走各自 `baseUrl` / `pr`。 */
+    suspend fun searchFiles(
+        keyword: String,
+        page: Int = 1,
+        size: Int = pageSize,
+    ): Result<Pair<List<QuarkFileItem>, Int>> = runCatching {
+        val trimmed = keyword.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val url = "$baseUrl/1/clouddrive/file/search".toHttpUrl().newBuilder()
+            .addQueryParameter("pr", pr)
+            .addQueryParameter("fr", "pc")
+            .addQueryParameter("q", trimmed)
+            .addQueryParameter("_page", page.toString())
+            .addQueryParameter("_size", size.toString())
+            .addQueryParameter("_fetch_total", "1")
+            .addQueryParameter("_sort", "file_type:desc,updated_at:desc")
+            .addQueryParameter("_is_hl", "0")
+            .build()
+            .toString()
+        val json = apiGet(url)
+        val code = json.optInt("code", 0)
+        if (code != 0) {
+            val errMsg = json.optString("message", "").ifEmpty { "code=$code" }
+            throw IllegalStateException("API error: $errMsg")
+        }
+        val data = json.optJSONObject("data") ?: json
+        val list = data.optJSONArray("list") ?: JSONArray()
+        val total = json.optJSONObject("metadata")?.optInt("_total", -1)
+            ?.takeIf { it >= 0 }
+            ?: data.optInt("total", -1)
+        parseFileItems(list, stripHighlight = true) to total
+    }
+
+    private fun parseFileItems(list: JSONArray, stripHighlight: Boolean = false): List<QuarkFileItem> =
         (0 until list.length()).map { i ->
             val item = list.getJSONObject(i)
+            val rawName = item.optString("file_name", "")
+            val fileName = if (stripHighlight) rawName.replace(Regex("</?em>", RegexOption.IGNORE_CASE), "") else rawName
             QuarkFileItem(
                 fid = item.optString("fid", ""),
-                fileName = item.optString("file_name", ""),
+                fileName = fileName,
                 dir = item.optBoolean("dir", false),
                 objCategory = item.optString("obj_category", ""),
                 size = item.optLong("size", 0),
@@ -381,9 +420,9 @@ class QuarkApiClient(
                 thumbnail = item.optString("thumbnail", ""),
                 shareFidToken = item.optString("share_fid_token", ""),
                 includeItems = item.optInt("include_items", 0),
+                pdirFid = item.optString("pdir_fid", ""),
             )
         }
-    }
 
     suspend fun getVideoPlayInfo(fid: String): Result<QuarkPlayResult> = runCatching {
         val body = JSONObject().apply {

@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.ByteString.Companion.decodeBase64
 import okio.ByteString.Companion.toByteString
 import org.json.JSONArray
 import org.json.JSONObject
@@ -22,6 +23,11 @@ class Yun139ApiClient(
         private const val TAG = "Yun139Api"
         private const val BASE_URL = "https://personal-kd-njs.yun.139.com"
         private const val USER_BASE = "https://user-njs.yun.139.com"
+        private const val SEARCH_URL = "https://search-njs.yun.139.com/search/SearchFile"
+        private const val SEARCH_PAGE_SIZE = 100
+        private const val SEARCH_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        private const val SEARCH_DEVICE_INFO = "||9|7.18.1|chrome|120.0.0.0|||windows 10||zh-CN|||"
+        private const val SEARCH_CLIENT_INFO = "||9|7.18.1|chrome|120.0.0.0|||windows 10||zh-CN|||dW5kZWZpbmVk||"
         private val DEFAULT_UA = "okhttp/4.12.0"
     }
 
@@ -143,11 +149,13 @@ class Yun139ApiClient(
         url: String,
         body: JSONObject?,
         headers: Map<String, String>,
+        expectedAuthorization: String? = null,
     ): JSONObject {
         checkAccount()
         val sentRevision = CloudSessionFence.current("yun139")
         val sentAuthorization = headers.entries.firstOrNull { it.key.equals("authorization", true) }?.value
-        check(sentAuthorization == null || sentAuthorization == auth()) { "移动账号已变化，请重新操作" }
+        val expected = expectedAuthorization ?: sentAuthorization
+        check(expected == null || expected == auth()) { "移动账号已变化，请重新操作" }
         val bodyStr = body?.toString() ?: ""
         val builder = Request.Builder().url(url)
             .post(bodyStr.toRequestBody(jsonMediaType))
@@ -229,6 +237,134 @@ class Yun139ApiClient(
         }
         Yun139ListResult(items, 0, nextPageCursor)
     }
+
+    /**
+     * 服务端全盘搜索（`https://search-njs.yun.139.com/search/SearchFile`）。
+     * 走 PC 网页通道（`Basic base64("pc:$phone:$token")` + `mcloud-sign`），同时返回文件与文件夹。
+     */
+    suspend fun searchFiles(
+        keyword: String,
+        pageCursor: String? = null,
+    ): Result<Yun139ListResult> = runCatching {
+        val trimmed = keyword.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val initialAuth = auth()
+        val (pcAuth, phone) = pcSearchAuthorization(initialAuth, Yun139AuthProvider.phoneNumber)
+        val pageNum = pageCursor?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val start = (pageNum - 1) * SEARCH_PAGE_SIZE + 1
+        val stop = start + SEARCH_PAGE_SIZE - 1
+        val body = JSONObject().apply {
+            put(
+                "conditions",
+                JSONObject()
+                    .put("type", 0)
+                    .put("keyword", trimmed)
+                    .put("owner", phone),
+            )
+            put(
+                "showInfo",
+                JSONObject()
+                    .put("returnTotalCountFlag", true)
+                    .put("sortInfos", JSONArray())
+                    .put("startNum", start)
+                    .put("stopNum", stop),
+            )
+            put(
+                "commonAccountInfo",
+                JSONObject()
+                    .put("account", phone)
+                    .put("accountType", 1),
+            )
+        }
+        val bodyText = body.toString()
+        val json = apiPost(
+            SEARCH_URL,
+            body,
+            searchHeaders(bodyText, pcAuth),
+            expectedAuthorization = initialAuth,
+        )
+        val payload = json.optJSONObject("data") ?: json
+        val resultCode = payload.optString("resultCode", "")
+        check(resultCode.isEmpty() || resultCode in setOf("0", "0000", "200", "S_OK")) {
+            payload.optString("resultDesc", payload.optString("message", "移动搜索失败：$resultCode"))
+        }
+        val rows = payload.optJSONArray("rows") ?: JSONArray()
+        val items = mutableListOf<Yun139FileItem>()
+        for (i in 0 until rows.length()) {
+            val row = rows.optJSONObject(i) ?: continue
+            val rawType = row.optString("type", "")
+            val isDir = rawType != "1" && !rawType.equals("file", ignoreCase = true)
+            val id = row.optString("fileId").ifBlank { if (isDir) row.optString("catalogID") else row.optString("contID") }
+            val name = row.optString("name").ifBlank { if (isDir) row.optString("catalogName") else row.optString("contName") }
+            if (id.isBlank() || name.isBlank()) continue
+            val parentId = row.optString("parentFileId")
+                .ifBlank { row.optString("parentCatalogId") }
+                .ifBlank { "/" }
+            items.add(
+                Yun139FileItem(
+                    fileId = id,
+                    fileName = name,
+                    fileSize = row.optLong("size", row.optLong("fileSize", 0L)),
+                    isDir = isDir,
+                    createDate = row.optString("createdAt", "").replace("\\..*".toRegex(), ""),
+                    lastOpTime = row.optString("updatedAt", "").replace("\\..*".toRegex(), ""),
+                    contentType = row.optString("category", ""),
+                    thumbnailUrl = null,
+                    parentFileId = parentId,
+                ),
+            )
+        }
+        val total = payload.optInt("total", -1)
+        val consumed = start - 1 + rows.length()
+        val hasNext = rows.length() > 0 && if (total >= 0) consumed < total else rows.length() >= SEARCH_PAGE_SIZE
+        val nextCursor = if (hasNext) (pageNum + 1).toString() else ""
+        Yun139ListResult(items, total.coerceAtLeast(0), nextCursor)
+    }
+
+    private fun pcSearchAuthorization(rawAuth: String, fallbackPhone: String): Pair<String, String> {
+        val trimmed = rawAuth.trim()
+        val payload = if (trimmed.startsWith("Basic ", ignoreCase = true)) trimmed.substring(6).trim() else null
+        val padded = payload?.let { it + "=".repeat((4 - it.length % 4) % 4) }
+        val decoded = padded?.decodeBase64()?.utf8()
+        if (decoded != null) {
+            val parts = decoded.split(":", limit = 3)
+            if (parts.size == 3) {
+                val phone = parts[1].ifBlank { fallbackPhone }
+                val token = parts[2]
+                val pcAuth = "Basic " + "pc:$phone:$token".toByteArray(Charsets.UTF_8).toByteString().base64()
+                return pcAuth to phone
+            }
+        }
+        return rawAuth to fallbackPhone
+    }
+
+    private fun searchHeaders(bodyText: String, pcAuth: String): Map<String, String> = mapOf(
+        "authorization" to pcAuth,
+        "x-yun-app-channel" to "10000034",
+        "x-huawei-channelsrc" to "10000034",
+        "x-yun-channel-source" to "10000034",
+        "caller" to "web",
+        "Accept" to "application/json, text/plain, */*",
+        "Origin" to "https://yun.139.com",
+        "Referer" to "https://yun.139.com/w/",
+        "x-yun-svc-type" to "1",
+        "x-SvcType" to "1",
+        "CMS-DEVICE" to "default",
+        "x-DeviceInfo" to SEARCH_DEVICE_INFO,
+        "x-yun-client-info" to SEARCH_CLIENT_INFO,
+        "x-m4c-caller" to "PC",
+        "x-m4c-src" to "10002",
+        "x-inner-ntwk" to "2",
+        "mcloud-route" to "001",
+        "mcloud-version" to "7.18.1",
+        "mcloud-channel" to "1000101",
+        "mcloud-client" to "10701",
+        "INNER-HCY-ROUTER-HTTPS" to "1",
+        "mcloud-skey" to "",
+        "content-type" to "application/json;charset=UTF-8",
+        "User-Agent" to SEARCH_UA,
+        "mcloud-sign" to com.fluxplayer.app.core.data.cloud.MobileCloudProtocol.signature(bodyText),
+    )
 
     // endregion
 

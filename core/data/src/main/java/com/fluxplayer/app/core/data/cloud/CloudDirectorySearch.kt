@@ -18,9 +18,16 @@ data class CloudSearchProgress(
     val failedFolders: Int,
     val limited: Boolean = false,
     val issues: List<CloudSearchIssue> = emptyList(),
+    val serverSearch: Boolean = false,
 )
 
 data class CloudSearchIssue(val path: String, val message: String)
+
+/** 服务端搜索单页结果。 */
+data class CloudRemoteSearchPage(
+    val files: List<CloudRemoteFile>,
+    val nextCursor: String? = null,
+)
 
 /** 目录缓存仅属于当前搜索会话，边界与文析保持一致。 */
 class CloudDirectorySearchCache(private val now: () -> Long = System::currentTimeMillis) {
@@ -168,4 +175,129 @@ suspend fun searchCloudTree(
         completed.close()
     }
     progress().also(onProgress)
+}
+
+/** 服务端分页搜索：逐页回传进度，支持取消、会话校验与去重。 */
+suspend fun searchCloudRemote(
+    query: String,
+    root: String,
+    rootLabel: String,
+    searchPage: suspend (keyword: String, cursor: String?) -> CloudRemoteSearchPage,
+    onProgress: (CloudSearchProgress) -> Unit,
+    category: CloudSearchCategory = CloudSearchCategory.All,
+    validate: () -> Unit = {},
+): CloudSearchProgress {
+    val keyword = query.trim()
+    require(keyword.isNotBlank()) { "请输入搜索关键词" }
+    val seenFiles = mutableSetOf<Pair<String, String>>()
+    val seenCursors = mutableSetOf<String>()
+    val hits = mutableListOf<CloudSearchHit>()
+    val issues = mutableListOf<CloudSearchIssue>()
+    var pages = 0
+    var entries = 0
+    var failures = 0
+    var limited = false
+    var cursor: String? = null
+
+    fun progress() = CloudSearchProgress(
+        hits = hits.toList(),
+        folders = pages,
+        entries = entries,
+        failedFolders = failures,
+        limited = limited,
+        issues = issues.toList(),
+        serverSearch = true,
+    )
+
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        validate()
+        if (pages >= 50 || entries >= 20_000 || hits.size >= 5_000) {
+            limited = true
+            break
+        }
+        val page = try {
+            cloudSearchRead(validate, onRateLimit = {}) { searchPage(keyword, cursor) }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (pages == 0 || isCloudSearchLoginFailure(error)) throw error
+            failures++
+            if (issues.size < 30) {
+                issues.add(CloudSearchIssue(rootLabel, error.message ?: "服务端搜索翻页失败"))
+            }
+            break
+        }
+        pages++
+        var halt = false
+        for (file in page.files) {
+            currentCoroutineContext().ensureActive()
+            if (entries >= 20_000 || hits.size >= 5_000) {
+                limited = true
+                halt = true
+                break
+            }
+            entries++
+            val parentId = file.parentId.ifBlank { root }
+            if (!seenFiles.add(parentId to file.id)) continue
+            val actual = if (file.parentId == parentId) file else file.copy(parentId = parentId)
+            if (category.matches(actual)) {
+                val path = if (parentId == root) rootLabel else "所在目录"
+                hits.add(CloudSearchHit(actual, path))
+            }
+        }
+        onProgress(progress())
+        if (halt) break
+        val next = page.nextCursor?.takeIf { it.isNotBlank() } ?: break
+        if (!seenCursors.add(next)) break
+        cursor = next
+    }
+    return progress().also(onProgress)
+}
+
+/**
+ * 优先走网盘服务端搜索；若服务端搜索首屏失败（非登录失效）或当前条件不适用服务端搜索，
+ * 自动平滑降级到目录遍历搜索 [searchCloudTree]。
+ */
+suspend fun searchCloudWithFallback(
+    query: String,
+    root: String,
+    rootLabel: String,
+    read: suspend (String) -> List<CloudRemoteFile>,
+    onProgress: (CloudSearchProgress) -> Unit,
+    cache: CloudDirectorySearchCache = CloudDirectorySearchCache(),
+    category: CloudSearchCategory = CloudSearchCategory.All,
+    validate: () -> Unit = {},
+    remoteSearchPage: (suspend (keyword: String, cursor: String?) -> CloudRemoteSearchPage)? = null,
+): CloudSearchProgress {
+    val cachedRoot = cache.get(root)
+    val canResolveFromLocalCache = cachedRoot != null && cachedRoot.none { it.directory }
+    if (remoteSearchPage != null && query.isNotBlank() && !canResolveFromLocalCache) {
+        try {
+            return searchCloudRemote(
+                query = query,
+                root = root,
+                rootLabel = rootLabel,
+                searchPage = remoteSearchPage,
+                onProgress = onProgress,
+                category = category,
+                validate = validate,
+            )
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (isCloudSearchLoginFailure(error)) throw error
+            onProgress(CloudSearchProgress(emptyList(), 0, 0, 0, serverSearch = false))
+        }
+    }
+    return searchCloudTree(
+        query = query,
+        root = root,
+        rootLabel = rootLabel,
+        read = read,
+        onProgress = onProgress,
+        cache = cache,
+        category = category,
+        validate = validate,
+    )
 }

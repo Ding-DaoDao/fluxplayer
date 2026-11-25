@@ -19,6 +19,8 @@ object GuangyaProtocol {
     val playbackHeaders = mapOf("User-Agent" to USER_AGENT, "Referer" to "$WEB/")
 
     data class Page(val files: List<WebDavResource>, val hasMore: Boolean, val total: Long = -1)
+    data class SearchEntry(val file: WebDavResource, val parentId: String)
+    data class SearchPage(val entries: List<SearchEntry>, val hasMore: Boolean, val total: Long = -1)
 
     fun trustedLoginUrl(url: String): Boolean = runCatching {
         val uri = URI(url)
@@ -133,6 +135,37 @@ object GuangyaProtocol {
         }
         check(files.isNotEmpty() || !hasMore) { "光鸭目录分页不完整，请刷新重试" }
         return Page(files, hasMore, total)
+    }
+
+    fun searchRequestBody(keyword: String, parent: String, page: Int, pageSize: Int = 100): JSONObject {
+        val trimmed = keyword.trim()
+        require(trimmed.isNotBlank()) { "搜索关键词不能为空" }
+        val resolvedParent = parent.takeUnless { it in setOf("root", "0", "/") }.orEmpty()
+        return JSONObject().apply {
+            put("page", page.coerceAtLeast(0))
+            put("pageSize", pageSize.coerceIn(1, 100))
+            put("name", trimmed)
+            if (resolvedParent.isNotEmpty()) put("parentId", resolvedParent)
+        }
+    }
+
+    fun searchPage(data: JSONObject, defaultParent: String, pageNumber: Int, pageSize: Int = 100): SearchPage {
+        val array = listOf("list", "items", "files", "records", "content").firstNotNullOfOrNull(data::optJSONArray)
+            ?: return SearchPage(emptyList(), false, 0)
+        val entries = (0 until array.length()).mapNotNull { index ->
+            val item = array.optJSONObject(index) ?: return@mapNotNull null
+            val resource = runCatching { file(item) }.getOrNull() ?: return@mapNotNull null
+            val parentId = first(item, "parentId", "parentFileId", "parent_id").ifBlank { defaultParent }
+            SearchEntry(resource, parentId)
+        }
+        val total = data.optLong("total", data.optLong("totalCount", -1)).takeIf { it >= 0 } ?: -1
+        val hasMore = when {
+            entries.isEmpty() -> false
+            data.has("hasMore") -> data.optBoolean("hasMore")
+            total >= 0 -> (pageNumber + 1L) * pageSize < total
+            else -> entries.size >= pageSize
+        }
+        return SearchPage(entries, hasMore, total)
     }
 
     fun downloadUrl(data: JSONObject): String {

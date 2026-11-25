@@ -18,7 +18,7 @@ import java.net.URI
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-data class DriveEntry(val file: WebDavResource, val pickCode: String = "")
+data class DriveEntry(val file: WebDavResource, val pickCode: String = "", val parentId: String = "")
 data class DrivePage(val entries: List<DriveEntry>, val next: String? = null)
 data class DrivePlayback(val url: String, val headers: Map<String, String>)
 class DriveLoginRequired(providerName: String, message: String = "${providerName}登录已失效，请重新登录") : IllegalStateException(message)
