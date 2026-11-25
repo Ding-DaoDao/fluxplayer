@@ -1162,6 +1162,11 @@ class C189ApiClient(
         batchFiles("MOVE", files, targetFolderId)
     }
 
+    suspend fun copyFiles(files: List<C189FileItem>, targetFolderId: String): Result<Boolean> = runCatching {
+        require(files.none { it.id == targetFolderId }) { "不能将文件夹复制到自身" }
+        batchFiles("COPY", files, targetFolderId)
+    }
+
     // ==================== 分享 ====================
 
     data class ShareInfo(

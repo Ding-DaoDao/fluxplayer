@@ -1,11 +1,11 @@
 package com.fluxplayer.app.core.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -98,19 +98,21 @@ fun FluxNotificationHost(
     onRetry: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
+    var lastEvent by remember { mutableStateOf(state.currentEvent) }
+    if (state.currentEvent != null) lastEvent = state.currentEvent
     Box(modifier = Modifier.fillMaxSize()) {
         content()
 
         AnimatedVisibility(
             visible = state.currentEvent != null,
-            enter = fadeIn(animationSpec = tween(300)),
-            exit = ExitTransition.None,
+            enter = fadeIn(animationSpec = tween(220)) + slideInVertically(tween(240, easing = EaseOutCubic)) { it / 2 },
+            exit = fadeOut(animationSpec = tween(180)) + slideOutVertically(tween(200, easing = EaseOutCubic)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 96.dp),
         ) {
-            state.currentEvent?.let { event ->
+            lastEvent?.let { event ->
                 FluxNotificationBannerContent(
                     event = event,
                     onDismiss = { state.dismiss() },
@@ -144,15 +146,17 @@ fun FluxNotificationBanner(
     onRetry: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
+    var lastEvent by remember { mutableStateOf(event) }
+    if (event != null) lastEvent = event
     AnimatedVisibility(
         visible = event != null,
-        enter = fadeIn(animationSpec = tween(300)),
-        exit = ExitTransition.None,
+        enter = fadeIn(animationSpec = tween(220)) + slideInVertically(tween(240, easing = EaseOutCubic)) { it / 2 },
+        exit = fadeOut(animationSpec = tween(180)) + slideOutVertically(tween(200, easing = EaseOutCubic)) { it / 2 },
         modifier = modifier
             .navigationBarsPadding()
             .padding(bottom = 96.dp),
     ) {
-        event?.let {
+        lastEvent?.let {
             FluxNotificationBannerContent(
                 event = it,
                 onDismiss = onDismiss,

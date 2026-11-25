@@ -362,7 +362,8 @@ class AliyunApiClient(
             put("drive_id", driveId)
             put("file_id", fileId)
             put("to_drive_id", driveId)
-            put("to_parent_file_id", toParentFileId)
+            put("to_parent_file_id", toParentFileId.ifEmpty { "root" })
+            put("auto_rename", true)
         }
         val json = apiPost("https://api.aliyundrive.com/v2/file/copy", body)
         awaitMutation(json)

@@ -3,7 +3,11 @@ package com.fluxplayer.app.core.data.cloud
 import com.fluxplayer.app.core.data.CloudHttpClient
 import com.fluxplayer.app.core.data.aliyun.AliyunApiClient
 import com.fluxplayer.app.core.data.cloud189.C189ApiClient
+import com.fluxplayer.app.core.data.guangya.GuangyaApiClient
+import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
 import com.fluxplayer.app.core.data.pan123.Pan123ApiClient
+import com.fluxplayer.app.core.data.persondrive.Pan115ApiClient
+import com.fluxplayer.app.core.data.persondrive.XunleiApiClient
 import com.fluxplayer.app.core.data.quark.QuarkApiClient
 import com.fluxplayer.app.core.data.yun139.Yun139ApiClient
 import com.fluxplayer.app.core.data.yun139.Yun139AuthProvider
@@ -55,6 +59,9 @@ class CloudProviderFeatures private constructor(
     internal val manageFiles: suspend (List<CloudRemoteFile>, String?) -> Unit = { _, _ -> error("当前网盘不支持批量管理") },
     private val renameFile: (suspend (CloudRemoteFile, String) -> Unit)? = null,
     private val copyFiles: (suspend (List<CloudRemoteFile>, String) -> Unit)? = null,
+    private val downloadHeaders: (String) -> Map<String, String> = { emptyMap() },
+    /** 上传/新建/转存等扩展入口：个人盘只提供选中后的批量文件操作。 */
+    val supportsExtendedMenu: Boolean = true,
 ) {
     val supportsRename: Boolean get() = renameFile != null
     val supportsCopy: Boolean get() = copyFiles != null
@@ -145,7 +152,9 @@ class CloudProviderFeatures private constructor(
             result to false
         }, resolvePersonal = { file -> client.getDownloadUrl(file.id, file.name).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { Yun139AuthProvider.phoneNumber.ifBlank { Yun139AuthProvider.userDomainId }.ifBlank { Yun139AuthProvider.authorization } }, manageFiles = { files, target ->
             check((if (target == null) client.deleteFiles(files.map { it.id }) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "移动未确认文件操作" }
-        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "移动云盘未确认重命名" } })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "移动云盘未确认重命名" } }, copyFiles = { files, target ->
+            check(client.copyFiles(files.map { it.id }, target).getOrThrow()) { "移动云盘未确认复制" }
+        })
 
         fun from(client: C189ApiClient) = CloudProviderFeatures("cloud189", { path, body, query, headers ->
             val params = body?.let { json -> json.keys().asSequence().associateWith { json.get(it).toString() } } ?: query
@@ -169,7 +178,84 @@ class CloudProviderFeatures private constructor(
         }, legacyShare = C189ShareGateway(client), resolvePersonal = { file -> client.getDownloadUrl(file.id).getOrThrow() }, httpClient = client.featureHttpClient, searchAccount = { com.fluxplayer.app.core.data.cloud189.C189AuthProvider.searchIdentity }, manageFiles = { files, target ->
             val entries = files.map { com.fluxplayer.app.core.data.cloud189.C189FileItem(it.id, it.name, it.directory, it.size) }
             check((if (target == null) client.deleteFiles(entries) else client.moveFiles(entries, target)).getOrThrow()) { "天翼未确认文件操作" }
-        }, renameFile = { file, name -> check(client.renameFile(file.id, name, file.directory).getOrThrow()) { "天翼云盘未确认重命名" } })
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name, file.directory).getOrThrow()) { "天翼云盘未确认重命名" } }, copyFiles = { files, target ->
+            val entries = files.map { com.fluxplayer.app.core.data.cloud189.C189FileItem(it.id, it.name, it.directory, it.size) }
+            check(client.copyFiles(entries, target).getOrThrow()) { "天翼云盘未确认复制" }
+        })
+
+        /** 115 的目录分页用 offset 游标，写操作区分文件 fid 与目录 cid。 */
+        fun from(client: Pan115ApiClient) = CloudProviderFeatures(
+            "pan115",
+            { _, _, _, _ -> error("115 网盘暂不支持分享操作") },
+            folderLoader = { parent, _ ->
+                val result = mutableListOf<CloudRemoteFile>()
+                var cursor = ""
+                val cursors = mutableSetOf<String>()
+                do {
+                    val page = client.list(parent, cursor)
+                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent) })
+                    cursor = page.next.orEmpty()
+                    check(cursor.isEmpty() || cursors.add(cursor)) { "目录分页重复，请重试" }
+                    check(cursors.size < 200) { "目录过大，请缩小范围" }
+                } while (cursor.isNotEmpty())
+                result to false
+            },
+            resolvePersonal = { file -> client.downloadSpec(file).url },
+            resolveDownload = { file -> client.downloadSpec(file).url },
+            manageFiles = { files, target -> if (target == null) client.deleteFiles(files) else client.moveFiles(files, target) },
+            renameFile = { file, name -> client.renameFile(file, name) },
+            copyFiles = { files, target -> client.copyFiles(files, target) },
+            downloadHeaders = { url -> client.cachedDownloadHeaders(url) },
+            supportsExtendedMenu = false,
+        )
+
+        /** 迅雷：命令式接口（batchMove/batchTrash/PATCH 重命名），根目录 parent_id 为空。 */
+        fun from(client: XunleiApiClient) = CloudProviderFeatures(
+            "xunlei",
+            { _, _, _, _ -> error("迅雷网盘暂不支持分享操作") },
+            folderLoader = { parent, _ ->
+                val result = mutableListOf<CloudRemoteFile>()
+                var cursor = ""
+                val cursors = mutableSetOf<String>()
+                do {
+                    val page = client.list(parent, cursor)
+                    result.addAll(page.entries.map { CloudRemoteFile(it.file.path, it.file.name, it.file.isDirectory, it.file.size, it.pickCode, parent) })
+                    cursor = page.next.orEmpty()
+                    check(cursor.isEmpty() || cursors.add(cursor)) { "目录分页重复，请重试" }
+                    check(cursors.size < 200) { "目录过大，请缩小范围" }
+                } while (cursor.isNotEmpty())
+                result to false
+            },
+            resolvePersonal = { file -> client.downloadSpec(file).url },
+            resolveDownload = { file -> client.downloadSpec(file).url },
+            manageFiles = { files, target -> if (target == null) client.deleteFiles(files) else client.moveFiles(files, target) },
+            renameFile = { file, name -> client.renameFile(file, name) },
+            copyFiles = { files, target -> client.copyFiles(files, target) },
+            downloadHeaders = { url -> client.cachedDownloadHeaders(url) },
+            supportsExtendedMenu = false,
+        )
+
+        /** 光鸭：写操作返回异步任务号，客户端等到任务成功才结束。 */
+        fun from(client: GuangyaApiClient) = CloudProviderFeatures(
+            "guangya",
+            { _, _, _, _ -> error("光鸭云盘暂不支持分享操作") },
+            folderLoader = { parent, _ ->
+                var state = GuangyaProtocol.Page(emptyList(), hasMore = true)
+                var pageNumber = 0
+                while (state.hasMore) {
+                    state = GuangyaProtocol.appendPage(state.files, client.list(parent, pageNumber))
+                    pageNumber += 1
+                    check(pageNumber < 200) { "目录过大，请缩小范围" }
+                }
+                state.files.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size, parentId = parent) } to false
+            },
+            resolvePersonal = { file -> client.downloadUrl(file.id) },
+            resolveDownload = { file -> client.downloadUrl(file.id) },
+            manageFiles = { files, target -> if (target == null) client.deleteFiles(files) else client.moveFiles(files, target) },
+            renameFile = { file, name -> client.renameFile(file, name) },
+            downloadHeaders = { GuangyaProtocol.playbackHeaders },
+            supportsExtendedMenu = false,
+        )
     }
 
     /** 只暴露不可逆的账号空间摘要，不把令牌和 Cookie 写入历史键。 */
@@ -181,8 +267,13 @@ class CloudProviderFeatures private constructor(
         "alipan" -> "root"
         "yun139" -> "/"
         "cloud189" -> "-11"
+        "xunlei" -> ""
+        "guangya" -> "root"
         else -> "0"
     }
+
+    /** 下载器只拿到 URL：按 URL 补齐网盘自己签发的头（115/迅雷的 CDN Cookie 就靠这里带）。 */
+    fun downloadHeadersFor(url: String): Map<String, String> = fileHeaders() + downloadHeaders(url)
 
     suspend fun listFolders(parent: String): List<CloudRemoteFile> {
         checkAccount()
@@ -645,6 +736,9 @@ class CloudProviderFeatures private constructor(
             "uc" -> "https://drive.uc.cn/"
             "yun139" -> "https://yun.139.com/"
             "cloud189" -> "https://cloud.189.cn/"
+            "pan115" -> "https://115.com/"
+            "xunlei" -> "https://pan.xunlei.com/"
+            "guangya" -> "https://www.guangyapan.com/"
             else -> "https://yun.123pan.cn/"
         },
         "User-Agent" to "Mozilla/5.0",

@@ -534,27 +534,40 @@ class WebDavBrowserViewModel @Inject constructor(
         }
     }
 
-    fun deleteItem(index: Int) {
+    fun deleteItem(index: Int) = deleteItems(listOf(index))
+
+    fun deleteItems(indices: List<Int>) {
         val server = _extraState.value.selectedServer ?: return
         val current = _navigationStack.value.lastOrNull() ?: return
-        val item = current.items.getOrNull(index) ?: return
+        val items = indices.distinct().mapNotNull { current.items.getOrNull(it) }
+        if (items.isEmpty()) return
 
         viewModelScope.launch {
-            val result = webDavRepository.delete(
-                baseUrl = server.normalizedUrl,
-                path = item.path,
-                authHeader = server.basicAuthHeader,
-            )
-            result.fold(
-                onSuccess = {
-                    notifier.success("删除成功")
-                    directoryCache.remove(current.path)
-                    loadDirectory(current.path)
-                },
-                onFailure = { e ->
-                    notifier.error("删除失败: ${e.message}")
-                },
-            )
+            var succeeded = 0
+            var firstError: Throwable? = null
+            for (item in items) {
+                val result = webDavRepository.delete(
+                    baseUrl = server.normalizedUrl,
+                    path = item.path,
+                    authHeader = server.basicAuthHeader,
+                )
+                if (result.isSuccess) {
+                    succeeded++
+                } else if (firstError == null) {
+                    firstError = result.exceptionOrNull()
+                }
+            }
+            if (succeeded > 0) {
+                directoryCache.remove(current.path)
+                loadDirectory(current.path)
+            }
+            if (firstError == null) {
+                notifier.success(if (items.size > 1) "已删除 $succeeded 项" else "删除成功")
+            } else if (succeeded > 0) {
+                notifier.error("已删除 $succeeded/${items.size} 项，部分失败: ${firstError.message}")
+            } else {
+                notifier.error("删除失败: ${firstError.message}")
+            }
         }
     }
 
@@ -562,18 +575,26 @@ class WebDavBrowserViewModel @Inject constructor(
 
     // region ==================== 移动 ====================
 
-    fun startMove(index: Int) = startTransfer(index, "move")
+    private var pendingTransferPaths: List<String> = emptyList()
 
-    fun startCopy(index: Int) = startTransfer(index, "copy")
+    fun startMove(index: Int) = startTransfer(listOf(index), "move")
 
-    private fun startTransfer(index: Int, action: String) {
+    fun startCopy(index: Int) = startTransfer(listOf(index), "copy")
+
+    fun startMoveItems(indices: List<Int>) = startTransfer(indices, "move")
+
+    fun startCopyItems(indices: List<Int>) = startTransfer(indices, "copy")
+
+    private fun startTransfer(indices: List<Int>, action: String) {
         dismissPicker()
         val current = _navigationStack.value.lastOrNull() ?: return
-        val item = current.items.getOrNull(index) ?: return
+        val paths = indices.distinct().mapNotNull { current.items.getOrNull(it)?.path }
+        if (paths.isEmpty()) return
+        pendingTransferPaths = paths
         _stateFlow.update {
             it.copy(
                 pendingAction = action,
-                moveFileId = item.path,
+                moveFileId = paths.first(),
             )
         }
         loadFoldersForPicker("/")
@@ -582,6 +603,7 @@ class WebDavBrowserViewModel @Inject constructor(
     fun dismissPicker() {
         pickerRequests.invalidate()
         pickerLoadJob?.cancel()
+        pendingTransferPaths = emptyList()
         _stateFlow.update {
             it.copy(
                 pendingAction = null,
@@ -607,9 +629,9 @@ class WebDavBrowserViewModel @Inject constructor(
             if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { resources ->
-                    val sourcePath = _stateFlow.value.moveFileId
+                    val excludedPaths = pendingTransferPaths.toSet().ifEmpty { setOfNotNull(_stateFlow.value.moveFileId) }
                     val folders = resources
-                        .filter { it.isDirectory && it.path != sourcePath }
+                        .filter { it.isDirectory && it.path !in excludedPaths }
                     _stateFlow.update {
                         it.copy(pickerFolders = folders, pickerIsLoading = false)
                     }
@@ -656,34 +678,52 @@ class WebDavBrowserViewModel @Inject constructor(
     fun transferTo(targetPath: String) {
         val server = _extraState.value.selectedServer ?: return
         val picker = _stateFlow.value
-        val sourcePath = picker.moveFileId ?: return
+        val sourcePaths = pendingTransferPaths.ifEmpty { listOfNotNull(picker.moveFileId) }
+        if (sourcePaths.isEmpty()) return
         val copy = picker.pendingAction == "copy"
         val actionLabel = if (copy) "复制" else "移动"
-        val fileName = sourcePath.trimEnd('/').substringAfterLast('/')
-        val destPath = targetPath.trimEnd('/') + "/" + fileName
-        if (sourcePath.trimEnd('/') == destPath) {
+        val validPairs = sourcePaths.mapNotNull { sourcePath ->
+            val fileName = sourcePath.trimEnd('/').substringAfterLast('/')
+            val destPath = targetPath.trimEnd('/') + "/" + fileName
+            if (sourcePath.trimEnd('/') == destPath) null else sourcePath to destPath
+        }
+        if (validPairs.isEmpty()) {
             notifier.error("请选择其他目标目录")
             return
         }
         dismissPicker()
         viewModelScope.launch {
-            val result = if (copy) {
-                webDavRepository.copy(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
-            } else {
-                webDavRepository.move(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
+            var succeeded = 0
+            var firstError: Throwable? = null
+            for ((sourcePath, destPath) in validPairs) {
+                val result = if (copy) {
+                    webDavRepository.copy(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
+                } else {
+                    webDavRepository.move(server.normalizedUrl, sourcePath, destPath, server.basicAuthHeader)
+                }
+                if (result.isSuccess) {
+                    succeeded++
+                } else if (firstError == null) {
+                    firstError = result.exceptionOrNull()
+                }
             }
-            result.fold(
-                onSuccess = {
-                    notifier.success("${actionLabel}成功")
-                    directoryCache.remove(targetPath.ifEmpty { "/" })
-                    if (_extraState.value.selectedServer == server) {
-                        val current = _navigationStack.value.lastOrNull() ?: return@launch
+            if (succeeded > 0) {
+                directoryCache.remove(targetPath.ifEmpty { "/" })
+                if (_extraState.value.selectedServer == server) {
+                    val current = _navigationStack.value.lastOrNull()
+                    if (current != null) {
                         directoryCache.remove(current.path)
                         loadDirectory(current.path)
                     }
-                },
-                onFailure = { error -> notifier.error("${actionLabel}失败：${error.message}") },
-            )
+                }
+            }
+            if (firstError == null) {
+                notifier.success(if (validPairs.size > 1) "已${actionLabel} $succeeded 项" else "${actionLabel}成功")
+            } else if (succeeded > 0) {
+                notifier.error("已${actionLabel} $succeeded/${validPairs.size} 项，部分失败：${firstError.message}")
+            } else {
+                notifier.error("${actionLabel}失败：${firstError.message}")
+            }
         }
     }
 
@@ -703,49 +743,62 @@ class WebDavBrowserViewModel @Inject constructor(
 
     // region ==================== 下载 ====================
 
-    fun downloadFile(index: Int) {
+    fun downloadFile(index: Int) = downloadFiles(listOf(index))
+
+    fun downloadFiles(indices: List<Int>) {
         val current = _navigationStack.value.lastOrNull() ?: return
-        val item = current.items.getOrNull(index) ?: return
-        if (item.isDirectory || item.isVideo) return
+        val files = indices.distinct().mapNotNull { current.items.getOrNull(it) }.filterNot { it.isDirectory }
+        if (files.isEmpty()) return
 
         val server = _extraState.value.selectedServer ?: return
 
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
+            var completedCount = 0
             try {
                 val baseUrl = server.normalizedUrl.trimEnd('/')
-                val fullUrl = if (item.path.startsWith("/")) "$baseUrl${item.path}" else "$baseUrl/${item.path}"
+                val headers = mapOf("Authorization" to buildBasicAuth(server.username, server.password))
+                for ((idx, item) in files.withIndex()) {
+                    val fullUrl = if (item.path.startsWith("/")) "$baseUrl${item.path}" else "$baseUrl/${item.path}"
+                    val label = if (files.size > 1) "${item.name} (${idx + 1}/${files.size})" else item.name
 
-                downloadContext.ensureActive()
-                _downloadProgress.value = DownloadProgressData(fileName = item.name, progress = 0f)
+                    downloadContext.ensureActive()
+                    _downloadProgress.value = DownloadProgressData(fileName = label, progress = 0f)
 
-                val completed = cloudDownloadRepository.download(
-                    url = fullUrl,
-                    fileName = item.name,
-                    headers = mapOf("Authorization" to buildBasicAuth(server.username, server.password)),
-                    provider = "webdav",
-                    onProgress = { event ->
-                        downloadContext.ensureActive()
-                        _downloadProgress.value = DownloadProgressData(
-                            fileName = event.fileName, progress = event.progress,
-                            downloadedBytes = event.downloadedBytes, totalBytes = event.totalBytes,
-                        )
-                    },
-                )
+                    val completed = cloudDownloadRepository.download(
+                        url = fullUrl,
+                        fileName = item.name,
+                        headers = headers,
+                        provider = "webdav",
+                        onProgress = { event ->
+                            downloadContext.ensureActive()
+                            _downloadProgress.value = DownloadProgressData(
+                                fileName = if (files.size > 1) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
+                                progress = event.progress,
+                                downloadedBytes = event.downloadedBytes,
+                                totalBytes = event.totalBytes,
+                            )
+                        },
+                    )
+                    completedCount++
+                    downloadContext.ensureActive()
+                    _downloadProgress.value = DownloadProgressData(
+                        fileName = if (files.size > 1) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
+                        progress = 1f,
+                        downloadedBytes = completed.size,
+                        totalBytes = completed.size,
+                        completedFilePath = completed.filePath,
+                    )
+                }
                 downloadContext.ensureActive()
-                _downloadProgress.value = DownloadProgressData(
-                    fileName = completed.fileName, progress = 1f,
-                    downloadedBytes = completed.size, totalBytes = completed.size,
-                    completedFilePath = completed.filePath,
-                )
-                downloadContext.ensureActive()
-                notifier.success("下载完成: ${completed.fileName}")
+                notifier.success(if (files.size > 1) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
                 downloadContext.ensureActive()
-                notifier.error("下载失败: ${e.message}")
+                val prefix = if (completedCount > 0) "已下载 $completedCount/${files.size} 个文件，" else ""
+                notifier.error("${prefix}下载失败: ${e.message}")
                 downloadContext.ensureActive()
                 _downloadProgress.value = null
             }

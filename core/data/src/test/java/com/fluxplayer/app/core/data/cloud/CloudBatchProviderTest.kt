@@ -18,6 +18,7 @@ import okio.Buffer
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -64,6 +65,7 @@ class CloudBatchProviderTest {
         features.manageFiles(files, null)
         assertEquals(2, writes)
         assertEquals(2, polls)
+        assertFalse(features.supportsCopy)
     }
 
     @Test fun aliyunBatchValidatesRepliesAndWaitsForAsyncTasks() = runBlocking {
@@ -141,6 +143,7 @@ class CloudBatchProviderTest {
     @Test fun mobileSubmitsBothIdsAndPollsBothOperations() = runBlocking {
         var writes = 0
         var polls = 0
+        val paths = mutableListOf<String>()
         val features = CloudProviderFeatures.from(
             Yun139ApiClient(
                 http { request, text ->
@@ -149,23 +152,28 @@ class CloudBatchProviderTest {
                         """{"success":true,"data":{"taskInfo":{"status":"success","progress":100},"batchFileResults":[{"errCode":"0"},{"errCode":"0"}]}}"""
                     } else {
                         writes++
+                        paths.add(request.url.encodedPath)
                         val body = JSONObject(text)
                         assertEquals(2, body.getJSONArray("fileIds").length())
-                        if (writes == 1) assertEquals("target", body.getString("toParentFileId"))
+                        if (writes in setOf(1, 3)) assertEquals("target", body.getString("toParentFileId"))
                         """{"success":true,"data":{"taskId":"task"}}"""
                     }
                 },
             ),
         )
+        assertTrue(features.supportsCopy)
         features.manageFiles(files, "target")
         features.manageFiles(files, null)
-        assertEquals(2, writes)
-        assertEquals(2, polls)
+        features.copyPersonalFiles(files, "target")
+        assertEquals(3, writes)
+        assertEquals(3, polls)
+        assertTrue(paths.last().endsWith("/batchCopy"))
     }
 
     @Test fun tianyiUsesMixedFileFolderTaskAndChecksCompletedCount() = runBlocking {
         var writes = 0
         var polls = 0
+        val types = mutableListOf<String>()
         val features = CloudProviderFeatures.from(
             C189ApiClient(
                 http { request, text ->
@@ -175,7 +183,7 @@ class CloudBatchProviderTest {
                         """{"taskStatus":4,"failedCount":0,"successedCount":2,"subTaskCount":2}"""
                     } else {
                         writes++
-                        assertEquals(if (writes == 1) "MOVE" else "DELETE", params["type"])
+                        types.add(params.getValue("type"))
                         val tasks = org.json.JSONArray(params.getValue("taskInfos"))
                         assertEquals(2, tasks.length())
                         assertEquals(0, tasks.getJSONObject(0).getInt("isFolder"))
@@ -185,9 +193,12 @@ class CloudBatchProviderTest {
                 },
             ),
         )
+        assertTrue(features.supportsCopy)
         features.manageFiles(files, "target")
         features.manageFiles(files, null)
-        assertEquals(2, writes)
-        assertEquals(2, polls)
+        features.copyPersonalFiles(files, "target")
+        assertEquals(listOf("MOVE", "DELETE", "COPY"), types)
+        assertEquals(3, writes)
+        assertEquals(3, polls)
     }
 }

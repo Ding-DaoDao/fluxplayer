@@ -151,12 +151,40 @@ class OpenListBrowserViewModel @Inject constructor(
     }
 
     override suspend fun doDeleteResource(res: WebDavResource): Result<Unit> {
-        // OpenList API 没有直接的删除文件方法
-        return Result.failure(UnsupportedOperationException("OpenList 暂不支持删除"))
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        val srcDir = res.path.substringBeforeLast("/").ifEmpty { "/" }
+        return client.removeFiles(dir = srcDir, names = listOf(res.path.substringAfterLast("/"))).map {}
+    }
+
+    override suspend fun doDeleteResources(items: List<WebDavResource>): Result<Unit> {
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        return runCatching {
+            items.groupBy { it.path.substringBeforeLast("/").ifEmpty { "/" } }.forEach { (srcDir, group) ->
+                client.removeFiles(dir = srcDir, names = group.map { it.path.substringAfterLast("/") }).getOrThrow()
+            }
+        }
     }
 
     override suspend fun doRenameResource(res: WebDavResource, newName: String): Result<Unit> {
-        return Result.failure(UnsupportedOperationException("OpenList 暂不支持重命名"))
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        require(newName.isNotBlank() && newName != res.name) { "文件名称无效" }
+        return client.renameFile(path = res.path, newName = newName.trim()).map {}
+    }
+
+    override suspend fun doCopyResource(fileId: String, targetFolderId: String): Result<Unit> {
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        val srcDir = fileId.substringBeforeLast("/").ifEmpty { "/" }
+        val name = fileId.substringAfterLast("/")
+        return client.copyFiles(srcDir = srcDir, dstDir = targetFolderId, names = listOf(name)).map {}
+    }
+
+    override suspend fun doCopyResources(fileIds: List<String>, targetFolderId: String): Result<Unit> {
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        return runCatching {
+            fileIds.groupBy { it.substringBeforeLast("/").ifEmpty { "/" } }.forEach { (srcDir, group) ->
+                client.copyFiles(srcDir = srcDir, dstDir = targetFolderId, names = group.map { it.substringAfterLast("/") }).getOrThrow()
+            }
+        }
     }
 
     override suspend fun doMoveResource(fileId: String, targetFolderId: String): Result<Unit> {
@@ -165,6 +193,15 @@ class OpenListBrowserViewModel @Inject constructor(
         val srcDir = fileId.substringBeforeLast("/").ifEmpty { "/" }
         val name = fileId.substringAfterLast("/")
         return client.moveFiles(srcDir = srcDir, dstDir = targetFolderId, names = listOf(name)).map {}
+    }
+
+    override suspend fun doMoveResources(fileIds: List<String>, targetFolderId: String): Result<Unit> {
+        val client = apiClient ?: return Result.failure(IllegalStateException("API Client 未初始化"))
+        return runCatching {
+            fileIds.groupBy { it.substringBeforeLast("/").ifEmpty { "/" } }.forEach { (srcDir, group) ->
+                client.moveFiles(srcDir = srcDir, dstDir = targetFolderId, names = group.map { it.substringAfterLast("/") }).getOrThrow()
+            }
+        }
     }
 
     override suspend fun doGetDownloadInfo(res: WebDavResource): Result<DownloadInfo> {

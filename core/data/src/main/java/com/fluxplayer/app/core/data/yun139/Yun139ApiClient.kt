@@ -295,6 +295,12 @@ class Yun139ApiClient(
         true
     }
 
+    suspend fun copyFiles(fileIds: List<String>, targetFolderId: String): Result<Boolean> = runCatching {
+        require(fileIds.none { it == targetFolderId }) { "不能将文件夹复制到自身" }
+        awaitFileTask(featureRequest("batchCopy", JSONObject().put("fileIds", JSONArray(fileIds)).put("toParentFileId", targetFolderId)))
+        true
+    }
+
     // endregion
 
     // region ==================== Token 刷新 ====================

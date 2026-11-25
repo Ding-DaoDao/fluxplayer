@@ -197,13 +197,55 @@ class OpenListApiClient(
      * @param names 要移动的文件/文件夹名称列表
      */
     suspend fun moveFiles(srcDir: String, dstDir: String, names: List<String>): Result<Boolean> = runCatching {
-        val body = JSONObject().apply {
+        fsOperation("/api/fs/move", JSONObject().apply {
             put("src_dir", srcDir)
             put("dst_dir", dstDir)
             put("names", JSONArray(names))
-        }
+        }, "Move")
+    }
+
+    /**
+     * 复制文件/文件夹到目标目录。
+     * @param srcDir 源目录路径
+     * @param dstDir 目标目录路径
+     * @param names 要复制的文件/文件夹名称列表
+     */
+    suspend fun copyFiles(srcDir: String, dstDir: String, names: List<String>): Result<Boolean> = runCatching {
+        fsOperation("/api/fs/copy", JSONObject().apply {
+            put("src_dir", srcDir)
+            put("dst_dir", dstDir)
+            put("names", JSONArray(names))
+        }, "Copy")
+    }
+
+    /**
+     * 删除目录下的文件/文件夹。
+     */
+    suspend fun removeFiles(dir: String, names: List<String>): Result<Boolean> = runCatching {
+        fsOperation("/api/fs/remove", JSONObject().apply {
+            put("dir", dir)
+            put("names", JSONArray(names))
+        }, "Remove")
+    }
+
+    /**
+     * 重命名。OpenList 不同版本对字段命名不一致（新版 `src_dir` + `name`，旧版 `path` + `name`），
+     * 这里同时带上两种写法：Go 侧会忽略不认识的字段。
+     */
+    suspend fun renameFile(path: String, newName: String): Result<Boolean> = runCatching {
+        val parent = path.substringBeforeLast('/').ifEmpty { "/" }
+        fsOperation("/api/fs/rename", JSONObject().apply {
+            put("path", path)
+            put("name", newName)
+            put("src_dir", parent)
+            put("dst_dir", parent)
+            put("new_name", newName)
+        }, "Rename")
+    }
+
+    private suspend fun fsOperation(path: String, body: JSONObject, label: String): Boolean {
         val request = Request.Builder()
-            .url("$baseUrl/api/fs/move")
+            .url("$baseUrl$path")
             .header("Authorization", adminToken ?: error("Not logged in"))
             .post(body.toString().toRequestBody(MEDIA_TYPE_JSON))
             .build()
@@ -216,9 +258,9 @@ class OpenListApiClient(
         val jsonObj = JSONObject(responseBody)
         val code = jsonObj.optLong("code", -1)
         if (code != 200L) {
-            error("Move failed: code=$code $responseBody")
+            error("$label failed: code=$code ${jsonObj.optString("message")} $responseBody".trim())
         }
-        true
+        return true
     }
 
     // ====================================================================

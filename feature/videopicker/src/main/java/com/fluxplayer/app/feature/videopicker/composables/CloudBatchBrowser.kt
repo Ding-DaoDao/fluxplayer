@@ -2,6 +2,13 @@ package com.fluxplayer.app.feature.videopicker.composables
 
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -228,6 +235,16 @@ fun rememberCloudBatchSelection(features: CloudProviderFeatures, parentId: Strin
     return state
 }
 
+private data class CloudActionCardSnapshot(
+    val downloadEnabled: Boolean,
+    val copyEnabled: Boolean,
+    val moveEnabled: Boolean,
+    val deleteEnabled: Boolean,
+    val renameEnabled: Boolean,
+    val detailsEnabled: Boolean,
+    val status: String?,
+)
+
 /** 底部操作卡片由所有网盘共用，缺少接口的操作保留在原位置。 */
 @Composable
 internal fun CloudSelectionActionCard(
@@ -249,6 +266,8 @@ internal fun CloudSelectionActionCard(
         flat -> colors.surfaceContainer
         else -> colors.surfaceContainerLow
     }
+    var lastStatus by remember { mutableStateOf("") }
+    if (status != null) lastStatus = status
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -271,9 +290,13 @@ internal fun CloudSelectionActionCard(
                 CloudBatchAction("重命名", R.drawable.ic_cloud_action_rename, onRename)
                 CloudBatchAction("查看详情", R.drawable.ic_cloud_action_info, onDetails)
             }
-            status?.let {
+            AnimatedVisibility(
+                visible = status != null,
+                enter = expandVertically(tween(200, easing = EaseOutCubic)) + fadeIn(tween(160)),
+                exit = shrinkVertically(tween(160, easing = EaseOutCubic)) + fadeOut(tween(120)),
+            ) {
                 Text(
-                    it,
+                    lastStatus,
                     Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -289,19 +312,20 @@ internal fun CloudBatchToolbar(
     state: CloudBatchSelection,
     onDownload: ((List<CloudRemoteFile>) -> Unit)?,
     onDetails: (() -> Unit)?,
+    interactive: Boolean = true,
 ) {
     var confirmDelete by remember { mutableStateOf(false) }
     var destinationForCopy by remember { mutableStateOf<Boolean?>(null) }
     var renameFile by remember { mutableStateOf<CloudRemoteFile?>(null) }
     val files = state.selected.values.toList()
     val canAct = files.isNotEmpty() && !state.busy
-    CloudSelectionActionCard(
-        onDownload = onDownload?.takeIf { canAct && files.none { it.directory } }?.let { download -> { download(files) } },
-        onCopy = cloudAction(canAct && state.features.supportsCopy && files.none { it.directory }) { destinationForCopy = true },
-        onMove = cloudAction(canAct) { destinationForCopy = false },
-        onDelete = cloudAction(canAct) { confirmDelete = true },
-        onRename = cloudAction(canAct && files.size == 1 && state.features.supportsRename) { renameFile = files.single() },
-        onDetails = onDetails?.takeIf { canAct },
+    val liveSnapshot = CloudActionCardSnapshot(
+        downloadEnabled = onDownload != null && canAct && files.none { it.directory },
+        copyEnabled = canAct && state.features.supportsCopy,
+        moveEnabled = canAct,
+        deleteEnabled = canAct,
+        renameEnabled = canAct && files.size == 1 && state.features.supportsRename,
+        detailsEnabled = onDetails != null && canAct,
         status = when {
             state.selectingAll -> "正在选择当前目录的全部文件…"
             state.busy && state.progress.second > 0 -> "正在处理 ${state.progress.first}/${state.progress.second} 项…"
@@ -310,6 +334,18 @@ internal fun CloudBatchToolbar(
             !state.features.supportsCopy -> "当前网盘暂不支持复制到"
             else -> null
         },
+    )
+    var frozenSnapshot by remember { mutableStateOf(liveSnapshot) }
+    if (interactive) frozenSnapshot = liveSnapshot
+    val display = if (interactive) liveSnapshot else frozenSnapshot
+    CloudSelectionActionCard(
+        onDownload = cloudAction(display.downloadEnabled) { if (interactive) onDownload?.invoke(files) },
+        onCopy = cloudAction(display.copyEnabled) { if (interactive) destinationForCopy = true },
+        onMove = cloudAction(display.moveEnabled) { if (interactive) destinationForCopy = false },
+        onDelete = cloudAction(display.deleteEnabled) { if (interactive) confirmDelete = true },
+        onRename = cloudAction(display.renameEnabled) { if (interactive) files.singleOrNull()?.let { renameFile = it } },
+        onDetails = cloudAction(display.detailsEnabled) { if (interactive) onDetails?.invoke() },
+        status = display.status,
     )
     if (confirmDelete) {
         CloudSelectionDeleteDialog(
@@ -348,37 +384,70 @@ internal fun CloudBatchToolbar(
 
 @Composable
 internal fun CloudLocalSelectionToolbar(
-    item: WebDavResource?,
+    items: List<WebDavResource>,
     onDownload: ((WebDavResource) -> Unit)?,
     onCopy: ((WebDavResource) -> Unit)?,
     onMove: ((WebDavResource) -> Unit)?,
     onDelete: ((WebDavResource) -> Unit)?,
     onRename: ((WebDavResource, String) -> Unit)?,
     onDetails: (() -> Unit)?,
+    onDownloadBatch: ((List<WebDavResource>) -> Unit)? = null,
+    onCopyBatch: ((List<WebDavResource>) -> Unit)? = null,
+    onMoveBatch: ((List<WebDavResource>) -> Unit)? = null,
+    onDeleteBatch: ((List<WebDavResource>) -> Unit)? = null,
+    interactive: Boolean = true,
 ) {
-    var deleteItem by remember { mutableStateOf<WebDavResource?>(null) }
+    var deleteItems by remember { mutableStateOf<List<WebDavResource>>(emptyList()) }
     var renameItem by remember { mutableStateOf<WebDavResource?>(null) }
-    CloudSelectionActionCard(
-        onDownload = item?.takeUnless { it.isDirectory }?.let { file -> onDownload?.let { { it(file) } } },
-        onCopy = item?.let { file -> onCopy?.let { { it(file) } } },
-        onMove = item?.let { file -> onMove?.let { { it(file) } } },
-        onDelete = cloudAction(item != null && onDelete != null) { deleteItem = item },
-        onRename = cloudAction(item != null && onRename != null) { renameItem = item },
-        onDetails = onDetails,
+    val item = items.singleOrNull()
+    val multi = items.size > 1
+    val liveSnapshot = CloudActionCardSnapshot(
+        downloadEnabled = items.isNotEmpty() && items.none { it.isDirectory } && if (multi) onDownloadBatch != null else (onDownload != null || onDownloadBatch != null),
+        copyEnabled = items.isNotEmpty() && if (multi) onCopyBatch != null else (onCopy != null || onCopyBatch != null),
+        moveEnabled = items.isNotEmpty() && if (multi) onMoveBatch != null else (onMove != null || onMoveBatch != null),
+        deleteEnabled = items.isNotEmpty() && if (multi) onDeleteBatch != null else (onDelete != null || onDeleteBatch != null),
+        renameEnabled = item != null && onRename != null,
+        detailsEnabled = onDetails != null,
         status = when {
-            onDownload == null && onMove == null && onDelete == null -> "当前网盘暂只支持查看详情"
-            item == null -> "当前网盘每次只能操作一项"
-            onCopy == null -> "当前网盘暂不支持复制到"
+            onDownload == null && onDownloadBatch == null && onMove == null && onMoveBatch == null && onDelete == null && onDeleteBatch == null -> "当前网盘暂只支持查看详情"
+            multi && onMoveBatch == null && onDeleteBatch == null -> "当前网盘每次只能操作一项"
+            onCopy == null && onCopyBatch == null -> "当前网盘暂不支持复制到"
             else -> null
         },
     )
-    deleteItem?.let { file ->
+    var frozenSnapshot by remember { mutableStateOf(liveSnapshot) }
+    if (interactive) frozenSnapshot = liveSnapshot
+    val display = if (interactive) liveSnapshot else frozenSnapshot
+    CloudSelectionActionCard(
+        onDownload = cloudAction(display.downloadEnabled) {
+            if (!interactive) return@cloudAction
+            if (multi) onDownloadBatch?.invoke(items) else item?.let { file -> onDownload?.invoke(file) ?: onDownloadBatch?.invoke(listOf(file)) }
+        },
+        onCopy = cloudAction(display.copyEnabled) {
+            if (!interactive) return@cloudAction
+            if (multi) onCopyBatch?.invoke(items) else item?.let { file -> onCopy?.invoke(file) ?: onCopyBatch?.invoke(listOf(file)) }
+        },
+        onMove = cloudAction(display.moveEnabled) {
+            if (!interactive) return@cloudAction
+            if (multi) onMoveBatch?.invoke(items) else item?.let { file -> onMove?.invoke(file) ?: onMoveBatch?.invoke(listOf(file)) }
+        },
+        onDelete = cloudAction(display.deleteEnabled) { if (interactive && items.isNotEmpty()) deleteItems = items },
+        onRename = cloudAction(display.renameEnabled) { if (interactive) renameItem = item },
+        onDetails = cloudAction(display.detailsEnabled) { if (interactive) onDetails?.invoke() },
+        status = display.status,
+    )
+    if (deleteItems.isNotEmpty()) {
+        val pending = deleteItems
         CloudSelectionDeleteDialog(
-            names = listOf(file.name),
-            onDismiss = { deleteItem = null },
+            names = pending.map { it.name },
+            onDismiss = { deleteItems = emptyList() },
             onConfirm = {
-                deleteItem = null
-                onDelete?.invoke(file)
+                deleteItems = emptyList()
+                if (pending.size > 1) {
+                    onDeleteBatch?.invoke(pending)
+                } else {
+                    pending.singleOrNull()?.let { file -> onDelete?.invoke(file) ?: onDeleteBatch?.invoke(listOf(file)) }
+                }
             },
         )
     }
@@ -511,7 +580,13 @@ private fun CloudBatchDestinationDialog(
                 if (!loading && error == null && folders.isEmpty()) Text("此目录没有可选的子文件夹")
             }
         },
-        confirmButton = { Button(enabled = !loading && error == null && current.first != source, onClick = { onConfirm(current.first) }) { Text(if (copyMode) "复制到此处" else "移动到此处") } },
+        confirmButton = {
+            val sameDirectory = current.first == source ||
+                (features.provider == "xunlei" && current.first in setOf("", "root") && source in setOf("", "root"))
+            Button(enabled = !loading && error == null && !sameDirectory, onClick = { onConfirm(current.first) }) {
+                Text(if (copyMode) "复制到此处" else "移动到此处")
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

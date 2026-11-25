@@ -134,9 +134,14 @@ fun OpenListBrowserTabContent(
                 }
             },
             onSelectionDownload = viewModel::downloadFile,
+            onSelectionCopy = viewModel::startCopy,
             onSelectionMove = viewModel::startMove,
             onSelectionDelete = viewModel::deleteItem,
             onSelectionRename = viewModel::renameItem,
+            onSelectionDownloadBatch = viewModel::downloadFiles,
+            onSelectionCopyBatch = viewModel::startCopyItems,
+            onSelectionMoveBatch = viewModel::startMoveItems,
+            onSelectionDeleteBatch = viewModel::deleteItems,
             onBreadcrumbClick = { viewModel.navigateToBreadcrumb(it) },
             onRefresh = { viewModel.refresh() },
             onLoadMore = {},
@@ -165,14 +170,14 @@ fun OpenListBrowserTabContent(
             notificationEvents = viewModel.messageEvents,
         )
 
-        // 移动文件 —— 目标文件夹选择器
-        if (state.pendingAction == "move") {
+        // 移动 / 复制文件 —— 目标文件夹选择器
+        if (state.pendingAction == "move" || state.pendingAction == "copy") {
             FolderPickerDialog(
-                action = "move",
+                action = state.pendingAction ?: "move",
                 folders = state.pickerFolders,
                 isLoading = state.pickerIsLoading,
                 onDismiss = { viewModel.dismissPicker() },
-                onConfirm = { targetFolderId -> viewModel.moveTo(targetFolderId) },
+                onConfirm = { targetFolderId -> viewModel.transferTo(targetFolderId) },
                 onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
                 onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
             )

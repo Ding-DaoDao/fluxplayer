@@ -1,28 +1,40 @@
 package com.fluxplayer.app.feature.videopicker.guangya
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.common.CloudPlaylistCache
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.FluxNotificationDelegate
+import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.cloud.CloudAccountScope
 import com.fluxplayer.app.core.data.cloud.CloudAccountStore
+import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.guangya.GuangyaApiClient
 import com.fluxplayer.app.core.data.guangya.GuangyaLoginRequired
 import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
+import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.model.WebDavResource
+import com.fluxplayer.app.feature.videopicker.BaseCloudBrowserViewModel
+import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -44,14 +56,18 @@ class GuangyaBrowserViewModel @Inject constructor(
     application: Application,
     private val resolver: CloudUriResolver,
     history: PlaybackHistoryRepository,
+    private val cloudDownloadRepository: CloudDownloadRepository,
 ) : AndroidViewModel(application) {
     private val provider = "guangya"
-    private val api = GuangyaApiClient(application)
+    internal val api = GuangyaApiClient(application)
     private val mutableState = MutableStateFlow(GuangyaBrowserState())
     internal val state = mutableState.asStateFlow()
     val playbackHistory = history.getAllHistoryFlow()
     val notifier = FluxNotificationDelegate(viewModelScope)
     private var job: Job? = null
+    private var downloadJob: Job? = null
+    private val _downloadProgress = MutableStateFlow<BaseCloudBrowserViewModel.DownloadProgressData?>(null)
+    val downloadProgress: StateFlow<BaseCloudBrowserViewModel.DownloadProgressData?> = _downloadProgress.asStateFlow()
     private var generation = 0
     private var page = 0
 
@@ -102,19 +118,19 @@ class GuangyaBrowserViewModel @Inject constructor(
     internal fun open(folder: WebDavResource) {
         if (!folder.isDirectory) return
         mutableState.update { it.copy(folders = it.folders + GuangyaFolder(folder.path, folder.name)) }
-        load()
+        load(clearFiles = true)
     }
 
     fun breadcrumb(index: Int) {
         if (index !in mutableState.value.folders.indices) return
         mutableState.update { it.copy(folders = it.folders.take(index + 1)) }
-        load()
+        load(clearFiles = true)
     }
 
     fun jumpToFolder(id: String, name: String) {
         mutableState.update { it.copy(folders = listOf(GuangyaFolder("root", "根目录")) +
             if (id in setOf("root", "", "/")) emptyList() else listOf(GuangyaFolder(id, name.trimEnd('/').substringAfterLast('/').ifBlank { "目录" }))) }
-        load()
+        load(clearFiles = true)
     }
 
     fun sort(key: String) {
@@ -130,7 +146,7 @@ class GuangyaBrowserViewModel @Inject constructor(
         return files.sortedWith(compareByDescending<WebDavResource> { it.isDirectory }.then(comparator))
     }
 
-    fun load(more: Boolean = false) {
+    fun load(more: Boolean = false, clearFiles: Boolean = false) {
         val state = mutableState.value
         if (!state.loggedIn || more && (!state.hasMore || state.loading || state.loadingMore)) return
         job?.cancel()
@@ -138,8 +154,16 @@ class GuangyaBrowserViewModel @Inject constructor(
         val account = CloudAccountIdentity.active(provider)
         val parent = state.folders.last().id
         val requestedPage = if (more) page + 1 else 0
-        mutableState.update { it.copy(loading = !more, loadingMore = more, error = null,
-            files = if (more) it.files else emptyList(), hasMore = if (more) it.hasMore else false) }
+        val keepExisting = more || !clearFiles
+        mutableState.update {
+            it.copy(
+                loading = !more,
+                loadingMore = more,
+                error = null,
+                files = if (keepExisting) it.files else emptyList(),
+                hasMore = if (more) it.hasMore else false,
+            )
+        }
         job = viewModelScope.launch {
             try {
                 val result = CloudAccountScope.withAccount(getApplication(), provider, account) { api.list(parent, requestedPage) }
@@ -193,6 +217,54 @@ class GuangyaBrowserViewModel @Inject constructor(
             } catch (error: Exception) {
                 if (generation == version) notifier.error(error.message ?: "光鸭播放失败")
             }
+        }
+    }
+
+    internal fun features(): CloudProviderFeatures = CloudProviderFeatures.from(api)
+
+    internal fun downloadCloudFiles(features: CloudProviderFeatures, files: List<CloudRemoteFile>) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
+            cloudDownloadRepository.downloadCloudSelection(
+                features = features,
+                files = files,
+                headers = { url -> features.downloadHeadersFor(url) },
+                onProgress = { name, fraction, downloaded, total, path ->
+                    _downloadProgress.value = BaseCloudBrowserViewModel.DownloadProgressData(name, fraction, downloaded, total, path)
+                },
+                onFailure = { notifier.error(it) },
+            )
+        }
+    }
+
+    fun dismissDownloadProgress() {
+        _downloadProgress.value = null
+        downloadJob?.cancel()
+    }
+
+    fun openDownloadedFile(filePath: String) {
+        val context = getApplication<Application>()
+        val file = File(filePath)
+        if (!file.exists()) {
+            notifier.error("文件不存在")
+            return
+        }
+        try {
+            val uri = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } catch (_: IllegalArgumentException) {
+                Uri.fromFile(file)
+            }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                putExtra(Intent.EXTRA_STREAM, uri)
+                type = PickerUtils.getMimeType(filePath)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: Exception) {
+            Log.e("GuangyaBrowserVM", "打开文件失败", error)
+            notifier.error("无法打开文件: ${error.message}")
         }
     }
 }

@@ -22,7 +22,8 @@ class CloudBatchManager(
         require(selected.isNotEmpty()) { "请先选择文件" }
         require(selected.map { it.id }.distinct().size == selected.size) { "所选文件重复，请重新选择" }
         require(selected.all { it.id.isNotBlank() && it.id != root && it.parentId == source }) { "所选文件不属于当前目录，请刷新后重选" }
-        require(target == null || target.isNotBlank() && target != source && selected.none { it.directory && it.id == target }) { "不能移动到原目录或所选文件夹自身" }
+        // 迅雷的根目录就是空字符串，这里不能用 isNotBlank 把「移动到根目录」挡掉。
+        require(target == null || target != source && selected.none { it.directory && it.id == target }) { "不能移动到原目录或所选文件夹自身" }
         val owner = session()
         fun checkOwner() = check(session() == owner) { "账号或网盘空间已变化，请重新打开目录" }
         val completed = mutableSetOf<String>()

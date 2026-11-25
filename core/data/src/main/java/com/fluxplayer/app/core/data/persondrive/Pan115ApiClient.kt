@@ -1,6 +1,7 @@
 package com.fluxplayer.app.core.data.persondrive
 
 import android.content.Context
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.data.security.getSecret
@@ -73,6 +74,11 @@ object Pan115Protocol {
 }
 
 class Pan115ApiClient(context: Context) : PersonalDriveClient(context, "pan115") {
+    /** 下载直链的 acw_tc Cookie 只对当次响应有效，按 URL 留最近几条给下载器取。 */
+    private val downloadHeaders = object : LinkedHashMap<String, Map<String, String>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>): Boolean = size > 4
+    }
+
     private fun headers(cookie: String) = mapOf("Cookie" to cookie, "User-Agent" to Pan115Protocol.USER_AGENT, "Referer" to "https://115.com/")
     override fun isConfigured(): Boolean = Pan115Protocol.validCookie(context.cloudPreferences(provider).getSecret(provider, "cookie").orEmpty())
     private suspend fun call(session: Session, path: String, params: Map<String, String>): JSONObject {
@@ -113,6 +119,90 @@ class Pan115ApiClient(context: Context) : PersonalDriveClient(context, "pan115")
         val url = Pan115Protocol.downloadInfo(cipher.decode(data.getString("data")), fileId, pickCode, size)
         val playbackHeaders = mutableMapOf("User-Agent" to Pan115Protocol.USER_AGENT, "Referer" to "https://115.com/")
         Pan115Protocol.downloadCookies(response.cookies).takeIf(String::isNotEmpty)?.let { playbackHeaders["Cookie"] = it }
+        synchronized(downloadHeaders) { downloadHeaders[url] = playbackHeaders }
         DrivePlayback(url, playbackHeaders)
+    }
+
+    /** 单文件下载：选中快照里没有 pickCode 时回到目录里补齐，再走正常取链流程。 */
+    suspend fun downloadSpec(file: CloudRemoteFile): DrivePlayback {
+        require(!file.directory) { "文件夹不能直接下载" }
+        val id = file.id.removePrefix("dir:")
+        val pickCode = file.token.ifBlank {
+            val listing = list(file.parentId.ifBlank { "0" }, "")
+            val entry = listing.entries.firstOrNull { it.file.path == file.id }
+            requireNotNull(entry) { "文件已移动或删除，请刷新目录后重试" }
+            entry.pickCode
+        }
+        return playback(id, pickCode, file.size)
+    }
+
+    fun cachedDownloadHeaders(url: String): Map<String, String> = synchronized(downloadHeaders) { downloadHeaders[url].orEmpty() }
+
+    private suspend fun post(session: Session, path: String, fields: List<Pair<String, String>>): JSONObject {
+        val cookie = session.prefs.getSecret(provider, "cookie").orEmpty()
+        if (!Pan115Protocol.validCookie(cookie)) throw DriveLoginRequired("115 网盘")
+        val form = FormBody.Builder().apply { fields.forEach { (key, value) -> add(key, value) } }.build()
+        val response = DriveHttp.execute(
+            Request.Builder().url("https://webapi.115.com$path").apply { headers(cookie).forEach { (k, v) -> header(k, v) } }.post(form).build(),
+        )
+        return Pan115Protocol.checked(response.status, response.json)
+    }
+
+    /** 115 的 fid（文件）与 cid（目录）是两个字段，混在一个字段里会被服务端忽略。 */
+    private fun mutationIds(files: List<CloudRemoteFile>): List<Pair<String, String>> {
+        require(files.isNotEmpty()) { "请先选择文件" }
+        val fields = mutableListOf<Pair<String, String>>()
+        var fileIndex = 0
+        var folderIndex = 0
+        for (file in files) {
+            val id = file.id.removePrefix("dir:")
+            require(id.matches(Regex("[0-9]+"))) { "115 文件标识无效，请刷新目录后重试" }
+            if (file.directory) fields += "cid[${folderIndex++}]" to id else fields += "fid[${fileIndex++}]" to id
+        }
+        return fields
+    }
+
+    private fun targetDirectory(target: String): String {
+        val id = target.removePrefix("dir:")
+        require(id.matches(Regex("[0-9]+"))) { "115 目标目录无效，请重新选择" }
+        return id
+    }
+
+    suspend fun deleteFiles(files: List<CloudRemoteFile>) = owned { session ->
+        post(session, "/rb/delete", mutationIds(files))
+        Unit
+    }
+
+    suspend fun moveFiles(files: List<CloudRemoteFile>, target: String) = owned { session ->
+        val directory = targetDirectory(target)
+        require(files.none { it.directory && it.id.removePrefix("dir:") == directory }) { "不能移动到所选文件夹自身" }
+        post(session, "/files/move", listOf("pid" to directory) + mutationIds(files))
+        Unit
+    }
+
+    suspend fun copyFiles(files: List<CloudRemoteFile>, target: String) = owned { session ->
+        val directory = targetDirectory(target)
+        require(files.none { it.directory && it.id.removePrefix("dir:") == directory }) { "不能复制到所选文件夹自身" }
+        require(files.none { it.directory && it.parentId.removePrefix("dir:") == directory }) { "所选文件已在目标目录中" }
+        post(session, "/files/copy", listOf("pid" to directory) + mutationIds(files))
+        Unit
+    }
+
+    suspend fun renameFile(file: CloudRemoteFile, newName: String) = owned { session ->
+        val id = file.id.removePrefix("dir:")
+        require(id.matches(Regex("[0-9]+"))) { "115 文件标识无效，请刷新目录后重试" }
+        val name = newName.trim()
+        require(name.isNotEmpty() && name.none { it == '/' || it == '\\' || it.code < 32 }) { "文件名称无效" }
+        post(session, "/files/batch_rename", listOf("files_new_name[$id]" to name))
+        Unit
+    }
+
+    suspend fun createFolder(parent: String, name: String): String = owned { session ->
+        val directory = parent.removePrefix("dir:").ifBlank { "0" }
+        require(directory.matches(Regex("[0-9]+"))) { "115 目录标识无效" }
+        val folderName = name.trim()
+        require(folderName.isNotEmpty()) { "文件夹名称不能为空" }
+        val json = post(session, "/files/add", listOf("pid" to directory, "cname" to folderName))
+        DriveJson.text(json, "cid", "category_id").also { require(it.matches(Regex("[0-9]+"))) { "115 未返回新文件夹标识" } }
     }
 }

@@ -1,27 +1,39 @@
 package com.fluxplayer.app.feature.videopicker.persondrive
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
+import android.util.Log
+import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.common.CloudPlaylistCache
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.FluxNotificationDelegate
+import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.cloud.CloudAccountScope
 import com.fluxplayer.app.core.data.cloud.CloudAccountStore
+import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
 import com.fluxplayer.app.core.data.persondrive.*
+import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.model.WebDavResource
+import com.fluxplayer.app.feature.videopicker.BaseCloudBrowserViewModel
+import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -38,8 +50,9 @@ abstract class PersonalDriveBrowserViewModel(
     application: Application,
     private val resolver: CloudUriResolver,
     history: PlaybackHistoryRepository,
+    private val cloudDownloadRepository: CloudDownloadRepository,
     val provider: String,
-    private val client: PersonalDriveClient,
+    protected val client: PersonalDriveClient,
 ) : AndroidViewModel(application) {
     val providerName = if (provider == "pan115") "115 网盘" else "迅雷网盘"
     private val root = if (provider == "pan115") "0" else "root"
@@ -50,6 +63,9 @@ abstract class PersonalDriveBrowserViewModel(
     val notifier = FluxNotificationDelegate(viewModelScope)
     private var job: Job? = null
     private var playJob: Job? = null
+    private var downloadJob: Job? = null
+    private val _downloadProgress = MutableStateFlow<BaseCloudBrowserViewModel.DownloadProgressData?>(null)
+    val downloadProgress: StateFlow<BaseCloudBrowserViewModel.DownloadProgressData?> = _downloadProgress.asStateFlow()
     private var generation = 0
     private var navigationVersion = 0
     private var cursor: String? = null
@@ -95,16 +111,16 @@ abstract class PersonalDriveBrowserViewModel(
     internal fun open(folder: WebDavResource) {
         if (!folder.isDirectory) return
         leaveDirectory()
-        mutableState.update { it.copy(folders = it.folders + DriveFolder(folder.path, folder.name)) }; load()
+        mutableState.update { it.copy(folders = it.folders + DriveFolder(folder.path, folder.name)) }; load(clearFiles = true)
     }
     fun breadcrumb(index: Int) {
         if (index !in mutableState.value.folders.indices) return
-        leaveDirectory(); mutableState.update { it.copy(folders = it.folders.take(index + 1)) }; load()
+        leaveDirectory(); mutableState.update { it.copy(folders = it.folders.take(index + 1)) }; load(clearFiles = true)
     }
     fun jumpToFolder(id: String, name: String) {
         leaveDirectory()
         mutableState.update { it.copy(folders = listOf(DriveFolder(root, "根目录")) +
-            if (id in setOf("", root, "/")) emptyList() else listOf(DriveFolder(id, name.trimEnd('/').substringAfterLast('/').ifBlank { "目录" }))) }; load()
+            if (id in setOf("", root, "/")) emptyList() else listOf(DriveFolder(id, name.trimEnd('/').substringAfterLast('/').ifBlank { "目录" }))) }; load(clearFiles = true)
     }
     fun sort(key: String) { mutableState.update { it.copy(sort = key, files = sorted(it.files, key)) } }
     private fun sorted(files: List<WebDavResource>, key: String): List<WebDavResource> {
@@ -115,7 +131,7 @@ abstract class PersonalDriveBrowserViewModel(
         }.let { if (key.endsWith(":desc")) it.reversed() else it }
         return files.sortedWith(compareByDescending<WebDavResource> { it.isDirectory }.then(comparator))
     }
-    fun load(more: Boolean = false) {
+    fun load(more: Boolean = false, clearFiles: Boolean = false) {
         val state = mutableState.value
         if (!state.loggedIn || more && (cursor == null || state.loading || state.loadingMore || state.error != null)) return
         job?.cancel()
@@ -123,12 +139,20 @@ abstract class PersonalDriveBrowserViewModel(
         val account = CloudAccountIdentity.active(provider)
         val parent = state.folders.last().id
         val requested = if (more) cursor!! else ""
-        if (!more) { entries.clear(); cursors.clear(); cursor = null }
-        mutableState.update { it.copy(loading = !more, loadingMore = more, error = null, files = if (more) it.files else emptyList()) }
+        val keepExisting = more || !clearFiles
+        mutableState.update {
+            it.copy(
+                loading = !more,
+                loadingMore = more,
+                error = null,
+                files = if (keepExisting) it.files else emptyList(),
+            )
+        }
         job = viewModelScope.launch {
             try {
                 val result = CloudAccountScope.withAccount(getApplication(), provider, account) { client.list(parent, requested) }
                 if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
+                if (!more) { entries.clear(); cursors.clear(); cursor = null }
                 val incoming = result.entries.filter { it.file.path !in entries }
                 check(result.entries.isEmpty() || incoming.isNotEmpty()) { "网盘目录分页重复，请刷新重试" }
                 check(result.next == null || result.next != requested && result.next !in cursors) { "网盘分页游标重复，请刷新重试" }
@@ -186,12 +210,73 @@ abstract class PersonalDriveBrowserViewModel(
             }
         }
     }
+
+    /** 选中后的批量操作复用当前客户端与登录态，避免第二份账号凭据。 */
+    abstract fun features(): CloudProviderFeatures
+
+    internal fun downloadCloudFiles(features: CloudProviderFeatures, files: List<CloudRemoteFile>) {
+        downloadJob?.cancel()
+        downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
+            cloudDownloadRepository.downloadCloudSelection(
+                features = features,
+                files = files,
+                headers = { url -> features.downloadHeadersFor(url) },
+                onProgress = { name, fraction, downloaded, total, path ->
+                    _downloadProgress.value = BaseCloudBrowserViewModel.DownloadProgressData(name, fraction, downloaded, total, path)
+                },
+                onFailure = { notifier.error(it) },
+            )
+        }
+    }
+
+    fun dismissDownloadProgress() {
+        _downloadProgress.value = null
+        downloadJob?.cancel()
+    }
+
+    fun openDownloadedFile(filePath: String) {
+        val context = getApplication<Application>()
+        val file = File(filePath)
+        if (!file.exists()) {
+            notifier.error("文件不存在")
+            return
+        }
+        try {
+            val uri = try {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            } catch (_: IllegalArgumentException) {
+                Uri.fromFile(file)
+            }
+            val intent = Intent(Intent.ACTION_SEND).apply {
+                putExtra(Intent.EXTRA_STREAM, uri)
+                type = PickerUtils.getMimeType(filePath)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (error: Exception) {
+            Log.e("PersonalDriveVM", "打开文件失败", error)
+            notifier.error("无法打开文件: ${error.message}")
+        }
+    }
 }
 
 @HiltViewModel
-class Pan115BrowserViewModel @Inject constructor(application: Application, resolver: CloudUriResolver, history: PlaybackHistoryRepository) :
-    PersonalDriveBrowserViewModel(application, resolver, history, "pan115", Pan115ApiClient(application))
+class Pan115BrowserViewModel @Inject constructor(
+    application: Application,
+    resolver: CloudUriResolver,
+    history: PlaybackHistoryRepository,
+    cloudDownloadRepository: CloudDownloadRepository,
+) : PersonalDriveBrowserViewModel(application, resolver, history, cloudDownloadRepository, "pan115", Pan115ApiClient(application)) {
+    override fun features(): CloudProviderFeatures = CloudProviderFeatures.from(client as Pan115ApiClient)
+}
 
 @HiltViewModel
-class XunleiBrowserViewModel @Inject constructor(application: Application, resolver: CloudUriResolver, history: PlaybackHistoryRepository) :
-    PersonalDriveBrowserViewModel(application, resolver, history, "xunlei", XunleiApiClient(application))
+class XunleiBrowserViewModel @Inject constructor(
+    application: Application,
+    resolver: CloudUriResolver,
+    history: PlaybackHistoryRepository,
+    cloudDownloadRepository: CloudDownloadRepository,
+) : PersonalDriveBrowserViewModel(application, resolver, history, cloudDownloadRepository, "xunlei", XunleiApiClient(application)) {
+    override fun features(): CloudProviderFeatures = CloudProviderFeatures.from(client as XunleiApiClient)
+}

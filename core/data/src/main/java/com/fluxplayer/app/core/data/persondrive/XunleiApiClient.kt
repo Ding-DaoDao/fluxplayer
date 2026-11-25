@@ -1,6 +1,7 @@
 package com.fluxplayer.app.core.data.persondrive
 
 import android.content.Context
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.security.CloudSessionFence
 import com.fluxplayer.app.core.data.security.CloudTokenExpiry
@@ -16,6 +17,10 @@ import org.json.JSONObject
 import java.util.UUID
 
 class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei") {
+    /** 迅雷直链要带同一套客户端头，按 URL 留最近几条给下载器取。 */
+    private val downloadHeaders = object : LinkedHashMap<String, Map<String, String>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>): Boolean = size > 4
+    }
     private data class Token(var access: String, var refresh: String, val device: String, var captcha: String, var expiry: Long)
     override fun isConfigured(): Boolean = context.cloudPreferences(provider).getSecret(provider, "accessToken").orEmpty().isNotBlank()
     private fun token(session: Session) = Token(session.prefs.getSecret(provider, "accessToken").orEmpty(),
@@ -31,9 +36,9 @@ class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei")
         if (authorized) put("Authorization", "Bearer ${t.access}")
         if (t.captcha.isNotBlank()) put("X-Captcha-Token", t.captcha)
     }
-    private suspend fun raw(url: String, t: Token, body: JSONObject? = null, authorized: Boolean = true): DriveHttp.Reply {
+    private suspend fun raw(url: String, t: Token, body: JSONObject? = null, authorized: Boolean = true, method: String = "POST"): DriveHttp.Reply {
         val request = Request.Builder().url(url).apply { headers(t, authorized).forEach { (k, v) -> header(k, v) } }
-        if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
+        if (body != null) request.method(method, body.toString().toRequestBody("application/json".toMediaType())) else request.get()
         return DriveHttp.execute(request.build())
     }
     private fun persist(session: Session, t: Token) = save(session) {
@@ -89,18 +94,26 @@ class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei")
         t.captcha = token
         if (managed) save(session) { putSecret(provider, "captcha_token", t.captcha) }
     }
-    private suspend fun pan(session: Session, t: Token, path: String, params: Map<String, String> = emptyMap(), managed: Boolean = true): JSONObject {
+    private suspend fun pan(
+        session: Session,
+        t: Token,
+        path: String,
+        params: Map<String, String> = emptyMap(),
+        managed: Boolean = true,
+        method: String = "GET",
+        body: JSONObject? = null,
+    ): JSONObject {
         if (t.access.isBlank() || CloudTokenExpiry.needsRefresh(t.expiry)) renew(session, t, managed)
         val url = (XunleiDriveProtocol.API + path).toHttpUrl().newBuilder().apply { params.forEach { (k, v) -> addQueryParameter(k, v) } }.build()
         val retry = XunleiRetryPolicy()
         repeat(4) {
             CloudSessionFence.checkCurrent(provider, session.revision)
-            val response = raw(url.toString(), t)
+            val response = raw(url.toString(), t, body, true, method)
             CloudSessionFence.checkCurrent(provider, session.revision)
             val error = DriveJson.text(response.json, "error")
             when (retry.next(response.status, error)) {
                 XunleiRetryPolicy.Action.RenewToken -> renew(session, t, managed)
-                XunleiRetryPolicy.Action.RenewCaptcha -> captcha(session, t, "GET:$path", managed)
+                XunleiRetryPolicy.Action.RenewCaptcha -> captcha(session, t, "$method:$path", managed)
                 XunleiRetryPolicy.Action.Finish -> return XunleiDriveProtocol.checked(response.status, response.json)
             }
         }
@@ -130,5 +143,72 @@ class XunleiApiClient(context: Context) : PersonalDriveClient(context, "xunlei")
         val encoded = okhttp3.HttpUrl.Builder().scheme("https").host("api-pan.xunlei.com").addPathSegment(fileId).build().encodedPath.removePrefix("/")
         XunleiDriveProtocol.playback(pan(session, token(session), "/drive/v1/files/$encoded", mapOf("_magic" to "2021", "usage" to "PLAY",
             "thumbnail_size" to "SIZE_LARGE", "with" to "[\"hdr10\",\"subtitle_files\",\"task\",\"public_share_tag\"]")), size)
+    }
+
+    fun cachedDownloadHeaders(url: String): Map<String, String> = synchronized(downloadHeaders) { downloadHeaders[url].orEmpty() }
+
+    suspend fun downloadSpec(file: CloudRemoteFile): DrivePlayback {
+        require(!file.directory) { "文件夹不能直接下载" }
+        val spec = playback(file.id, "", file.size)
+        synchronized(downloadHeaders) { downloadHeaders[spec.url] = spec.headers }
+        return spec
+    }
+
+    private fun encodedId(id: String): String {
+        require(id.isNotBlank() && !id.contains('/') && id !in setOf(".", "..", "root")) { "迅雷文件标识无效，请刷新目录后重试" }
+        return okhttp3.HttpUrl.Builder().scheme("https").host("api-pan.xunlei.com").addPathSegment(id).build().encodedPath.removePrefix("/")
+    }
+
+    /** 根目录在迅雷接口里是空 parent_id，界面里用 "root" 表示。 */
+    private fun parentId(target: String): String = target.takeUnless { it == "root" }.orEmpty()
+
+    private fun ids(files: List<CloudRemoteFile>): org.json.JSONArray {
+        require(files.isNotEmpty()) { "请先选择文件" }
+        require(files.none { it.id == "root" }) { "不能对根目录执行此操作" }
+        return org.json.JSONArray(files.map { it.id })
+    }
+
+    suspend fun deleteFiles(files: List<CloudRemoteFile>) = owned { session ->
+        pan(session, token(session), "/drive/v1/files:batchTrash", method = "POST",
+            body = JSONObject().put("ids", ids(files)).put("space", ""))
+        Unit
+    }
+
+    suspend fun moveFiles(files: List<CloudRemoteFile>, target: String) = owned { session ->
+        require(files.none { it.directory && it.id == target }) { "不能移动到所选文件夹自身" }
+        pan(session, token(session), "/drive/v1/files:batchMove", method = "POST",
+            body = JSONObject().put("ids", ids(files))
+                .put("to", JSONObject().put("parent_id", parentId(target)).put("space", ""))
+                .put("space", ""))
+        Unit
+    }
+
+    suspend fun copyFiles(files: List<CloudRemoteFile>, target: String) = owned { session ->
+        require(files.none { it.directory && it.id == target }) { "不能复制到所选文件夹自身" }
+        pan(
+            session,
+            token(session),
+            "/drive/v1/files:batchCopy",
+            method = "POST",
+            body = JSONObject().put("ids", ids(files))
+                .put("to", JSONObject().put("parent_id", parentId(target)).put("space", ""))
+                .put("space", ""),
+        )
+        Unit
+    }
+
+    suspend fun renameFile(file: CloudRemoteFile, newName: String) = owned { session ->
+        val name = newName.trim()
+        require(name.isNotEmpty() && name.none { it == '/' || it == '\\' || it.code < 32 }) { "文件名称无效" }
+        pan(session, token(session), "/drive/v1/files/${encodedId(file.id)}", method = "PATCH", body = JSONObject().put("name", name))
+        Unit
+    }
+
+    suspend fun createFolder(parent: String, name: String) = owned { session ->
+        val folderName = name.trim()
+        require(folderName.isNotEmpty() && folderName.none { it == '/' || it == '\\' || it.code < 32 }) { "文件夹名称无效" }
+        pan(session, token(session), "/drive/v1/files", method = "POST", body = JSONObject()
+            .put("kind", "drive#folder").put("name", folderName).put("parent_id", parentId(parent)).put("space", ""))
+        Unit
     }
 }

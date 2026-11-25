@@ -186,4 +186,63 @@ class GuangyaApiClient(private val context: Context) {
     suspend fun downloadUrl(fileId: String): String = owned { session ->
         GuangyaProtocol.downloadUrl(request(session, "/userres/v1/get_res_download_url", JSONObject().put("fileId", fileId)))
     }
+
+    /** 光鸭的根目录在接口里是空 parentId。 */
+    private fun parentId(parent: String): String = parent.takeUnless { it in setOf("root", "0", "/") }.orEmpty()
+
+    private fun fileIds(files: List<String>): org.json.JSONArray {
+        require(files.isNotEmpty()) { "请先选择文件" }
+        require(files.none { it.isBlank() }) { "光鸭文件标识无效，请刷新目录后重试" }
+        return org.json.JSONArray(files)
+    }
+
+    /** 光鸭的写操作都是异步任务，必须等到任务成功才算完成。 */
+    private suspend fun waitTask(session: Session, result: JSONObject) {
+        val taskId = GuangyaProtocol.first(result, "taskId", "task_id")
+        if (taskId.isBlank()) return
+        repeat(80) {
+            kotlinx.coroutines.delay(750)
+            val data = request(session, "/userres/v1/get_task_status", JSONObject().put("taskId", taskId))
+            val status = data.optInt("status", -1)
+            val detail = data.optJSONObject("detail")
+            if (status == 2 || status == 3) {
+                check(status == 2 && (detail?.optInt("code", 0) ?: 0) == 0) {
+                    GuangyaProtocol.first(detail ?: JSONObject(), "msg", "message").ifBlank { "光鸭文件操作失败，请刷新目录后重试" }
+                }
+                return
+            }
+            check(status == 0 || status == 1) { "光鸭返回的任务状态异常，请刷新目录确认" }
+        }
+        error("光鸭操作仍在处理中，请稍后刷新目录确认结果")
+    }
+
+    suspend fun deleteFiles(files: List<com.fluxplayer.app.core.data.cloud.CloudRemoteFile>) = owned { session ->
+        waitTask(session, request(session, "/userres/v1/file/delete_file", JSONObject().put("fileIds", fileIds(files.map { it.id }))))
+    }
+
+    suspend fun moveFiles(files: List<com.fluxplayer.app.core.data.cloud.CloudRemoteFile>, target: String) = owned { session ->
+        require(files.none { it.directory && it.id == target }) { "不能移动到所选文件夹自身" }
+        require(files.none { it.parentId == target }) { "所选文件已在目标目录中" }
+        waitTask(
+            session,
+            request(session, "/userres/v1/file/move_file", JSONObject().put("fileIds", fileIds(files.map { it.id })).put("parentId", parentId(target))),
+        )
+    }
+
+    suspend fun renameFile(file: com.fluxplayer.app.core.data.cloud.CloudRemoteFile, newName: String) = owned { session ->
+        val name = newName.trim()
+        require(name.isNotEmpty() && name.none { it == '/' || it == '\\' || it.code < 32 }) { "文件名称无效" }
+        waitTask(session, request(session, "/userres/v1/file/rename", JSONObject().put("fileId", file.id).put("newName", name)))
+    }
+
+    suspend fun createFolder(parent: String, name: String): String = owned { session ->
+        val folderName = name.trim()
+        require(folderName.isNotEmpty()) { "文件夹名称不能为空" }
+        val data = request(
+            session,
+            "/userres/v1/file/create_dir",
+            JSONObject().put("parentId", parentId(parent)).put("dirName", folderName).put("failIfNameExist", true),
+        )
+        GuangyaProtocol.first(data, "fileId", "file_id", "id").also { require(it.isNotBlank()) { "光鸭未返回新文件夹标识" } }
+    }
 }

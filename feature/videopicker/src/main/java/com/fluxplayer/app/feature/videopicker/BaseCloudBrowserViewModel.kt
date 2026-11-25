@@ -49,6 +49,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
 
     private val pickerRequests = PickerRequestTracker()
     private var pickerLoadJob: kotlinx.coroutines.Job? = null
+    private var pendingTransferIds: List<String> = emptyList()
 
     // region ==================== 统一通知 ====================
 
@@ -136,7 +137,33 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
         targetFolderId: String
     ): Result<Unit>
 
+    /**
+     * 复制资源；默认如实声明不支持，避免出现没有接口依据的入口。
+     */
+    protected open suspend fun doCopyResource(
+        fileId: String,
+        targetFolderId: String
+    ): Result<Unit> = Result.failure(UnsupportedOperationException("当前网盘不支持复制"))
 
+    protected open suspend fun doDeleteResources(
+        items: List<WebDavResource>
+    ): Result<Unit> = runCatching {
+        items.forEach { doDeleteResource(it).getOrThrow() }
+    }
+
+    protected open suspend fun doMoveResources(
+        fileIds: List<String>,
+        targetFolderId: String
+    ): Result<Unit> = runCatching {
+        fileIds.forEach { doMoveResource(it, targetFolderId).getOrThrow() }
+    }
+
+    protected open suspend fun doCopyResources(
+        fileIds: List<String>,
+        targetFolderId: String
+    ): Result<Unit> = runCatching {
+        fileIds.forEach { doCopyResource(it, targetFolderId).getOrThrow() }
+    }
 
     /**
      * 获取下载信息（URL、headers、文件名）
@@ -668,6 +695,28 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
         }
     }
 
+    fun deleteItems(indices: List<Int>) {
+        val items = indices.distinct().mapNotNull { readState().items.getOrNull(it) }
+        if (items.isEmpty()) return
+
+        viewModelScope.launch {
+            updateState(CommonStateUpdate(isLoading = true))
+
+            val result = doDeleteResources(items)
+            result.fold(
+                onSuccess = {
+                    notifier.success("已删除 ${items.size} 项")
+                    refresh()
+                },
+                onFailure = { e ->
+                    notifier.error("删除失败: ${e.message}")
+                    updateState(CommonStateUpdate(isLoading = false))
+                    refresh()
+                }
+            )
+        }
+    }
+
     fun renameItem(index: Int, newName: String) {
         val item = readState().items.getOrNull(index) ?: return
 
@@ -692,67 +741,64 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
 
     // region ==================== 下载 ====================
 
-    fun downloadFile(index: Int) {
-        val res = readState().items.getOrNull(index) ?: return
-        Log.d("BaseCloudVM", "downloadFile: index=$index, name=${res.name}, path=${res.path}")
+    fun downloadFile(index: Int) = downloadFiles(listOf(index))
+
+    fun downloadFiles(indices: List<Int>) {
+        val files = indices.distinct().mapNotNull { readState().items.getOrNull(it) }.filterNot { it.isDirectory }
+        if (files.isEmpty()) return
 
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
+            var completedCount = 0
             try {
-                val infoResult = doGetDownloadInfo(res)
-                if (infoResult.isFailure) {
-                    val e = infoResult.exceptionOrNull()!!
-                    Log.e("BaseCloudVM", "获取下载链接失败", e)
+                for ((idx, res) in files.withIndex()) {
+                    Log.d("BaseCloudVM", "downloadFiles: ${idx + 1}/${files.size}, name=${res.name}, path=${res.path}")
+                    val info = doGetDownloadInfo(res).getOrThrow()
+                    val label = if (files.size > 1) "${info.fileName} (${idx + 1}/${files.size})" else info.fileName
+
                     downloadContext.ensureActive()
-                    _downloadProgress.value = null
+                    _downloadProgress.value = DownloadProgressData(
+                        fileName = label,
+                        progress = 0f,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                    )
+
+                    val completed = cloudDownloadRepository.download(
+                        url = info.url,
+                        fileName = info.fileName,
+                        headers = info.headers,
+                        provider = providerLabel,
+                        onProgress = { event ->
+                            downloadContext.ensureActive()
+                            _downloadProgress.value = DownloadProgressData(
+                                fileName = if (files.size > 1) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
+                                progress = event.progress,
+                                downloadedBytes = event.downloadedBytes,
+                                totalBytes = event.totalBytes,
+                            )
+                        },
+                    )
+                    completedCount++
                     downloadContext.ensureActive()
-                    notifier.error("获取下载链接失败: ${e.message}")
-                    return@launch
+                    _downloadProgress.value = DownloadProgressData(
+                        fileName = if (files.size > 1) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
+                        progress = 1f,
+                        downloadedBytes = completed.size,
+                        totalBytes = completed.size,
+                        completedFilePath = completed.filePath,
+                    )
                 }
-
-                val info = infoResult.getOrThrow()
-                Log.d("BaseCloudVM", "获取下载链接成功: url=${info.url.take(200)}, fileName=${info.fileName}")
-
                 downloadContext.ensureActive()
-                _downloadProgress.value = DownloadProgressData(
-                    fileName = info.fileName,
-                    progress = 0f,
-                    downloadedBytes = 0L,
-                    totalBytes = 0L,
-                )
-
-                val completed = cloudDownloadRepository.download(
-                    url = info.url,
-                    fileName = info.fileName,
-                    headers = info.headers,
-                    provider = providerLabel,
-                    onProgress = { event ->
-                        downloadContext.ensureActive()
-                        _downloadProgress.value = DownloadProgressData(
-                            fileName = event.fileName,
-                            progress = event.progress,
-                            downloadedBytes = event.downloadedBytes,
-                            totalBytes = event.totalBytes,
-                        )
-                    },
-                )
-                downloadContext.ensureActive()
-                _downloadProgress.value = DownloadProgressData(
-                    fileName = completed.fileName,
-                    progress = 1f,
-                    downloadedBytes = completed.size,
-                    totalBytes = completed.size,
-                    completedFilePath = completed.filePath,
-                )
-                downloadContext.ensureActive()
-                notifier.success("下载完成: ${completed.fileName}")
+                notifier.success(if (files.size > 1) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e("BaseCloudVM", "下载异常", e)
                 downloadContext.ensureActive()
-                notifier.error("下载失败: ${e.message}")
+                val prefix = if (completedCount > 0) "已下载 $completedCount/${files.size} 个文件，" else ""
+                notifier.error("${prefix}下载失败: ${e.message}")
                 downloadContext.ensureActive()
                 _downloadProgress.value = null
             }
@@ -798,13 +844,23 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
 
     // region ==================== 移动 / 复制 ====================
 
-    fun startMove(index: Int) {
+    fun startMove(index: Int) = startTransfer(listOf(index), "move")
+
+    fun startCopy(index: Int) = startTransfer(listOf(index), "copy")
+
+    fun startMoveItems(indices: List<Int>) = startTransfer(indices, "move")
+
+    fun startCopyItems(indices: List<Int>) = startTransfer(indices, "copy")
+
+    private fun startTransfer(indices: List<Int>, action: String) {
         dismissPicker()
-        val item = readState().items.getOrNull(index) ?: return
+        val paths = indices.distinct().mapNotNull { readState().items.getOrNull(it)?.path }
+        if (paths.isEmpty()) return
+        pendingTransferIds = paths
         updateState(
             CommonStateUpdate(
-                pendingAction = "move",
-                moveFileId = item.path
+                pendingAction = action,
+                moveFileId = paths.first()
             )
         )
     }
@@ -812,6 +868,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     fun dismissPicker() {
         pickerRequests.invalidate()
         pickerLoadJob?.cancel()
+        pendingTransferIds = emptyList()
         updateState(
             CommonStateUpdate(
                 pendingAction = null,
@@ -841,12 +898,12 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
             if (!pickerRequests.isCurrent(ticket)) return@launch
             result.fold(
                 onSuccess = { files ->
-                    val operatingPath = when (state.pendingAction) {
-                        "move" -> state.moveFileId
-                        else -> null
+                    val operatingPaths = when (state.pendingAction) {
+                        "move", "copy" -> pendingTransferIds.toSet().ifEmpty { setOfNotNull(state.moveFileId) }
+                        else -> emptySet()
                     }
                     val folders = files
-                        .filter { it.isDirectory && it.path != operatingPath }
+                        .filter { it.isDirectory && it.path !in operatingPaths }
                         .map { it.copy() }
 
                     updateState(
@@ -895,21 +952,58 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     }
 
     fun moveTo(targetFolderId: String) {
-        val fileId = readState().moveFileId ?: return
+        val fileIds = pendingTransferIds.ifEmpty { listOfNotNull(readState().moveFileId) }
+        if (fileIds.isEmpty()) return
         val actualTargetId = targetFolderId.ifEmpty { rootFileId }
 
         viewModelScope.launch {
             updateState(CommonStateUpdate(isLoading = true))
 
-            val result = doMoveResource(fileId, actualTargetId)
+            val result = if (fileIds.size == 1) {
+                doMoveResource(fileIds.single(), actualTargetId)
+            } else {
+                doMoveResources(fileIds, actualTargetId)
+            }
             result.fold(
                 onSuccess = {
-                    notifier.success("移动成功")
+                    notifier.success(if (fileIds.size > 1) "已移动 ${fileIds.size} 项" else "移动成功")
                     dismissPicker()
                     refresh()
                 },
                 onFailure = { e ->
                     notifier.error("移动失败: ${e.message}")
+                    updateState(CommonStateUpdate(isLoading = false))
+                }
+            )
+        }
+    }
+
+    /** 目标目录选择器同时服务「移动」和「复制」，按 pendingAction 分流。 */
+    fun transferTo(targetFolderId: String) {
+        if (readState().pendingAction == "copy") copyTo(targetFolderId) else moveTo(targetFolderId)
+    }
+
+    private fun copyTo(targetFolderId: String) {
+        val fileIds = pendingTransferIds.ifEmpty { listOfNotNull(readState().moveFileId) }
+        if (fileIds.isEmpty()) return
+        val actualTargetId = targetFolderId.ifEmpty { rootFileId }
+
+        viewModelScope.launch {
+            updateState(CommonStateUpdate(isLoading = true))
+
+            val result = if (fileIds.size == 1) {
+                doCopyResource(fileIds.single(), actualTargetId)
+            } else {
+                doCopyResources(fileIds, actualTargetId)
+            }
+            result.fold(
+                onSuccess = {
+                    notifier.success(if (fileIds.size > 1) "已复制 ${fileIds.size} 项" else "复制成功")
+                    dismissPicker()
+                    refresh()
+                },
+                onFailure = { e ->
+                    notifier.error("复制失败: ${e.message}")
                     updateState(CommonStateUpdate(isLoading = false))
                 }
             )

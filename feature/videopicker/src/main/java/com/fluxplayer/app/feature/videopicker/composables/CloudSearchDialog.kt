@@ -264,7 +264,7 @@ internal fun CloudSearchDialog(
                                         downloadLabel to {
                                             run(replace = true) {
                                                 val url = resolveDownload?.invoke(file) ?: features.resolvePersonalDownload(file)
-                                                com.fluxplayer.app.core.common.CloudDownloadHelper(context).downloadFile(url, file.name.replace('/', '_').replace('\\', '_'), headers = features.fileHeaders())
+                                                com.fluxplayer.app.core.common.CloudDownloadHelper(context).downloadFile(url, file.name.replace('/', '_').replace('\\', '_'), headers = features.downloadHeadersFor(url))
                                                 message = "已加入系统下载：${file.name}"
                                             }
                                         },

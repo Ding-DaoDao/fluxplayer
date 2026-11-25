@@ -8,6 +8,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
@@ -267,7 +271,7 @@ internal fun MediaPickerScreen(
     CompositionLocalProvider(
         LocalHazeState provides hazeState,
         LocalMediaBackdrop provides backdrop,
-        LocalMediaScrollBottomPadding provides if (useFloatingBottomBar && !cloudSelectionActive) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
+        LocalMediaScrollBottomPadding provides if (useFloatingBottomBar) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
@@ -391,9 +395,7 @@ internal fun MediaPickerScreen(
                     }
                 },
                 bottomBar = {
-                    if (cloudSelectionActive) {
-                        // 云盘选择操作栏显示在文件列表上方，暂时隐藏主导航栏。
-                    } else if (selectionManager.isInSelectionMode && selectionManager.allSelectedVideos.isNotEmpty()) {
+                    if (selectionManager.isInSelectionMode && selectionManager.allSelectedVideos.isNotEmpty()) {
                         SelectionActionsSheet(
                             show = true,
                             showRenameAction = selectionManager.isSingleVideoSelected,
@@ -428,16 +430,26 @@ internal fun MediaPickerScreen(
                                 }
                             },
                         )
-                    } else if (!useFloatingBottomBar && !audiobookInDetail) {
-                        FloatingBottomBar(
-                            selectedTab = selectedTab,
-                            onTabSelected = onTabSelected,
-                            backdrop = null,
-                            hazeState = hazeState,
-                            navStyle = NavStyle.FULL_BAR,
-                            surfaceStyle = surfaceStyle,
-                            visibleTabs = visibleTabs,
-                        )
+                    } else if (!useFloatingBottomBar) {
+                        AnimatedVisibility(
+                            visible = !cloudSelectionActive && !audiobookInDetail && !selectionManager.isInSelectionMode,
+                            enter = slideInVertically(tween(240, easing = EaseOutCubic)) { it } +
+                                expandVertically(tween(240, easing = EaseOutCubic), expandFrom = Alignment.Bottom) +
+                                fadeIn(tween(180)),
+                            exit = slideOutVertically(tween(200, easing = EaseOutCubic)) { it } +
+                                shrinkVertically(tween(200, easing = EaseOutCubic), shrinkTowards = Alignment.Bottom) +
+                                fadeOut(tween(150)),
+                        ) {
+                            FloatingBottomBar(
+                                selectedTab = selectedTab,
+                                onTabSelected = onTabSelected,
+                                backdrop = null,
+                                hazeState = hazeState,
+                                navStyle = NavStyle.FULL_BAR,
+                                surfaceStyle = surfaceStyle,
+                                visibleTabs = visibleTabs,
+                            )
+                        }
                     }
                 },
                 floatingActionButton = {
@@ -616,7 +628,7 @@ internal fun MediaPickerScreen(
                                         modifier = Modifier
                                             .fillMaxSize()
                                             .padding(
-                                                if (selectedProvider == null || cloudSelectionActive) {
+                                                if (useFloatingBottomBar || selectedProvider == null) {
                                                     contentPadding.copy(bottom = 0.dp)
                                                 } else {
                                                     contentPadding
@@ -657,20 +669,21 @@ internal fun MediaPickerScreen(
             }
 
             // Floating bar overlay
-            if (useFloatingBottomBar && !selectionManager.isInSelectionMode && !audiobookInDetail && !cloudSelectionActive) {
-                Box(
-                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
-                ) {
-                    FloatingBottomBar(
-                        selectedTab = selectedTab,
-                        onTabSelected = onTabSelected,
-                        backdrop = backdrop.takeIf { useLiquidGlass },
-                        hazeState = hazeState,
-                        navStyle = navStyle,
-                        surfaceStyle = surfaceStyle,
-                        visibleTabs = visibleTabs,
-                    )
-                }
+            AnimatedVisibility(
+                visible = useFloatingBottomBar && !selectionManager.isInSelectionMode && !audiobookInDetail && !cloudSelectionActive,
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth(),
+                enter = slideInVertically(tween(240, easing = EaseOutCubic)) { it } + fadeIn(tween(180)),
+                exit = slideOutVertically(tween(200, easing = EaseOutCubic)) { it } + fadeOut(tween(150)),
+            ) {
+                FloatingBottomBar(
+                    selectedTab = selectedTab,
+                    onTabSelected = onTabSelected,
+                    backdrop = backdrop.takeIf { useLiquidGlass },
+                    hazeState = hazeState,
+                    navStyle = navStyle,
+                    surfaceStyle = surfaceStyle,
+                    visibleTabs = visibleTabs,
+                )
             }
         }
 
