@@ -60,11 +60,11 @@ class CloudSearchParityTest {
             }
             compose.onNodeWithText("搜索文件及子文件夹").assertDoesNotExist()
             compose.onNodeWithContentDescription("搜索文件").performClick()
-            val titleBounds = compose.onNodeWithText("夸克网盘").fetchSemanticsNode().boundsInRoot
+            compose.waitForIdle()
             val searchBounds = compose.onNodeWithText("搜索文件及子文件夹").fetchSemanticsNode().boundsInRoot
-            val sortBounds = compose.onNodeWithText("名称").fetchSemanticsNode().boundsInRoot
-            assertTrue(titleBounds.bottom <= searchBounds.top)
-            assertTrue(searchBounds.bottom <= sortBounds.top)
+            val scopeBounds = compose.onNodeWithText("当前文件夹").fetchSemanticsNode().boundsInRoot
+            assertTrue(searchBounds.bottom <= scopeBounds.top)
+            compose.onNodeWithText("名称").assertDoesNotExist()
             compose.onNodeWithText("搜索文件及子文件夹").performTextInput("课件")
             compose.onNodeWithText("当前文件夹").performClick()
             compose.onNodeWithText("搜索").performClick()

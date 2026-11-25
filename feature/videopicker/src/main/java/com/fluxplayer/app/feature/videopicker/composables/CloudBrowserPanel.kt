@@ -43,8 +43,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -53,7 +51,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,13 +73,11 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
@@ -203,7 +198,6 @@ fun <T> CloudBrowserPanel(
     var submittedQuery by remember(searchSession, isConfigured) { mutableStateOf<String?>(null) }
     var entireDrive by remember(searchSession) { mutableStateOf(true) }
     var category by remember(searchSession) { mutableStateOf(CloudSearchCategory.All) }
-    var searchFocused by remember { mutableStateOf(false) }
     val history = rememberSearchHistory(searchSession + ":personal")
     var searchRequest by remember(providerFeatures, isConfigured) { mutableIntStateOf(0) }
     val searchCache = remember(searchSession, isConfigured) { CloudDirectorySearchCache() }
@@ -246,7 +240,20 @@ fun <T> CloudBrowserPanel(
     LaunchedEffect(curItems, currentFolderId, curLoading, isCurrentDirectoryComplete, searchCache) {
         searchCache.invalidate(currentFolderId)
         if (!curLoading && curError == null && isCurrentDirectoryComplete) {
-            searchCache.put(currentFolderId, curItems.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size, parentId = currentFolderId) })
+            searchCache.put(
+                currentFolderId,
+                curItems.map {
+                    CloudRemoteFile(
+                        it.path,
+                        it.name,
+                        it.isDirectory,
+                        it.size,
+                        parentId = currentFolderId,
+                        thumbnailUrl = it.thumbnailUrl,
+                        lastModified = it.lastModified,
+                    )
+                },
+            )
         }
     }
     LaunchedEffect(currentFolderId) {
@@ -258,7 +265,6 @@ fun <T> CloudBrowserPanel(
         searchVisible = false
         searchQuery = ""
         submittedQuery = null
-        searchFocused = false
         keyboard?.hide()
     }
     androidx.activity.compose.BackHandler(enabled = searchVisible) { closeSearch() }
@@ -306,65 +312,47 @@ fun <T> CloudBrowserPanel(
                     }
                 }
             } else {
-                // 面包屑行：路径 + 排序 + 驱动切换(阿里云盘) + 菜单
+                val searchActive = providerFeatures != null && searchVisible
+                // 顶栏（普通 / 多选 / 搜索三态平滑过渡）+ 面包屑 + 排序行
                 run {
                     BreadcrumbBar(
                         providerName = providerName,
-                        searchContent = {
-                            if (providerFeatures != null && searchVisible) {
-                                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = ::closeSearch) { Text("返回目录") }
-                                    Text("搜索网盘", style = MaterialTheme.typography.titleMedium)
-                                }
-                                OutlinedTextField(
-                                    value = searchQuery,
-                                    enabled = !batchBusy,
-                                    onValueChange = {
-                                        searchQuery = it
-                                        if (it.isBlank()) submittedQuery = null
-                                    },
-                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).onFocusChanged { searchFocused = it.isFocused },
-                                    placeholder = { Text("搜索文件及子文件夹") },
-                                    leadingIcon = { Icon(NextIcons.Search, null) },
-                                    trailingIcon = {
-                                        Row {
-                                            if (searchQuery.isNotEmpty()) {
-                                                IconButton(onClick = {
-                                                    searchQuery = ""
-                                                    submittedQuery = null
-                                                }) { Icon(NextIcons.Close, "清除搜索") }
-                                            }
-                                            TextButton(enabled = searchQuery.isNotBlank() || category != CloudSearchCategory.All, onClick = ::submitSearch) { Text("搜索") }
-                                        }
-                                    },
-                                    shape = MaterialTheme.shapes.large,
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                                )
-                                if (searchVisible) {
-                                    CloudSearchControls(
-                                        category,
-                                        onCategory = {
-                                            category = it
-                                            if (it == CloudSearchCategory.All && searchQuery.isBlank()) {
-                                                submittedQuery = null
-                                            } else if (submittedQuery != null || it != CloudSearchCategory.All) submitSearch()
-                                        },
-                                        history = history,
-                                        showHistory = submittedQuery == null,
-                                        onHistory = {
-                                            searchQuery = it
-                                            submitSearch()
-                                        },
-                                        entireDrive = entireDrive,
-                                        onScope = {
-                                            entireDrive = it
-                                            if (submittedQuery != null) submitSearch()
-                                        },
-                                    )
-                                }
-                            }
+                        searchActive = searchActive,
+                        searchBarContent = {
+                            CloudSearchInputBar(
+                                query = searchQuery,
+                                onQueryChange = {
+                                    searchQuery = it
+                                    if (it.isBlank()) submittedQuery = null
+                                },
+                                onSubmit = ::submitSearch,
+                                onClear = {
+                                    searchQuery = ""
+                                    submittedQuery = null
+                                },
+                                canSubmit = searchQuery.isNotBlank() || category != CloudSearchCategory.All,
+                                enabled = !batchBusy,
+                                onBack = ::closeSearch,
+                                autoFocus = true,
+                            )
+                        },
+                        searchFilterContent = {
+                            CloudSearchFilterBar(
+                                category = category,
+                                onCategory = {
+                                    category = it
+                                    if (it == CloudSearchCategory.All && searchQuery.isBlank()) {
+                                        submittedQuery = null
+                                    } else if (submittedQuery != null || it != CloudSearchCategory.All) {
+                                        submitSearch()
+                                    }
+                                },
+                                entireDrive = entireDrive,
+                                onScope = {
+                                    entireDrive = it
+                                    if (submittedQuery != null) submitSearch()
+                                },
+                            )
                         },
                         onSettingsClick = onSettingsClick,
                         onSearchClick = if (providerFeatures != null) {
@@ -449,79 +437,110 @@ fun <T> CloudBrowserPanel(
                     )
                 }
 
-                if (submittedQuery != null && providerFeatures != null) {
-                    Box(Modifier.weight(1f)) {
-                        CloudSearchDialog(
-                            providerFeatures,
-                            onPlayExtraFile,
-                            onDismiss = {
-                                closeSearch()
+                AnimatedContent(
+                    targetState = searchActive,
+                    modifier = Modifier.weight(1f),
+                    transitionSpec = {
+                        val enterSlide = slideInVertically(tween(220, easing = EaseOutCubic)) { if (targetState) it / 24 else -it / 24 }
+                        val exitSlide = slideOutVertically(tween(180, easing = EaseOutCubic)) { if (targetState) -it / 24 else it / 24 }
+                        (enterSlide + fadeIn(tween(200, easing = EaseOutCubic))) togetherWith (exitSlide + fadeOut(tween(140)))
+                    },
+                    label = "CloudSearchBodyTransition",
+                ) { inSearchMode ->
+                    if (inSearchMode && providerFeatures != null) {
+                        AnimatedContent(
+                            targetState = submittedQuery != null,
+                            modifier = Modifier.fillMaxSize(),
+                            transitionSpec = {
+                                fadeIn(tween(180, easing = EaseOutCubic)) togetherWith fadeOut(tween(120))
                             },
-                            embedded = true,
-                            queryRequest = submittedQuery,
-                            requestId = searchRequest,
-                            directoryCache = searchCache,
-                            categoryRequest = category,
-                            rootId = if (entireDrive) providerFeatures.rootId else currentFolderId.ifBlank { providerFeatures.rootId },
-                            rootLabel = if (entireDrive) providerName.ifBlank { "网盘" } else breadcrumbs.lastOrNull()?.let(breadcrumbLabel) ?: "当前文件夹",
-                            sessionKeyRequest = searchSession,
-                        )
-                    }
-                } else {
-                    if (navigationStack.isNotEmpty()) {
-                        // 栈式渲染 + 目录导航动画
-                        var prevStackSize by remember { mutableIntStateOf(navigationStack.size) }
-                        var stackGrowing by remember { mutableStateOf(true) }
-                        LaunchedEffect(navigationStack.size) {
-                            stackGrowing = navigationStack.size >= prevStackSize
-                            prevStackSize = navigationStack.size
-                        }
-
-                        val dirTween = tween<IntOffset>(280, easing = EaseOutCubic)
-                        val dirAlphaTween = tween<Float>(280, easing = EaseOutCubic)
-
-                        Box(modifier = Modifier.weight(1f)) {
-                            AnimatedContent(
-                                targetState = navigationStack.lastOrNull()?.key,
-                                transitionSpec = {
-                                    if (stackGrowing) {
-                                        slideInHorizontally(dirTween) { it / 4 } + fadeIn(dirAlphaTween) togetherWith
-                                            slideOutHorizontally(dirTween) { -it / 4 } + fadeOut(dirAlphaTween)
-                                    } else {
-                                        slideInHorizontally(dirTween) { -it / 4 } + fadeIn(dirAlphaTween) togetherWith
-                                            slideOutHorizontally(dirTween) { it / 4 } + fadeOut(dirAlphaTween)
-                                    }.using(SizeTransform(clip = false))
-                                },
-                                label = "DirectoryTransition",
-                            ) { targetKey ->
-                                val entry = if (targetKey != null) {
-                                    navigationStack.lastOrNull { it.key == targetKey }
-                                } else {
-                                    null
-                                }
-                                if (targetKey != null && entry != null) {
-                                    key(entry.key) {
-                                        val listState = listStateCache.getOrPut(entry.key) { rememberLazyListState() }
-                                        // 本地重排（如切换排序）后列表顺序会变，滚动位置必须回到顶部
-                                        LaunchedEffect(scrollToTopSignal) {
-                                            if (scrollToTopSignal > 0 && entry.items.isNotEmpty()) listState.scrollToItem(0)
-                                        }
-                                        DirectoryStackContent(
-                                            entry = entry,
-                                            listState = listState,
-                                            isLoadingMore = isLoadingMore,
-                                            onItemClick = { if (!batchBusy) onItemClick(it) },
-                                            selection = if (entry === navigationStack.lastOrNull()) selection else null,
-                                            onRefresh = refreshDirectory,
-                                            onLoadMore = onLoadMore,
-                                            videoProgress = videoProgress,
-                                            listBottomPadding = listBottomPadding,
-                                        )
-                                    }
-                                }
+                            label = "CloudSearchResultsOrHistory",
+                        ) { hasSubmitted ->
+                            if (hasSubmitted) {
+                                CloudSearchDialog(
+                                    providerFeatures,
+                                    onPlayExtraFile,
+                                    onDismiss = {
+                                        closeSearch()
+                                    },
+                                    embedded = true,
+                                    queryRequest = submittedQuery,
+                                    requestId = searchRequest,
+                                    directoryCache = searchCache,
+                                    categoryRequest = category,
+                                    rootId = if (entireDrive) providerFeatures.rootId else currentFolderId.ifBlank { providerFeatures.rootId },
+                                    rootLabel = if (entireDrive) providerName.ifBlank { "网盘" } else breadcrumbs.lastOrNull()?.let(breadcrumbLabel) ?: "当前文件夹",
+                                    sessionKeyRequest = searchSession,
+                                    videoProgress = videoProgress,
+                                )
+                            } else {
+                                CloudSearchHistoryPane(
+                                    history = history,
+                                    onHistory = {
+                                        searchQuery = it
+                                        submitSearch()
+                                    },
+                                    providerLabel = providerName.ifBlank { "网盘" },
+                                    bottomPadding = maxOf(24.dp, scrollBottomPadding),
+                                )
                             }
                         }
                     } else {
+                        Column(Modifier.fillMaxSize()) {
+                            if (navigationStack.isNotEmpty()) {
+                                // 栈式渲染 + 目录导航动画
+                                var prevStackSize by remember { mutableIntStateOf(navigationStack.size) }
+                                var stackGrowing by remember { mutableStateOf(true) }
+                                LaunchedEffect(navigationStack.size) {
+                                    stackGrowing = navigationStack.size >= prevStackSize
+                                    prevStackSize = navigationStack.size
+                                }
+
+                                val dirTween = tween<IntOffset>(280, easing = EaseOutCubic)
+                                val dirAlphaTween = tween<Float>(280, easing = EaseOutCubic)
+
+                                Box(modifier = Modifier.weight(1f)) {
+                                    AnimatedContent(
+                                        targetState = navigationStack.lastOrNull()?.key,
+                                        transitionSpec = {
+                                            if (stackGrowing) {
+                                                slideInHorizontally(dirTween) { it / 4 } + fadeIn(dirAlphaTween) togetherWith
+                                                    slideOutHorizontally(dirTween) { -it / 4 } + fadeOut(dirAlphaTween)
+                                            } else {
+                                                slideInHorizontally(dirTween) { -it / 4 } + fadeIn(dirAlphaTween) togetherWith
+                                                    slideOutHorizontally(dirTween) { it / 4 } + fadeOut(dirAlphaTween)
+                                            }.using(SizeTransform(clip = false))
+                                        },
+                                        label = "DirectoryTransition",
+                                    ) { targetKey ->
+                                        val entry = if (targetKey != null) {
+                                            navigationStack.lastOrNull { it.key == targetKey }
+                                        } else {
+                                            null
+                                        }
+                                        if (targetKey != null && entry != null) {
+                                            key(entry.key) {
+                                                val listState = listStateCache.getOrPut(entry.key) { rememberLazyListState() }
+                                                // 本地重排（如切换排序）后列表顺序会变，滚动位置必须回到顶部
+                                                LaunchedEffect(scrollToTopSignal) {
+                                                    if (scrollToTopSignal > 0 && entry.items.isNotEmpty()) listState.scrollToItem(0)
+                                                }
+                                                DirectoryStackContent(
+                                                    entry = entry,
+                                                    listState = listState,
+                                                    isLoadingMore = isLoadingMore,
+                                                    onItemClick = { if (!batchBusy) onItemClick(it) },
+                                                    selection = if (entry === navigationStack.lastOrNull()) selection else null,
+                                                    onRefresh = refreshDirectory,
+                                                    onLoadMore = onLoadMore,
+                                                    videoProgress = videoProgress,
+                                                    listBottomPadding = listBottomPadding,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
                         val flatListState = key(currentFolderId) { rememberLazyListState() }
                         PullToRefreshBox(
                             isRefreshing = curLoading && curItems.isNotEmpty(),
@@ -602,6 +621,8 @@ fun <T> CloudBrowserPanel(
                             onRetry = refreshDirectory,
                             modifier = Modifier.padding(bottom = errorBannerBottomPadding),
                         )
+                    }
+                        }
                     }
                 }
             }
@@ -800,10 +821,14 @@ fun <T> CloudBrowserPanel(
     }
 }
 
+private enum class CloudHeaderMode { Default, Selection, Search }
+
 @Composable
 private fun <T> BreadcrumbBar(
     providerName: String,
-    searchContent: @Composable () -> Unit,
+    searchActive: Boolean,
+    searchBarContent: @Composable () -> Unit,
+    searchFilterContent: @Composable () -> Unit,
     onSettingsClick: (() -> Unit)?,
     onSearchClick: (() -> Unit)?,
     selection: CloudBrowserSelection,
@@ -829,108 +854,126 @@ private fun <T> BreadcrumbBar(
     if (selection.count > 0) lastSelectionCount = selection.count
     var lastAllSelected by remember { mutableStateOf(false) }
     if (selection.active) lastAllSelected = selection.allSelected(items)
+    val headerMode = when {
+        selection.active -> CloudHeaderMode.Selection
+        searchActive -> CloudHeaderMode.Search
+        else -> CloudHeaderMode.Default
+    }
     Column {
         AnimatedContent(
-            targetState = selection.active,
+            targetState = headerMode,
             transitionSpec = {
-                val enterSlide = slideInVertically(tween(220, easing = EaseOutCubic)) { if (targetState) -it / 5 else it / 5 }
-                val exitSlide = slideOutVertically(tween(180, easing = EaseOutCubic)) { if (targetState) it / 5 else -it / 5 }
-                (enterSlide + fadeIn(tween(180))) togetherWith (exitSlide + fadeOut(tween(120)))
+                val enteringOverlay = targetState != CloudHeaderMode.Default
+                val enterSlide = slideInVertically(tween(220, easing = EaseOutCubic)) { if (enteringOverlay) -it / 5 else it / 5 }
+                val exitSlide = slideOutVertically(tween(180, easing = EaseOutCubic)) { if (enteringOverlay) it / 5 else -it / 5 }
+                (enterSlide + fadeIn(tween(180, easing = EaseOutCubic))) togetherWith (exitSlide + fadeOut(tween(120)))
             },
             label = "CloudHeaderTransition",
-        ) { isSelecting ->
-            if (isSelecting) {
-                val displayCount = if (selection.active && selection.count > 0) selection.count else lastSelectionCount
-                val displayAllSelected = if (selection.active) selection.allSelected(items) else lastAllSelected
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(enabled = !selection.busy, onClick = { if (selection.active) selection.clear() }) { Text("取消") }
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        Text("已选 $displayCount 个文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    }
-                    TextButton(enabled = !selection.busy, onClick = { if (selection.active) selection.toggleAll(items) }) {
-                        Text(if (displayAllSelected) "取消全选" else "全选")
+        ) { mode ->
+            when (mode) {
+                CloudHeaderMode.Selection -> {
+                    val displayCount = if (selection.active && selection.count > 0) selection.count else lastSelectionCount
+                    val displayAllSelected = if (selection.active) selection.allSelected(items) else lastAllSelected
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextButton(enabled = !selection.busy, onClick = { if (selection.active) selection.clear() }) { Text("取消") }
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                            Text("已选 $displayCount 个文件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        }
+                        TextButton(enabled = !selection.busy, onClick = { if (selection.active) selection.toggleAll(items) }) {
+                            Text(if (displayAllSelected) "取消全选" else "全选")
+                        }
                     }
                 }
-            } else {
-                Row(
-                    Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = providerName,
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (onSearchClick != null) {
-                        IconButton(enabled = !selection.busy, onClick = onSearchClick) {
-                            Icon(NextIcons.Search, "搜索文件")
+                CloudHeaderMode.Search -> {
+                    searchBarContent()
+                }
+                CloudHeaderMode.Default -> {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = providerName,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (onSearchClick != null) {
+                            IconButton(enabled = !selection.busy, onClick = onSearchClick) {
+                                Icon(NextIcons.Search, "搜索文件")
+                            }
                         }
-                    }
-                    if (onSettingsClick != null) {
-                        IconButton(enabled = !selection.busy, onClick = onSettingsClick) {
-                            Icon(NextIcons.Settings, "设置")
+                        if (onSettingsClick != null) {
+                            IconButton(enabled = !selection.busy, onClick = onSettingsClick) {
+                                Icon(NextIcons.Settings, "设置")
+                            }
                         }
-                    }
-                    if (onMenuClick != null) {
-                        Box {
-                            IconButton(onClick = onMenuClick) { Icon(NextIcons.MoreVert, "菜单") }
-                            DropdownMenu(expanded = showMenu, onDismissRequest = onMenuDismiss, content = menuContent)
+                        if (onMenuClick != null) {
+                            Box {
+                                IconButton(onClick = onMenuClick) { Icon(NextIcons.MoreVert, "菜单") }
+                                DropdownMenu(expanded = showMenu, onDismissRequest = onMenuDismiss, content = menuContent)
+                            }
                         }
                     }
                 }
             }
         }
         AnimatedVisibility(
-            visible = !selection.active,
+            visible = headerMode == CloudHeaderMode.Search,
             enter = expandVertically(tween(220, easing = EaseOutCubic), expandFrom = Alignment.Top) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = EaseOutCubic), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
         ) {
-            Column { searchContent() }
+            searchFilterContent()
         }
-        Row(
-            Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        AnimatedVisibility(
+            visible = headerMode != CloudHeaderMode.Search,
+            enter = expandVertically(tween(220, easing = EaseOutCubic), expandFrom = Alignment.Top) + fadeIn(tween(180)),
+            exit = shrinkVertically(tween(180, easing = EaseOutCubic), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
         ) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-                breadcrumbs.forEachIndexed { index, crumb ->
-                    TextButton(
-                        enabled = !selection.active,
-                        onClick = {
-                            selection.clear()
-                            onNavigateToBreadcrumb(index)
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                    ) {
-                        Text(
-                            text = breadcrumbLabel(crumb),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (index == breadcrumbs.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
+            Row(
+                Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                    breadcrumbs.forEachIndexed { index, crumb ->
+                        TextButton(
+                            enabled = !selection.active,
+                            onClick = {
+                                selection.clear()
+                                onNavigateToBreadcrumb(index)
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                        ) {
+                            Text(
+                                text = breadcrumbLabel(crumb),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (index == breadcrumbs.lastIndex) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                            )
+                        }
+                        if (index < breadcrumbs.lastIndex) Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    if (index < breadcrumbs.lastIndex) Text("/", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            }
-            if (actions != null) {
-                AnimatedVisibility(
-                    visible = !selection.active,
-                    enter = fadeIn(tween(180)) + expandHorizontally(tween(200, easing = EaseOutCubic)),
-                    exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160, easing = EaseOutCubic)),
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        actions.invoke(this)
+                if (actions != null) {
+                    AnimatedVisibility(
+                        visible = !selection.active,
+                        enter = fadeIn(tween(180)) + expandHorizontally(tween(200, easing = EaseOutCubic)),
+                        exit = fadeOut(tween(120)) + shrinkHorizontally(tween(160, easing = EaseOutCubic)),
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            actions.invoke(this)
+                        }
                     }
                 }
             }
         }
         AnimatedVisibility(
-            visible = !selection.active,
+            visible = headerMode == CloudHeaderMode.Default,
             enter = expandVertically(tween(220, easing = EaseOutCubic), expandFrom = Alignment.Top) + fadeIn(tween(180)),
             exit = shrinkVertically(tween(180, easing = EaseOutCubic), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
         ) {
@@ -1064,22 +1107,28 @@ private fun DirectoryStackContent(
     }
 }
 
+/** 所有网盘目录列表与搜索结果共用的文件项样式，保持图标、缩略图、字幕与主题完全一致。 */
 @Composable
-private fun ItemCard(
+internal fun ItemCard(
     item: WebDavResource,
     playbackLabel: String? = null,
     selection: CloudBrowserSelection? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    subtitleExtra: (@Composable RowScope.() -> Unit)? = null,
+    subtitleFooter: (@Composable () -> Unit)? = null,
+    trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
     val selected = selection?.contains(item) == true
+    val colors = com.fluxplayer.app.core.ui.theme.FluxTheme.colorScheme
     val rowBgColor by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surface,
+        targetValue = if (selected) colors.primaryContainer.copy(alpha = 0.45f) else colors.surface,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "ItemSelectionBg",
     )
     val checkboxTint by animateColorAsState(
-        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        targetValue = if (selected) colors.primary else colors.outlineVariant,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "ItemCheckboxTint",
     )
@@ -1089,7 +1138,7 @@ private fun ItemCard(
                 .fillMaxWidth()
                 .background(rowBgColor)
                 .combinedClickable(
-                    enabled = selection?.busy != true,
+                    enabled = enabled && selection?.busy != true,
                     onClick = { if (selection?.active == true) selection.toggle(item) else onClick() },
                     onLongClick = selection?.let { state -> { state.select(item) } },
                     onLongClickLabel = "选择文件或文件夹",
@@ -1105,33 +1154,43 @@ private fun ItemCard(
                     text = item.name,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val subtitle = remember(item) { buildItemSubtitle(item) }
-                if (subtitle.isNotBlank() || playbackLabel != null) {
+                if (subtitle.isNotBlank() || playbackLabel != null || subtitleExtra != null) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (subtitle.isNotBlank()) {
                             Text(
                                 text = subtitle,
-                                modifier = Modifier.weight(1f),
+                                modifier = if (subtitleExtra == null) Modifier.weight(1f) else Modifier,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        }
+                        if (subtitleExtra != null) {
+                            subtitleExtra()
                         }
                         if (playbackLabel != null) {
                             Text(
                                 text = playbackLabel,
                                 modifier = Modifier.padding(start = 8.dp),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = colors.primary,
                                 maxLines = 1,
                             )
                         }
                     }
                 }
+                if (subtitleFooter != null) {
+                    subtitleFooter()
+                }
+            }
+            if (trailingContent != null) {
+                trailingContent()
             }
             if (selection != null) {
                 IconToggleButton(
@@ -1151,7 +1210,7 @@ private fun ItemCard(
         }
         HorizontalDivider(
             modifier = Modifier.padding(start = 68.dp, end = 16.dp),
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f),
+            color = com.fluxplayer.app.core.ui.theme.sectionDivider().copy(alpha = 0.55f),
         )
     }
 }
