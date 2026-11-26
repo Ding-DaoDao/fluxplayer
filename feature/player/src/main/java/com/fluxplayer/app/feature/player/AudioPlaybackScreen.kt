@@ -54,7 +54,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -85,6 +84,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import coil3.compose.AsyncImage
 import com.fluxplayer.app.core.ui.cache.rememberBookCoverImageLoader
@@ -220,7 +220,7 @@ fun AudioPlaybackScreen(
     LaunchedEffect(player.playbackParameters) { currentSpeed = player.playbackParameters.speed }
 
     // ── 定时关闭（状态由 AudioSleepTimer 单例持有、Service 驱动倒计时，Activity 重建不丢） ──
-    val localSleepState by AudioSleepTimer.state.collectAsState()
+    val localSleepState by AudioSleepTimer.state.collectAsStateWithLifecycle()
     val sleepTimerState = sleepState ?: localSleepState
     val sleepRemaining = sleepTimerState.remainingSeconds
     val sleepEpisodes = sleepTimerState.remainingEpisodes

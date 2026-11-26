@@ -1,0 +1,18 @@
+# Baseline Profile (hand-written wildcard rules; replace with Macrobenchmark-generated profile later)
+# AndroidX (Compose / Material3 / Navigation / Lifecycle) already ships official AAR baseline profiles,
+# so only FluxPlayer's own startup and hot runtime paths are listed here.
+
+# Cold-startup path (Hot + Startup + Post-startup)
+HSPLcom/fluxplayer/app/*->**(**)**
+HSPLcom/fluxplayer/app/navigation/**->**(**)**
+HSPLcom/fluxplayer/app/core/ui/**->**(**)**
+HSPLcom/fluxplayer/app/feature/videopicker/**->**(**)**
+Lcom/fluxplayer/app/*;
+Lcom/fluxplayer/app/navigation/**;
+Lcom/fluxplayer/app/core/ui/**;
+Lcom/fluxplayer/app/feature/videopicker/**;
+
+# Secondary feature hot paths (Hot + Post-startup only, kept out of cold-startup DEX layout)
+HPLcom/fluxplayer/app/feature/player/**->**(**)**
+HPLcom/fluxplayer/app/feature/tingshu/**->**(**)**
+HPLcom/fluxplayer/app/feature/settings/**->**(**)**

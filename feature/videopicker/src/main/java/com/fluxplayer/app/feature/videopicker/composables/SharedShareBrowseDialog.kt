@@ -164,7 +164,7 @@ fun <T> SharedShareBrowseDialog(
                     }
                     else -> {
                         LazyColumn(modifier = Modifier.weight(1f)) {
-                            itemsIndexed(items) { index, item ->
+                            itemsIndexed(items, key = { _, item -> item.path }) { index, item ->
                                 val isSelected = index in selectedIndices
                                 Card(
                                     onClick = {
@@ -330,7 +330,7 @@ fun <T> SharedShareTargetPickerDialog(
                     }
                 } else {
                     LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                        itemsIndexed(folders) { _, folder ->
+                        itemsIndexed(folders, key = { _, folder -> folder.path }) { _, folder ->
                             TextButton(
                                 onClick = { onNavigateToFolder(folder.path, folder.name) },
                                 modifier = Modifier.fillMaxWidth(),

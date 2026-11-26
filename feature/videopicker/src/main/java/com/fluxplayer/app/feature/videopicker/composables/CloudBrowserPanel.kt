@@ -58,7 +58,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -82,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.data.cloud.CloudDirectorySearchCache
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
@@ -172,8 +172,8 @@ fun <T> CloudBrowserPanel(
     val curLoading = topEntry?.isLoading ?: isLoading
     val curError = topEntry?.error ?: error
     var showAccounts by remember { mutableStateOf(false) }
-    val recoveryRequired by com.fluxplayer.app.core.data.cloud.CloudAccountStore.recoveryRequired.collectAsState()
-    val accountRevisions by com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.collectAsState()
+    val recoveryRequired by com.fluxplayer.app.core.data.cloud.CloudAccountStore.recoveryRequired.collectAsStateWithLifecycle()
+    val accountRevisions by com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.collectAsStateWithLifecycle()
     val initialRevision = remember(cloudProviderKey) { accountRevisions[cloudProviderKey] ?: 0L }
     val revision = accountRevisions[cloudProviderKey] ?: 0L
     LaunchedEffect(revision, cloudProviderKey) {

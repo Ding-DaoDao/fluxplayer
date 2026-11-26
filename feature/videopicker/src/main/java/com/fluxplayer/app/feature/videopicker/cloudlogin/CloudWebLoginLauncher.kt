@@ -14,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.data.cloud.CloudAccountStore
 import com.fluxplayer.app.feature.videopicker.composables.CloudLoginNavigation
@@ -25,7 +26,7 @@ class CloudLoginLaunchState { internal var autoOpened by mutableStateOf(false) }
 
 @Composable
 fun rememberCloudLoginLaunchState(provider: String): CloudLoginLaunchState {
-    val revisions by CloudAccountStore.revisions.collectAsState()
+    val revisions by CloudAccountStore.revisions.collectAsStateWithLifecycle()
     val account = CloudAccountIdentity.active(provider)
     return remember(provider, account, revisions[provider]) { CloudLoginLaunchState() }
 }

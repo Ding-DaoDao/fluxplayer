@@ -158,6 +158,7 @@ dependencies {
 
     implementation(libs.google.android.material)
     implementation(libs.androidx.core.splashscreen)
+    implementation(libs.androidx.profileinstaller)
 
     implementation(libs.coil.compose)
 

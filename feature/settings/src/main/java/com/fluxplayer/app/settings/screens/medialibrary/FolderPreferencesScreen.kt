@@ -70,7 +70,7 @@ private fun FolderPreferencesContent(
                     contentPadding = innerPadding + PaddingValues(horizontal = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap),
                 ) {
-                    itemsIndexed(uiState.foldersDataState.value) { index, folder ->
+                    itemsIndexed(uiState.foldersDataState.value, key = { _, folder -> folder.path }) { index, folder ->
                         SelectablePreference(
                             title = folder.name,
                             description = folder.path,

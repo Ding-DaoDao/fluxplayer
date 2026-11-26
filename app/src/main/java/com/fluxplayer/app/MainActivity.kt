@@ -30,7 +30,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +44,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
@@ -295,7 +295,7 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 启动时如果检测到 WebDAV 上有新备份，在应用内直接提示，而不是等用户进入设置页。
-                    val backupConfig by backupManager.backupConfig.collectAsState(initial = BackupWebDavConfig())
+                    val backupConfig by backupManager.backupConfig.collectAsStateWithLifecycle(initialValue = BackupWebDavConfig())
                     var showNewBackupDialog by rememberSaveable { mutableStateOf(false) }
                     var showRemoteRestore by rememberSaveable { mutableStateOf(false) }
                     val backupDialogScope = rememberCoroutineScope()
