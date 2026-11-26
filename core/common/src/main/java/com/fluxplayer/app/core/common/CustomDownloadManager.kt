@@ -9,14 +9,13 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
 /** 下载任务独立取消，文件完整接收后才发布到目标目录。 */
 @Singleton
 class CustomDownloadManager @Inject constructor() {
-    private val client = OkHttpClient.Builder()
+    private val client = SharedHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(30, TimeUnit.SECONDS)
         .build()

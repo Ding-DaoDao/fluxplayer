@@ -1,4 +1,12 @@
+import java.util.Properties
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+val releaseKeystorePropsFile = rootProject.file("keystore.properties")
+val releaseKeystoreProps = Properties().apply {
+    if (releaseKeystorePropsFile.isFile) {
+        releaseKeystorePropsFile.inputStream().use(::load)
+    }
+}
 
 plugins {
     alias(libs.plugins.androidApplication)
@@ -33,10 +41,39 @@ android {
         targetCompatibility = JavaVersion.toVersion(libs.versions.android.jvm.get().toInt())
     }
 
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("${project.rootDir}/app/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
+
+        val storePath = releaseKeystoreProps.getProperty("storeFile")
+            ?: releaseKeystoreProps.getProperty("keystore")
+        val storePass = releaseKeystoreProps.getProperty("storePassword")
+            ?: releaseKeystoreProps.getProperty("keystorePassword")
+        val alias = releaseKeystoreProps.getProperty("keyAlias")
+            ?: releaseKeystoreProps.getProperty("alias")
+        val keyPass = releaseKeystoreProps.getProperty("keyPassword") ?: storePass
+        if (!storePath.isNullOrBlank() && !storePass.isNullOrBlank() && !alias.isNullOrBlank() && !keyPass.isNullOrBlank()) {
+            val resolvedStore = file(storePath).let { if (it.isAbsolute) it else rootProject.file(storePath) }
+            if (resolvedStore.isFile) {
+                create("release") {
+                    storeFile = resolvedStore
+                    storePassword = storePass
+                    keyAlias = alias
+                    keyPassword = keyPass
+                }
+            }
+        }
+    }
+
     buildTypes {
         getByName("release") {
             isMinifyEnabled = true
             isShrinkResources = true
+            signingConfigs.findByName("release")?.let { signingConfig = it }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -64,15 +101,6 @@ android {
         }
     }
 
-    signingConfigs {
-        getByName("debug") {
-            storeFile = file("${project.rootDir}/app/debug.keystore")
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
-        }
-    }
-
     splits {
         abi {
             //noinspection WrongGradleMethod
@@ -88,6 +116,8 @@ android {
     packaging {
         resources {
             excludes.add("/META-INF/{AL2.0,LGPL2.1}")
+            // 排除 BouncyCastle 后量子算法大体积查找表（约 1.1 MB），应用未用到 PQC。
+            excludes.add("/org/bouncycastle/pqc/**")
         }
         jniLibs {
             useLegacyPackaging = true

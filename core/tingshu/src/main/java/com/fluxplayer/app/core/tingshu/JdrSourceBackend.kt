@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.tingshu
 import android.content.Context
 import android.net.Uri
 import android.util.Log
+import com.fluxplayer.app.core.common.SharedHttpClient
 import com.github.eprendre.tingshu.utils.Book
 import com.github.eprendre.tingshu.utils.Episode
 import java.security.SecureRandom
@@ -65,7 +66,7 @@ internal class JdrSourceBackend(private val context: Context) {
     private val idleCoverEngines = mutableListOf<Pair<String, JsSourceEngine>>()
     private val freshCoverRequests = mutableSetOf<Pair<String, String>>()
     private var coverRevision = 0L
-    private val client by lazy { OkHttpClient() }
+    private val client get() = SharedHttpClient.base
     private val mutex = Mutex()
 
     fun handles(id: String): Boolean = id.startsWith("jdr:")

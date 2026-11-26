@@ -27,12 +27,17 @@ object McpServerManager {
     private var server: McpHttpServer? = null
     private val networkAccess = McpNetworkAccess()
     private var preferences: SharedPreferences? = null
-    var toolExecutor: McpToolExecutor = McpPlaybackRegistry
-        private set
+    private var toolExecutorProvider: () -> McpToolExecutor = { McpPlaybackRegistry }
+    val toolExecutor: McpToolExecutor
+        get() = toolExecutorProvider()
 
     fun configure(executor: McpToolExecutor, context: Context) {
+        configure({ executor }, context)
+    }
+
+    fun configure(executorProvider: () -> McpToolExecutor, context: Context) {
         check(server == null) { "请先关闭连接" }
-        toolExecutor = executor
+        toolExecutorProvider = executorProvider
         preferences = context.applicationContext.getSharedPreferences("mcp_settings", Context.MODE_PRIVATE)
         networkAccess.lanEnabled = preferences?.getBoolean("allow_lan", false) == true
         mutableState.value = mutableState.value.copy(lan = networkAccess.lanEnabled)

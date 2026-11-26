@@ -54,7 +54,7 @@
 -keep class com.fluxplayer.app.feature.videopicker.openlist.** { *; }
 -keep class com.fluxplayer.app.feature.videopicker.settings.** { *; }
 
-# ===== OkHttp / Okio（R8 激进优化可能破坏） =====
+# ===== OkHttp / Okio（外置听书 JAR 书源在运行时直接调用宿主 okhttp3 API，发布包必须完整保留） =====
 -dontwarn okhttp3.**
 -dontwarn okio.**
 -keep class okhttp3.** { *; }

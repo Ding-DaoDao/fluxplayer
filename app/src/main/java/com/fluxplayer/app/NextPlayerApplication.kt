@@ -16,10 +16,12 @@ import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.core.tingshu.ListeningAudioPreferencesProvider
 import com.fluxplayer.app.crash.CrashActivity
 import com.fluxplayer.app.crash.GlobalExceptionHandler
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -28,36 +30,36 @@ import kotlinx.coroutines.launch
 class NextPlayerApplication : Application(), SingletonImageLoader.Factory, ListeningAudioPreferencesProvider {
 
     override val listeningRequireAudioFocus: Flow<Boolean>
-        get() = preferencesRepository.persistedPlayerPreferences.map { it.requireAudioFocus }
+        get() = preferencesRepository.get().persistedPlayerPreferences.map { it.requireAudioFocus }
 
     override val listeningPauseOnHeadsetDisconnect: Flow<Boolean>
-        get() = preferencesRepository.persistedPlayerPreferences.map { it.pauseOnHeadsetDisconnect }
+        get() = preferencesRepository.get().persistedPlayerPreferences.map { it.pauseOnHeadsetDisconnect }
 
     @Inject
-    lateinit var preferencesRepository: PreferencesRepository
+    lateinit var preferencesRepository: Lazy<PreferencesRepository>
 
     @Inject
-    lateinit var imageLoader: ImageLoader
+    lateinit var imageLoader: Lazy<ImageLoader>
 
     @Inject
     @ApplicationScope
     lateinit var applicationScope: CoroutineScope
 
     @Inject
-    lateinit var autoBackupHelper: AutoBackupHelper
+    lateinit var autoBackupHelper: Lazy<AutoBackupHelper>
 
     @Inject
-    lateinit var mediaRepository: MediaRepository
+    lateinit var mediaRepository: Lazy<MediaRepository>
 
     @Inject
-    lateinit var mcpExecutor: com.fluxplayer.app.mcp.AppMcpExecutor
+    lateinit var mcpExecutor: Lazy<com.fluxplayer.app.mcp.AppMcpExecutor>
 
     lateinit var openListManager: OpenListManager
         private set
 
     override fun onCreate() {
         super.onCreate()
-        com.fluxplayer.app.core.mcp.McpServerManager.configure(mcpExecutor, this)
+        com.fluxplayer.app.core.mcp.McpServerManager.configure({ mcpExecutor.get() }, this)
 
         C189AuthProvider.initialize(this)
         registerActivityLifecycleCallbacks(C189SessionKeeper(applicationScope))
@@ -73,22 +75,24 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
 
         Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))
 
-        // 「打开应用后备份一次」的时机：进程启动即触发，间隔由备份设置控制
-        applicationScope.launch(Dispatchers.IO) {
-            autoBackupHelper.performAutoBackup(onLaunch = true)
-        }
-
         // 预热听书仓库（书源元数据、JAR/JDR 装载与最近收听历史），避免首次切到听书页才开始初始化
         applicationScope.launch(Dispatchers.IO) {
             com.fluxplayer.app.core.tingshu.TingshuRepository.get(this@NextPlayerApplication)
         }
 
-        // 清理超过 30 天未播放的 media_state 记录
+        // 「打开应用后备份一次」错峰 3 秒执行，避免与首帧渲染和媒体库同步争抢 IO
         applicationScope.launch(Dispatchers.IO) {
+            delay(3_000L)
+            autoBackupHelper.get().performAutoBackup(onLaunch = true)
+        }
+
+        // 清理超过 30 天未播放的 media_state 记录（低优先级，延后 5 秒执行）
+        applicationScope.launch(Dispatchers.IO) {
+            delay(5_000L)
             val thirtyDaysMs = 30L * 24 * 60 * 60 * 1000
-            mediaRepository.deleteStaleState(System.currentTimeMillis() - thirtyDaysMs)
+            mediaRepository.get().deleteStaleState(System.currentTimeMillis() - thirtyDaysMs)
         }
     }
 
-    override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader
+    override fun newImageLoader(context: PlatformContext): ImageLoader = imageLoader.get()
 }

@@ -68,12 +68,10 @@ object ImageLoaderModule {
                     .strongReferencesEnabled(true)
                     .build()
             }
-            // 封面加载埋点：此前 placeholder/error/fallback 三态同图且零日志，
-            // 导致「加载中/加载失败/本来没封面」在界面上无法区分，线上也无法定位失败原因。
-            .eventListener(
+            // 封面加载埋点：使用 factory 确保每次请求拥有独立 EventListener，避免并发覆盖 startAt；
+            // Release 下仅输出慢加载与错误日志，减少高频封面加载的日志与 Uri.parse 开销。
+            .eventListenerFactory {
                 object : EventListener() {
-                    // EventListener 实例每次请求都新建（ImageLoader 会缓存它），
-                    // 用起始时间戳测总耗时，区分是网络慢还是磁盘/解码慢。
                     private var startAt = 0L
 
                     override fun onStart(request: ImageRequest) {
@@ -82,9 +80,11 @@ object ImageLoaderModule {
 
                     override fun onSuccess(request: ImageRequest, result: SuccessResult) {
                         val ms = (System.nanoTime() - startAt) / 1_000_000
-                        val host = hostOf(request)
-                        val line = "封面OK ${ms}ms source=${result.dataSource} host=$host"
-                        if (ms >= SLOW_REQUEST_MS) Log.w(TAG, line) else Log.d(TAG, line)
+                        if (ms >= SLOW_REQUEST_MS) {
+                            Log.w(TAG, "封面OK ${ms}ms source=${result.dataSource} host=${hostOf(request)}")
+                        } else if (BuildConfig.DEBUG) {
+                            Log.d(TAG, "封面OK ${ms}ms source=${result.dataSource} host=${hostOf(request)}")
+                        }
                     }
 
                     override fun onError(request: ImageRequest, result: ErrorResult) {
@@ -92,8 +92,8 @@ object ImageLoaderModule {
                         val reason = if (t is java.io.IOException) "网络错误 ${t.message}" else "${t::class.java.simpleName} ${t.message}"
                         Log.w(TAG, "封面失败 host=${hostOf(request)} reason=$reason")
                     }
-                },
-            )
+                }
+            }
             .crossfade(true)
             .build()
     }

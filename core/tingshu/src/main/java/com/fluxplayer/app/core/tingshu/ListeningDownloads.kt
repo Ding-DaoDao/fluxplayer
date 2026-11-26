@@ -3,13 +3,13 @@ package com.fluxplayer.app.core.tingshu
 import android.app.DownloadManager
 import android.content.Context
 import android.net.Uri
+import com.fluxplayer.app.core.common.SharedHttpClient
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import org.json.JSONObject
 
 data class ListeningDownload(val status: Int, val downloaded: Long, val size: Long, val reason: Int = 0)
@@ -19,7 +19,7 @@ class ListeningDownloads(context: Context) {
     private val app = context.applicationContext
     private val manager = app.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val prefs = app.getSharedPreferences("listening_downloads", Context.MODE_PRIVATE)
-    private val client = OkHttpClient.Builder().connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS).readTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
+    private val client = SharedHttpClient.newBuilder().connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS).readTimeout(20, java.util.concurrent.TimeUnit.SECONDS).build()
     private val directory = File(app.getExternalFilesDir(null) ?: app.filesDir, "listening_audio").apply { mkdirs() }
     var limitBytes: Long
         get() = prefs.getLong("limit", 2L * 1024 * 1024 * 1024)

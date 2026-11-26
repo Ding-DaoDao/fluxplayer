@@ -2,6 +2,7 @@ package com.fluxplayer.app.core.data.danmaku
 
 import android.util.Base64
 import android.util.Log
+import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
@@ -34,7 +35,7 @@ class DanmakuApiClient(
     companion object {
         private const val TAG = "DanmakuApiClient"
 
-        private val DEFAULT_CLIENT = OkHttpClient.Builder()
+        private val DEFAULT_CLIENT = SharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

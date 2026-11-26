@@ -6,6 +6,7 @@ import android.net.Uri
 import android.util.Base64
 import coil3.disk.DiskCache
 import coil3.disk.directory
+import com.fluxplayer.app.core.common.SharedHttpClient
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -15,7 +16,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okio.buffer
 import org.json.JSONObject
@@ -36,7 +36,7 @@ object ListeningCoverStore {
     private var cache: DiskCache? = null
     private val revisions = MutableStateFlow(0L)
     val revision = revisions.asStateFlow()
-    private val client = OkHttpClient.Builder().callTimeout(25, TimeUnit.SECONDS).build()
+    private val client = SharedHttpClient.newBuilder().callTimeout(25, TimeUnit.SECONDS).build()
 
     @Synchronized
     fun configuredLimit(context: Context) = (

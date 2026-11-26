@@ -1,6 +1,7 @@
 package com.fluxplayer.app.core.data.danmaku
 
 import android.util.Log
+import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
 import kotlinx.coroutines.Dispatchers
@@ -17,7 +18,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class TencentDanmakuFetcher(
-    private val client: OkHttpClient = OkHttpClient.Builder()
+    private val client: OkHttpClient = SharedHttpClient.newBuilder()
         .connectTimeout(15L, TimeUnit.SECONDS)
         .readTimeout(30L, TimeUnit.SECONDS)
         .build()

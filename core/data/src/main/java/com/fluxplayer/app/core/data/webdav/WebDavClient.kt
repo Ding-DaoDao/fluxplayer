@@ -2,6 +2,7 @@ package com.fluxplayer.app.core.data.webdav
 
 import android.net.Uri
 import android.util.Log
+import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.WebDavResource
 import java.io.IOException
 import java.io.StringReader
@@ -32,7 +33,7 @@ class WebDavClient(
     companion object {
         private const val TAG = "WebDavClient"
 
-        private val DEFAULT_CLIENT = OkHttpClient.Builder()
+        private val DEFAULT_CLIENT = SharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)

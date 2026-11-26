@@ -1,6 +1,7 @@
 package com.fluxplayer.app.core.data.openlist
 
 import android.util.Log
+import com.fluxplayer.app.core.common.SharedHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -25,7 +26,7 @@ class OpenListApiClient(
     companion object {
         private const val TAG = "OpenListApiClient"
 
-        private val DEFAULT_CLIENT = OkHttpClient.Builder()
+        private val DEFAULT_CLIENT = SharedHttpClient.newBuilder()
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(10, TimeUnit.SECONDS)
             .writeTimeout(10, TimeUnit.SECONDS)
