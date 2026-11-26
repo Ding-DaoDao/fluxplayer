@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -561,7 +562,10 @@ private fun SearchResultList(
         }
     } else {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(animeList) { anime ->
+            itemsIndexed(
+                items = animeList,
+                key = { index, anime -> "${anime.animeId}:${anime.url.orEmpty()}:$index" },
+            ) { _, anime ->
                 AnimeItem(anime = anime, onClick = { onSelectAnime(anime) })
             }
         }
@@ -630,7 +634,10 @@ private fun EpisodeSelectionList(
         }
     } else {
         LazyColumn(modifier = Modifier.fillMaxSize()) {
-            items(episodes) { episode ->
+            itemsIndexed(
+                items = episodes,
+                key = { index, episode -> "${episode.episodeId}:${episode.url.orEmpty()}:$index" },
+            ) { _, episode ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

@@ -8,20 +8,22 @@ import coil3.ImageLoader
 import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.ErrorResult
 import coil3.request.ImageRequest
 import coil3.request.SuccessResult
 import coil3.request.crossfade
+import com.fluxplayer.app.core.common.SharedHttpClient
+import com.fluxplayer.app.core.data.repository.PreferencesRepository
+import com.fluxplayer.app.core.model.ThumbnailGenerationStrategy
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
-import com.fluxplayer.app.core.data.repository.PreferencesRepository
-import com.fluxplayer.app.core.model.ThumbnailGenerationStrategy
-import okio.FileSystem
 import javax.inject.Singleton
+import okio.FileSystem
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -37,6 +39,8 @@ object ImageLoaderModule {
     ): ImageLoader {
         return ImageLoader.Builder(context)
             .components {
+                // 复用全应用共享 OkHttp 连接池与线程池，避免 Coil 再建一套独立连接池。
+                add(OkHttpNetworkFetcherFactory(callFactory = { SharedHttpClient.base }))
                 add(
                     VideoThumbnailDecoder.Factory(
                         thumbnailStrategy = {

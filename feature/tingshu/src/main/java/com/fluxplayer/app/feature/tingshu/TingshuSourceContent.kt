@@ -184,7 +184,7 @@ fun TingshuSourceContent(
         val listState = rememberLazyListState()
         // 展示层立即重排；网盘请求同步排序规则，翻页追加的数据也一起参与排序
         val visibleBooks = remember(state.books, state.sortMode) {
-            state.books.sortedForDisplay(state.sortMode)
+            state.books.distinctBy { it.bookUrl }.sortedForDisplay(state.sortMode)
         }
         // 换目录、换分类、换关键词、切排序或切视图都回到顶部：重排后停在中间会像「没生效」
         LaunchedEffect(state.searchKeyword, state.directoryId, state.currentCategoryUrl, state.sortMode, state.viewMode) { listState.scrollToItem(0) }
@@ -263,7 +263,7 @@ fun TingshuSourceContent(
                         }
                     }
                 } else {
-                    items(visibleBooks) { book ->
+                    items(visibleBooks, key = { book -> "book-${book.bookUrl}" }) { book ->
                         AudiobookBookCard(
                             book = AudioBook(book.title, book.bookUrl, null, 0, emptyList()),
                             coverModel = rememberSourceCover(state.source!!.id, book.coverUrl, viewModel.repository),

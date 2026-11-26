@@ -181,11 +181,14 @@ private fun ThumbnailView(
         )
 
         // Thumbnail image
-        AsyncImage(
-            model = ImageRequest.Builder(context)
+        val request = remember(context, mediaItem.mediaId) {
+            ImageRequest.Builder(context)
                 .data(mediaItem.mediaId)
                 .crossfade(true)
-                .build(),
+                .build()
+        }
+        AsyncImage(
+            model = request,
             contentDescription = null,
             alignment = Alignment.Center,
             contentScale = ContentScale.Crop,

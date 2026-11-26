@@ -264,17 +264,20 @@ fun AudioPlaybackScreen(
 
     // ── 定时保存播放进度（本地进度每 5 秒刷新，落盘节流到每 20 秒） ──
     // 落盘写的是全量 preferences map，高频写放大明显；切章与退出另有即时保存兜底
+    val chapterIndexByPath = remember(chapterPaths) {
+        chapterPaths.withIndex().associate { it.value to it.index }
+    }
     var localProgress by remember { mutableStateOf(chapterProgress) }
-    LaunchedEffect(mediaState.isPlaying, currentChapterIndex) {
+    LaunchedEffect(mediaState.isPlaying, currentChapterIndex, chapterIndexByPath) {
         if (onSelectChapter != null) return@LaunchedEffect
         if (!mediaState.isPlaying) return@LaunchedEffect
         var tick = 0
         while (true) {
             delay(5000)
             val mediaId = player.currentMediaItem?.mediaId
-            // 如 mediaId 如 chapterPaths 中反查真实章节索引，兜底 currentMediaItemIndex
-            val idx = if (mediaId != null && chapterPaths.isNotEmpty()) {
-                chapterPaths.indexOf(mediaId).coerceAtLeast(0)
+            // 如 mediaId 在 chapterPaths 中反查真实章节索引，兜底 currentMediaItemIndex
+            val idx = if (mediaId != null && chapterIndexByPath.isNotEmpty()) {
+                (chapterIndexByPath[mediaId] ?: player.currentMediaItemIndex).coerceAtLeast(0)
             } else {
                 player.currentMediaItemIndex.coerceAtLeast(0)
             }

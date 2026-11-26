@@ -74,65 +74,125 @@ class VideoThumbnailDecoder(
 
             if (cacheIsSufficient) {
                 val dstSize = computeDstSize(cachedWidth, cachedHeight)
-                val sampledBitmap = file.inputStream().use { BitmapFactory.decodeStream(it) }
-                val normalizedBitmap = normalizeBitmap(
-                    inBitmap = sampledBitmap,
-                    srcWidth = cachedWidth,
-                    srcHeight = cachedHeight,
-                    dstSize = dstSize,
-                )
-                return DecodeResult(
-                    image = normalizedBitmap.toDrawable(options.context.resources).asImage(),
-                    isSampled = DecodeUtils.computeSizeMultiplier(
+                val decodeOpts = BitmapFactory.Options().apply {
+                    inSampleSize = calculateInSampleSize(
                         srcWidth = cachedWidth,
                         srcHeight = cachedHeight,
-                        dstWidth = normalizedBitmap.width,
-                        dstHeight = normalizedBitmap.height,
-                        scale = options.scale,
-                        maxSize = options.maxBitmapSize,
-                    ) < 1.0,
-                )
+                        dstWidth = dstSize.width.pxOrElse { cachedWidth },
+                        dstHeight = dstSize.height.pxOrElse { cachedHeight },
+                    )
+                }
+                val sampledBitmap = file.inputStream().use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+                if (sampledBitmap != null) {
+                    val normalizedBitmap = normalizeBitmap(
+                        inBitmap = sampledBitmap,
+                        srcWidth = sampledBitmap.width,
+                        srcHeight = sampledBitmap.height,
+                        dstSize = dstSize,
+                    )
+                    return DecodeResult(
+                        image = normalizedBitmap.toDrawable(options.context.resources).asImage(),
+                        isSampled = DecodeUtils.computeSizeMultiplier(
+                            srcWidth = cachedWidth,
+                            srcHeight = cachedHeight,
+                            dstWidth = normalizedBitmap.width,
+                            dstHeight = normalizedBitmap.height,
+                            scale = options.scale,
+                            maxSize = options.maxBitmapSize,
+                        ) < 1.0,
+                    )
+                }
             }
         }
 
-        // Cache miss OR cache insufficient: decode fresh thumbnail
+        // Cache miss OR cache insufficient: 优先原生 MediaMetadataRetriever，仅失败时再懒加载 FFmpeg 兜底，
+        // 避免绝大多数普通视频白白初始化一遍 FFmpeg 解复用器。
         val rawBitmap = MediaMetadataRetriever().use { nativeRetriever ->
-            MediaThumbnailRetriever().use { ffmpegRetriever ->
-                nativeRetriever.setDataSource(source)
-                ffmpegRetriever.setDataSource(source)
+            var lazyFfmpeg: MediaThumbnailRetriever? = null
+            fun ffmpeg(): MediaThumbnailRetriever? = lazyFfmpeg ?: runCatching {
+                MediaThumbnailRetriever().also {
+                    it.setDataSource(source)
+                    lazyFfmpeg = it
+                }
+            }.getOrNull()
 
-                // First, try to get embedded picture (album art/metadata thumbnail)
-                val embeddedPicture = nativeRetriever.embeddedPicture ?: ffmpegRetriever.getEmbeddedPicture()
-                val embeddedPictureBitmap = embeddedPicture?.let { pictureBytes ->
-                    BitmapFactory.decodeByteArray(pictureBytes, 0, pictureBytes.size)
+            try {
+                val nativeReady = runCatching { nativeRetriever.setDataSource(source) }.isSuccess
+
+                // 1. 原生内嵌封面优先（按目标尺寸降采样，防止内嵌大图引发高内存峰值）
+                if (nativeReady) {
+                    val nativePicture = runCatching { nativeRetriever.embeddedPicture }.getOrNull()
+                    val nativePictureBitmap = nativePicture?.let(::decodeSampledByteArray)
+                    if (nativePictureBitmap != null) return@use nativePictureBitmap
                 }
 
-                if (embeddedPictureBitmap != null) return@use embeddedPictureBitmap
+                // 2. 原生按策略取帧；仅原生取不到有效帧时才懒初始化 FFmpeg 兜底
+                val videoDuration = if (nativeReady) {
+                    runCatching {
+                        nativeRetriever
+                            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                            ?.toLongOrNull()
+                    }.getOrNull() ?: 0L
+                } else {
+                    0L
+                }
 
-                val videoDuration = nativeRetriever
-                    .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
-                    ?.toLongOrNull() ?: 0L
+                val nativeFrame = if (nativeReady) {
+                    when (strategy) {
+                        is ThumbnailStrategy.FirstFrame -> {
+                            runCatching { nativeRetriever.getFrameAtTime(0) }.getOrNull()
+                        }
 
-                return@use when (strategy) {
-                    is ThumbnailStrategy.FirstFrame -> {
-                        nativeRetriever.getFrameAtTime(0) ?: ffmpegRetriever.getFrameAtTime(0)
-                    }
-
-                    is ThumbnailStrategy.FrameAtPercentage -> {
-                        val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
-                        nativeRetriever.getFrameAtTime(timeUs) ?: ffmpegRetriever.getFrameAtTime(timeUs)
-                    }
-
-                    is ThumbnailStrategy.Hybrid -> {
-                        val firstFrame = nativeRetriever.getFrameAtTime(0)
-                        if (firstFrame == null || isSolidColor(firstFrame)) {
+                        is ThumbnailStrategy.FrameAtPercentage -> {
                             val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
-                            nativeRetriever.getFrameAtTime(timeUs) ?: ffmpegRetriever.getFrameAtTime(timeUs)
-                        } else {
-                            firstFrame
+                            runCatching { nativeRetriever.getFrameAtTime(timeUs) }.getOrNull()
+                        }
+
+                        is ThumbnailStrategy.Hybrid -> {
+                            val firstFrame = runCatching { nativeRetriever.getFrameAtTime(0) }.getOrNull()
+                            if (firstFrame == null || isSolidColor(firstFrame)) {
+                                firstFrame?.recycle()
+                                val timeUs = (videoDuration * strategy.percentage * 1000).toLong()
+                                runCatching { nativeRetriever.getFrameAtTime(timeUs) }.getOrNull()
+                            } else {
+                                firstFrame
+                            }
                         }
                     }
-                } ?: throw IllegalStateException("Failed to get video thumbnail.")
+                } else {
+                    null
+                }
+                if (nativeFrame != null) return@use nativeFrame
+
+                // 3. FFmpeg 兜底：先尝试内嵌封面，再按策略取帧
+                val ffmpegRetriever = ffmpeg()
+                val ffmpegPicture = ffmpegRetriever?.let { runCatching { it.getEmbeddedPicture() }.getOrNull() }
+                val ffmpegPictureBitmap = ffmpegPicture?.let(::decodeSampledByteArray)
+                if (ffmpegPictureBitmap != null) return@use ffmpegPictureBitmap
+
+                val ffmpegFrame = ffmpegRetriever?.let { retriever ->
+                    when (strategy) {
+                        is ThumbnailStrategy.FirstFrame -> {
+                            runCatching { retriever.getFrameAtTime(0) }.getOrNull()
+                        }
+
+                        is ThumbnailStrategy.FrameAtPercentage,
+                        is ThumbnailStrategy.Hybrid,
+                        -> {
+                            val percentage = when (strategy) {
+                                is ThumbnailStrategy.FrameAtPercentage -> strategy.percentage
+                                is ThumbnailStrategy.Hybrid -> strategy.percentage
+                                is ThumbnailStrategy.FirstFrame -> 0f
+                            }
+                            val timeUs = (videoDuration * percentage * 1000).toLong()
+                            runCatching { retriever.getFrameAtTime(timeUs) }.getOrNull()
+                                ?: runCatching { retriever.getFrameAtTime(0) }.getOrNull()
+                        }
+                    }
+                }
+                ffmpegFrame ?: throw IllegalStateException("Failed to get video thumbnail.")
+            } finally {
+                runCatching { lazyFfmpeg?.close() }
             }
         }
 
@@ -265,6 +325,35 @@ class VideoThumbnailDecoder(
             (finalScale * srcWidth).roundToInt(),
             (finalScale * srcHeight).roundToInt(),
         )
+    }
+
+    private fun decodeSampledByteArray(bytes: ByteArray): Bitmap? {
+        val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
+        if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) {
+            return BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        }
+        val dstSize = computeDstSize(boundsOpts.outWidth, boundsOpts.outHeight)
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(
+                srcWidth = boundsOpts.outWidth,
+                srcHeight = boundsOpts.outHeight,
+                dstWidth = dstSize.width.pxOrElse { boundsOpts.outWidth },
+                dstHeight = dstSize.height.pxOrElse { boundsOpts.outHeight },
+            )
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+    }
+
+    private fun calculateInSampleSize(srcWidth: Int, srcHeight: Int, dstWidth: Int, dstHeight: Int): Int {
+        if (srcWidth <= 0 || srcHeight <= 0 || dstWidth <= 0 || dstHeight <= 0) return 1
+        var sampleSize = 1
+        val halfWidth = srcWidth / 2
+        val halfHeight = srcHeight / 2
+        while (halfWidth / sampleSize >= dstWidth && halfHeight / sampleSize >= dstHeight) {
+            sampleSize *= 2
+        }
+        return sampleSize
     }
 
     class Factory(

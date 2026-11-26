@@ -431,11 +431,14 @@ private fun HistoryThumbnail(
                 .fillMaxSize(0.5f),
         )
         if (thumbnailPath != null) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
+            val request = remember(context, thumbnailPath) {
+                ImageRequest.Builder(context)
                     .data(thumbnailPath)
                     .crossfade(true)
-                    .build(),
+                    .build()
+            }
+            AsyncImage(
+                model = request,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
