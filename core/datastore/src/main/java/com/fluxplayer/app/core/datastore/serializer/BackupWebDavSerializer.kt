@@ -21,10 +21,11 @@ object BackupWebDavSerializer : Serializer<BackupWebDavConfig> {
         val string = bytes.decodeToString().trim()
         if (string.isEmpty() || !string.startsWith("{")) return defaultValue
         try {
-            return jsonFormat.decodeFromString(
+            val decoded = jsonFormat.decodeFromString(
                 deserializer = BackupWebDavConfig.serializer(),
                 string = string,
             )
+            return decoded.copy(password = LocalPasswordCrypto.decode(decoded.password))
         } catch (exception: SerializationException) {
             throw CorruptionException("Cannot read backup webdav config", exception)
         }
@@ -32,10 +33,11 @@ object BackupWebDavSerializer : Serializer<BackupWebDavConfig> {
 
     @Suppress("BlockingMethodInNonBlockingContext")
     override suspend fun writeTo(t: BackupWebDavConfig, output: OutputStream) {
+        val persisted = t.copy(password = LocalPasswordCrypto.encode(t.password))
         output.write(
             jsonFormat.encodeToString(
                 serializer = BackupWebDavConfig.serializer(),
-                value = t,
+                value = persisted,
             ).encodeToByteArray(),
         )
     }

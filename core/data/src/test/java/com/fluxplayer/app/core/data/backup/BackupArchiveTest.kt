@@ -370,6 +370,68 @@ class BackupArchiveTest {
         assertEquals(data, BackupArchiveCodec.decode(ByteArrayInputStream(zip("backup.json" to legacy))).data)
     }
 
+    @Test
+    fun failureCooldownSuppressesRepeatedAutoBackupRetries() {
+        val failedAt = 1_700_000_000_000L
+        assertFalse(isInFailureCooldown(now = failedAt, lastFailureAt = 0L))
+        assertTrue(isInFailureCooldown(now = failedAt, lastFailureAt = failedAt))
+        assertTrue(isInFailureCooldown(now = failedAt + AutoBackupHelper.FAILURE_COOLDOWN_MS - 1, lastFailureAt = failedAt))
+        assertFalse(isInFailureCooldown(now = failedAt + AutoBackupHelper.FAILURE_COOLDOWN_MS, lastFailureAt = failedAt))
+        // 系统时钟回拨时不应永久锁死自动备份。
+        assertFalse(isInFailureCooldown(now = failedAt - 1_000L, lastFailureAt = failedAt))
+    }
+
+    @Test
+    fun renamedLocalBackupsFallBackToFileLastModifiedForSorting() {
+        val renamedTime = 1_760_000_000_000L
+        assertTrue(isBackupFileName("fluxplayer_backup_换机前.zip"))
+        assertEquals(renamedTime, localBackupFreshnessMillis("fluxplayer_backup_换机前.zip", renamedTime))
+        assertEquals(0L, localBackupFreshnessMillis("fluxplayer_backup_换机前.zip", -1L))
+        val named = "fluxplayer_backup_2026-10-15_18-39-37_123_a1b2c3d4.zip"
+        val embedded = requireNotNull(backupFileTimestampMillis(named))
+        assertEquals(embedded, localBackupFreshnessMillis(named, embedded - 60_000L))
+        assertEquals(embedded + 60_000L, localBackupFreshnessMillis(named, embedded + 60_000L))
+    }
+
+    @Test
+    fun exportResultSuccessMessageMentionsSkippedAccountsOnlyWhenPresent() {
+        assertEquals("本地自动备份成功", BackupExportResult("a.zip").successMessage("本地自动备份成功"))
+        assertEquals(
+            "本地自动备份成功；2 个账号凭证未能备份",
+            BackupExportResult("a.zip", listOf("alipan/默认账号", "quark/小号")).successMessage("本地自动备份成功"),
+        )
+    }
+
+    @Test
+    fun parseBackupFileNameExtractsDeviceTimeAndMode() {
+        val auto = BackupWebDavConfig.parseBackupFileName("fluxplayer_backup_我的平板_2026-11-28_12-30-45_123_a1b2c3d4_auto.zip")
+        assertEquals("我的平板", auto.deviceName)
+        assertNotNull(auto.timestampMillis)
+        assertTrue(auto.isAutomatic)
+
+        val manualNoDevice = BackupWebDavConfig.parseBackupFileName("fluxplayer_backup_2026-11-28_12-30-45_123_a1b2c3d4.zip")
+        assertNull(manualNoDevice.deviceName)
+        assertNotNull(manualNoDevice.timestampMillis)
+        assertFalse(manualNoDevice.isAutomatic)
+
+        val renamed = BackupWebDavConfig.parseBackupFileName("fluxplayer_backup_换机前.zip")
+        assertNull(renamed.deviceName)
+        assertNull(renamed.timestampMillis)
+        assertFalse(renamed.isAutomatic)
+    }
+
+    @Test
+    fun displayLastBackupTimeFallsBackToAutoBackupTimestamp() {
+        val config = BackupWebDavConfig(
+            lastLocalAutoBackupAt = 1000L,
+            lastLocalBackupAt = 0L,
+            lastRemoteAutoBackupAt = 2000L,
+            lastRemoteBackupAt = 3000L,
+        )
+        assertEquals(1000L, config.displayLastLocalBackupAt)
+        assertEquals(3000L, config.displayLastRemoteBackupAt)
+    }
+
     private fun backupJsonOf(archive: ByteArray): ByteArray = ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
         assertEquals("backup.json", zip.nextEntry.name)
         zip.readBytes()

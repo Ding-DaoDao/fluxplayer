@@ -175,20 +175,43 @@ object CloudAccountStore {
         invalidateAll(context, provider)
     }
 
+    data class ExportResult(val data: String, val skippedAccounts: List<String> = emptyList())
+
     /** 导出先完整解密，任一字段不可读便停止，避免用空值覆盖恢复副本。 */
-    @Synchronized fun exportData(context: Context): String {
+    @Synchronized fun exportData(context: Context): String =
+        exportInternal(context, skipUnreadable = false).data
+
+    /** 供应用整包备份使用：单个账号凭证无法解密时跳过该字段并记录告警，不阻塞其余设置和健康账号的导出。 */
+    @Synchronized fun exportDataForBackup(context: Context): ExportResult =
+        exportInternal(context, skipUnreadable = true)
+
+    private fun exportInternal(context: Context, skipUnreadable: Boolean): ExportResult {
         val result = JSONObject().put("version", 1)
         val platforms = JSONArray()
+        val skipped = linkedSetOf<String>()
         providers.forEach { provider ->
             val state = read(context, provider)
             val rows = state.getJSONArray("accounts")
             val profiles = JSONArray()
             (0 until rows.length()).forEach { index ->
                 val row = rows.getJSONObject(index)
+                val accountName = row.getString("name")
                 val values = JSONArray()
                 accountPreferences(context, provider, row.getString("id")).all.forEach { (key, value) ->
                     val secret = value is String && (value.startsWith("enc:v1:") || key in secretFields)
-                    val plain = if (secret) CredentialCrypto.decode(value as String, "$provider.$key") ?: error("${row.getString("name")}的凭证无法读取，请先恢复") else value
+                    val plain = if (secret) {
+                        val decoded = CredentialCrypto.decode(value as String, "$provider.$key")
+                        if (decoded == null) {
+                            if (skipUnreadable) {
+                                skipped += "$provider/$accountName"
+                                return@forEach
+                            }
+                            error("${accountName}的凭证无法读取，请先恢复")
+                        }
+                        decoded
+                    } else {
+                        value
+                    }
                     val type = when (plain) {
                         is String -> "string"
                         is Long -> "long"
@@ -204,7 +227,7 @@ object CloudAccountStore {
             }
             platforms.put(JSONObject().put("provider", provider).put("state", state).put("profiles", profiles))
         }
-        return result.put("platforms", platforms).toString()
+        return ExportResult(result.put("platforms", platforms).toString(), skipped.toList())
     }
 
     private data class ImportField(val value: Any, val secret: Boolean)

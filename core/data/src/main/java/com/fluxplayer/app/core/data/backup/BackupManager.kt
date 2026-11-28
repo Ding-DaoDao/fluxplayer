@@ -1,7 +1,6 @@
 package com.fluxplayer.app.core.data.backup
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.util.Log
@@ -44,6 +43,7 @@ import java.io.ByteArrayInputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -87,18 +87,16 @@ class BackupManager @Inject constructor(
     }
 
     /** 直接读取持久化设置，避免启动阶段的默认状态被误备份。 */
-    private suspend fun createBackup(): BackupData {
+    private suspend fun createArchive(): BackupArchive {
         val tingshu = TingshuRepository.get(context)
-        return BackupData(
+        val cloudExport = CloudAccountStore.exportDataForBackup(context)
+        // 备份包只装"重建不回来"的内容：设置、登录凭证、听书书库与播放记录。
+        // 所有网盘多账号凭证已由 cloudAccounts 统一承载，不再重复写入旧版单账号字段。
+        val data = BackupData(
             appPreferences = audiobookProgressRepository.exportTo(appPreferencesDataSource.preferences.first()),
             playerPreferences = playerPreferencesDataSource.preferences.first(),
             webDavServers = webDavServersDataSource.webDavServers.first(),
             openListConfig = readOpenListConfig(),
-            alipanConfig = readAlipanConfig(),
-            cloud189Config = readCloud189Config(),
-            pan123Config = readPan123Config(),
-            quarkConfig = readQuarkConfig(),
-            yun139Config = readYun139Config(),
             backupWebDavConfig = backupWebDavDataSource.config.first().copy(
                 hasPendingNewBackup = false,
                 lastSeenRemoteBackup = "",
@@ -106,9 +104,11 @@ class BackupManager @Inject constructor(
                 lastAutoBackupAt = 0,
                 lastLocalAutoBackupAt = null,
                 lastRemoteAutoBackupAt = null,
+                lastLocalBackupAt = 0L,
+                lastRemoteBackupAt = 0L,
             ),
             onlineListeningLibrary = tingshu.exportLibrary(),
-            cloudAccounts = CloudAccountStore.exportData(context),
+            cloudAccounts = cloudExport.data,
             // 查询本身按最近播放倒序，只带最近的若干条，避免历史无限增长把包撑大。
             playbackHistory = playbackHistoryDao.getAll().take(MAX_BACKUP_HISTORY_ITEMS).map { it.toBackup() },
             mediaStates = mediumStateDao.getAll().first().map { it.toBackup() },
@@ -116,15 +116,8 @@ class BackupManager @Inject constructor(
             // 书源配置落盘时是本机加密的，这里导出明文，换设备恢复才有意义。
             listeningSourceConfig = SourceHost.exportConfig().takeIf { it.isNotEmpty() },
         )
+        return BackupArchive(data, warnings = cloudExport.skippedAccounts)
     }
-
-    /**
-     * 备份包只装"重建不回来"的内容：设置、登录凭证、听书书库与播放记录。
-     *
-     * 听书封面与 OpenList 数据库各自上限 24MB，却能由应用重新下载或重新扫描生成，
-     * 是整包体积的全部来源，因此不再打包。由此导出也不再要求先停止 OpenList 服务。
-     */
-    private suspend fun createArchive(): BackupArchive = BackupArchive(createBackup())
 
     /**
      * 只有用户确认后才写入数据。
@@ -266,15 +259,28 @@ class BackupManager @Inject constructor(
         outroMs = outroMs,
     )
 
-    /** 本地、远程和自动备份均导出同一套无密码 ZIP 归档。 */
+    /** 本地、远程和自动备份均导出同一套无密码 ZIP 归档。先在内存中生成完整字节再建文件，降低异常/杀进程残留空文件的风险。 */
     suspend fun exportToDirectory(directory: Uri, fileName: String): BackupExportResult = withContext(Dispatchers.IO) {
-        val parent = DocumentsContract.buildDocumentUriUsingTree(directory, DocumentsContract.getTreeDocumentId(directory))
-        val target = checkNotNull(DocumentsContract.createDocument(context.contentResolver, parent, "application/zip", fileName)) { "无法在所选目录创建备份，请重新选择目录" }
-        try {
-            exportToUri(target).copy(fileName = fileName)
-        } catch (error: Exception) {
-            runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
-            throw error
+        operationMutex.withLock {
+            val archive = createArchive()
+            val bytes = encodeArchive(archive)
+            val parent = DocumentsContract.buildDocumentUriUsingTree(directory, DocumentsContract.getTreeDocumentId(directory))
+            val target = checkNotNull(DocumentsContract.createDocument(context.contentResolver, parent, "application/zip", fileName)) { "无法在所选目录创建备份，请重新选择目录" }
+            try {
+                writeArchiveBytes(target, bytes)
+                val now = System.currentTimeMillis()
+                backupResult {
+                    backupWebDavDataSource.updateOrThrow { current ->
+                        if (current.localDirectoryUri == directory.toString()) current.copy(lastLocalBackupAt = now) else current
+                    }
+                }.onFailure { Log.w(TAG, "本地备份已写入，但未能更新上次备份时间", it) }
+                BackupExportResult(fileName = fileName, warnings = archive.warnings)
+            } catch (error: Throwable) {
+                withContext(NonCancellable) {
+                    runCatching { DocumentsContract.deleteDocument(context.contentResolver, target) }
+                }
+                throw error
+            }
         }
     }
 
@@ -282,12 +288,16 @@ class BackupManager @Inject constructor(
         operationMutex.withLock {
             val archive = createArchive()
             val bytes = encodeArchive(archive)
-            val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "无法写入备份文件" }
-            output.use {
-                it.write(bytes)
-                it.flush()
-            }
-            BackupExportResult(coverWarnings = archive.coverWarnings)
+            writeArchiveBytes(uri, bytes)
+            BackupExportResult(warnings = archive.warnings)
+        }
+    }
+
+    private fun writeArchiveBytes(uri: Uri, bytes: ByteArray) {
+        val output = checkNotNull(context.contentResolver.openOutputStream(uri, "wt")) { "无法写入备份文件" }
+        output.use {
+            it.write(bytes)
+            it.flush()
         }
     }
 
@@ -334,16 +344,18 @@ class BackupManager @Inject constructor(
                 val name = config.generateBackupFileName(automatic)
                 webDavRepository.uploadFile(config.url, config.remoteBackupPath(name), config.basicAuthHeader, bytes).getOrThrow()
                 backupResult {
+                    val now = System.currentTimeMillis()
                     backupWebDavDataSource.updateOrThrow {
                         if (!it.hasSameRemoteTarget(config)) return@updateOrThrow it
                         it.copy(
                             lastSeenRemoteBackup = name,
-                            lastSeenRemoteBackupAt = backupFileTimestampMillis(name) ?: System.currentTimeMillis(),
+                            lastSeenRemoteBackupAt = backupFileTimestampMillis(name) ?: now,
+                            lastRemoteBackupAt = now,
                             hasPendingNewBackup = false,
                         )
                     }
                 }.onFailure { Log.w(TAG, "备份已上传，但未能更新远程备份提示", it) }
-                BackupExportResult(name, archive.coverWarnings)
+                BackupExportResult(name, archive.warnings)
             }
         }
     }
@@ -372,18 +384,27 @@ class BackupManager @Inject constructor(
         }
     }
 
-    /** 列举本地备份目录里可恢复的备份文件，按时间从新到旧排列。 */
+    /** 列举本地备份目录里可恢复的备份文件，与远端保持同一过滤规则，按时间从新到旧排列。 */
     suspend fun listLocalBackupFiles(directory: Uri): Result<List<LocalBackupFile>> = withContext(Dispatchers.IO) {
         backupResult {
             listLocalDocuments(directory)
-                .filter { isBackupFileName(it.name) && backupFileTimestampKey(it.name) != null }
-                .sortedByDescending { backupFileTimestampKey(it.name).orEmpty() }
-                .map { LocalBackupFile(it.name, it.uri) }
+                .filter { isBackupFileName(it.name) }
+                .sortedWith(
+                    compareByDescending<LocalBackupDocument> { localBackupFreshnessMillis(it.name, it.lastModified) }
+                        .thenByDescending { backupFileTimestampKey(it.name).orEmpty() }
+                        .thenByDescending { it.name },
+                )
+                .map { LocalBackupFile(it.name, it.uri, it.sizeBytes, it.lastModified) }
         }
     }
 
     /** 本地目录里的一份备份，恢复时直接使用它的文档 URI。 */
-    data class LocalBackupFile(val name: String, val uri: Uri)
+    data class LocalBackupFile(
+        val name: String,
+        val uri: Uri,
+        val sizeBytes: Long = 0L,
+        val lastModified: Long = 0L,
+    )
 
     /** 记录用户已经看过或恢复过的远程备份，避免下次启动重复提示。 */
     suspend fun markRemoteBackupSeen(fileName: String) {
@@ -399,22 +420,34 @@ class BackupManager @Inject constructor(
 
     // ==================== 旧备份清理 ====================
 
-    /** 本地目录里的一份文档，只保留删除所需的最小信息。 */
-    private data class LocalBackupDocument(val name: String, val uri: Uri)
+    /** 本地目录里的一份文档，保留排序、展示与删除所需的最小信息。 */
+    private data class LocalBackupDocument(
+        val name: String,
+        val uri: Uri,
+        val lastModified: Long = 0L,
+        val sizeBytes: Long = 0L,
+    )
 
-    /** 列举本地备份目录下的直接子文件（不递归），需要已持久化的目录授权。 */
+    /** 列举本地备份目录下的直接子文件（不递归、排除子目录），需要已持久化的目录授权。 */
     private fun listLocalDocuments(directory: Uri): List<LocalBackupDocument> {
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(directory, DocumentsContract.getTreeDocumentId(directory))
         val projection = arrayOf(
             DocumentsContract.Document.COLUMN_DOCUMENT_ID,
             DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+            DocumentsContract.Document.COLUMN_MIME_TYPE,
+            DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+            DocumentsContract.Document.COLUMN_SIZE,
         )
         val documents = mutableListOf<LocalBackupDocument>()
         context.contentResolver.query(children, projection, null, null, null)?.use { cursor ->
             while (cursor.moveToNext()) {
                 val id = cursor.getString(0) ?: continue
                 val name = cursor.getString(1) ?: continue
-                documents += LocalBackupDocument(name, DocumentsContract.buildDocumentUriUsingTree(directory, id))
+                val mimeType = cursor.getString(2)
+                if (mimeType == DocumentsContract.Document.MIME_TYPE_DIR) continue
+                val lastModified = if (cursor.isNull(3)) 0L else cursor.getLong(3)
+                val sizeBytes = if (cursor.isNull(4)) 0L else cursor.getLong(4)
+                documents += LocalBackupDocument(name, DocumentsContract.buildDocumentUriUsingTree(directory, id), lastModified, sizeBytes)
             }
         }
         return documents
@@ -488,31 +521,7 @@ class BackupManager @Inject constructor(
         ) { "保存 OpenList 配置失败" }
     }
 
-    // ==================== 阿里云盘 ====================
-
-    private fun readAlipanConfig(): AlipanBackupConfig? {
-        val prefs = context.cloudPreferences(ALIPAN_PREFS, Context.MODE_PRIVATE)
-        val auth = readCredential(prefs, ALIPAN_PREFS, "authorization")
-        if (auth.isNullOrBlank()) return null
-        // 读取 WebView Cookie（用于备份后恢复时自动续期）
-        val cookies = try {
-            android.webkit.CookieManager.getInstance().getCookie("https://www.alipan.com")
-        } catch (_: Exception) {
-            readCredential(prefs, ALIPAN_PREFS, "cookies")
-        }
-        return AlipanBackupConfig(
-            authorization = auth,
-            driveId = readCredential(prefs, ALIPAN_PREFS, "drive_id"),
-            refreshToken = readCredential(prefs, ALIPAN_PREFS, "refresh_token"),
-            deviceId = readCredential(prefs, ALIPAN_PREFS, "device_id"),
-            signature = readCredential(prefs, ALIPAN_PREFS, "signature"),
-            cookies = cookies?.takeIf { it.isNotBlank() } ?: readCredential(prefs, ALIPAN_PREFS, "cookies"),
-            devicePrivateKey = readCredential(prefs, ALIPAN_PREFS, "device_private_key"),
-            expiresAt = prefs.getLong("expires_at", 0),
-            userId = readCredential(prefs, ALIPAN_PREFS, "user_id"),
-            deviceSessionExpiresAt = prefs.getLong("device_session_expires_at", 0),
-        )
-    }
+    // ==================== 旧版单账号恢复兼容 ====================
 
     private fun restoreAlipanConfig(config: AlipanBackupConfig) {
         saveCredentials(
@@ -544,25 +553,6 @@ class BackupManager @Inject constructor(
         AliyunAuthProvider.isActive = !config.authorization.isNullOrBlank()
     }
 
-    // ==================== 天翼云盘 ====================
-
-    private fun readCloud189Config(): Cloud189BackupConfig? {
-        val prefs = context.cloudPreferences(CLOUD189_PREFS, Context.MODE_PRIVATE)
-        val accessToken = readCredential(prefs, CLOUD189_PREFS, "accessToken")
-        if (accessToken.isNullOrBlank() && readCredential(prefs, CLOUD189_PREFS, "refreshToken").isNullOrBlank()) return null
-        return Cloud189BackupConfig(
-            accessToken = accessToken,
-            sessionKey = readCredential(prefs, CLOUD189_PREFS, "sessionKey"),
-            sessionSecret = readCredential(prefs, CLOUD189_PREFS, "sessionSecret"),
-            refreshToken = readCredential(prefs, CLOUD189_PREFS, "refreshToken"),
-            expiresIn = prefs.getLong("expiresIn", 0),
-            cookies = readCredential(prefs, CLOUD189_PREFS, "cookies"),
-            username = readCredential(prefs, CLOUD189_PREFS, "username"),
-            password = readCredential(prefs, CLOUD189_PREFS, "password"),
-            autoLoginBlocked = prefs.getBoolean("auto_login_blocked", false),
-        )
-    }
-
     private fun restoreCloud189Config(config: Cloud189BackupConfig) {
         C189AuthProvider.clear()
         saveCredentials(
@@ -592,64 +582,13 @@ class BackupManager @Inject constructor(
         C189AuthProvider.isActive = !config.accessToken.isNullOrBlank() || !config.refreshToken.isNullOrBlank()
     }
 
-    // ==================== 123 云盘 ====================
-
-    private fun readPan123Config(): Pan123BackupConfig? {
-        val prefs = context.cloudPreferences(PAN123_PREFS, Context.MODE_PRIVATE)
-        val token = readCredential(prefs, PAN123_PREFS, "token")
-        if (token.isNullOrBlank()) return null
-        return Pan123BackupConfig(
-            passport = readCredential(prefs, PAN123_PREFS, "passport"),
-            password = readCredential(prefs, PAN123_PREFS, "password"),
-            token = token,
-            userId = readCredential(prefs, PAN123_PREFS, "user_id"),
-            loginUuid = prefs.getString("login_uuid", null),
-            refreshTokenExpireTime = prefs.getLong("refresh_token_expire_time", 0),
-            autoLoginBlocked = prefs.getBoolean("auto_login_blocked", false),
-        )
-    }
-
     private fun restorePan123Config(config: Pan123BackupConfig) {
         saveCredentials(PAN123_PREFS, mapOf("user_id" to config.userId, "passport" to config.passport, "password" to config.password, "token" to config.token, "login_uuid" to config.loginUuid, "refresh_token_expire_time" to config.refreshTokenExpireTime, "auto_login_blocked" to config.autoLoginBlocked, "previous_token" to null))
-    }
-
-    // ==================== 夸克网盘（含 UC） ====================
-
-    private fun readQuarkConfig(): QuarkBackupConfig? {
-        val quarkPrefs = context.cloudPreferences(QUARK_PREFS, Context.MODE_PRIVATE)
-        val ucPrefs = context.cloudPreferences(UC_PREFS, Context.MODE_PRIVATE)
-        val quarkCookie = readCredential(quarkPrefs, QUARK_PREFS, "cookie")
-        val ucCookie = readCredential(ucPrefs, UC_PREFS, "cookie")
-        if (quarkCookie.isNullOrBlank() && ucCookie.isNullOrBlank()) return null
-        return QuarkBackupConfig(
-            quarkCookie = quarkCookie, ucCookie = ucCookie,
-            quarkRefreshedAt = quarkPrefs.getLong("cookie_refreshed_at", 0),
-            ucRefreshedAt = ucPrefs.getLong("cookie_refreshed_at", 0),
-            tvAccessToken = readCredential(ucPrefs, UC_PREFS, "tv_access_token"),
-            tvRefreshToken = readCredential(ucPrefs, UC_PREFS, "tv_refresh_token"),
-            tvOwner = ucPrefs.getString("tv_owner", null), tvDevice = ucPrefs.getString("tv_device", null),
-            tvExpiresAt = ucPrefs.getLong("tv_expires_at", 0), tvGeneration = ucPrefs.getString("tv_generation", null),
-        )
     }
 
     private fun restoreQuarkConfig(config: QuarkBackupConfig) {
         config.quarkCookie?.let { saveCredentials(QUARK_PREFS, mapOf("cookie" to it, "cookie_refreshed_at" to config.quarkRefreshedAt)) }
         config.ucCookie?.let { saveCredentials(UC_PREFS, mapOf("cookie" to it, "cookie_refreshed_at" to config.ucRefreshedAt, "tv_access_token" to config.tvAccessToken, "tv_refresh_token" to config.tvRefreshToken, "tv_owner" to config.tvOwner, "tv_device" to config.tvDevice, "tv_expires_at" to config.tvExpiresAt, "tv_generation" to config.tvGeneration)) }
-    }
-
-    // ==================== Yun139 ====================
-
-    private fun readYun139Config(): Yun139BackupConfig? {
-        val prefs = context.cloudPreferences(YUN139_PREFS, Context.MODE_PRIVATE)
-        val auth = readCredential(prefs, YUN139_PREFS, "authorization")
-        if (auth.isNullOrBlank()) return null
-        return Yun139BackupConfig(
-            authorization = auth,
-            phoneNumber = readCredential(prefs, YUN139_PREFS, "phoneNumber"),
-            userDomainId = readCredential(prefs, YUN139_PREFS, "userDomainId"),
-            lastRefresh = prefs.getLong("lastRefresh", 0),
-            cookies = readCredential(prefs, YUN139_PREFS, "cookies"),
-        )
     }
 
     private fun restoreYun139Config(config: Yun139BackupConfig) {
@@ -669,16 +608,6 @@ class BackupManager @Inject constructor(
         Yun139AuthProvider.userDomainId = config.userDomainId.orEmpty()
         Yun139AuthProvider.isActive = !config.authorization.isNullOrBlank()
     }
-
-    /**
-     * 读取某个凭证字段。
-     *
-     * 归档使用可恢复的凭证原值，不保存仅当前设备可解开的密文，
-     * 所以这里要把落盘的密文解出来；恢复时再由 [saveCredentials] 重新加密写回。
-     * 六家网盘统一解密读取；旧明文仍按兼容规则读取。
-     */
-    private fun readCredential(prefs: SharedPreferences, scope: String, key: String): String? =
-        if (shouldEncrypt(scope, key)) prefs.getSecret(scope, key) else prefs.getString(key, null)
 
     /** 该字段是否走加密存储；读写两侧必须用同一判定，否则会互相读不到。 */
     private fun shouldEncrypt(scope: String, key: String): Boolean =

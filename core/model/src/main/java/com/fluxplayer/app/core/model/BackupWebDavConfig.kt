@@ -47,7 +47,18 @@ data class BackupWebDavConfig(
     val lastLocalAutoBackupAt: Long? = null,
     /** 最近一次成功上传 WebDAV 的自动备份时间，空值沿用旧版记录。 */
     val lastRemoteAutoBackupAt: Long? = null,
+    /** 最近一次本地备份成功时间（含手动与自动），仅用于界面展示。 */
+    val lastLocalBackupAt: Long = 0L,
+    /** 最近一次 WebDAV 备份成功时间（含手动与自动），仅用于界面展示。 */
+    val lastRemoteBackupAt: Long = 0L,
 ) {
+    /** 界面展示用的最近本地备份时间（兼容仅有自动备份记录的旧配置）。 */
+    val displayLastLocalBackupAt: Long
+        get() = maxOf(lastLocalBackupAt, lastLocalAutoBackupAt ?: 0L)
+
+    /** 界面展示用的最近 WebDAV 备份时间（兼容仅有自动备份记录的旧配置）。 */
+    val displayLastRemoteBackupAt: Long
+        get() = maxOf(lastRemoteBackupAt, lastRemoteAutoBackupAt ?: 0L)
     val isConfigured: Boolean
         get() = runCatching {
             val uri = URI(url)
@@ -184,5 +195,30 @@ data class BackupWebDavConfig(
             AUTO_BACKUP_TRIGGER_ON_BOTH -> true
             else -> !onLaunch
         }
+
+        private val BACKUP_NAME_PATTERN = Regex(
+            """^fluxplayer_backup_(?:(.+)_)?(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}(?:_\d{3})?)(?:_[0-9A-Za-z]{8})?(_auto)?\.zip$""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        /** 解析备份文件名中的设备名、时间与是否自动备份，便于列表和提示弹窗友好展示。 */
+        fun parseBackupFileName(fileName: String): BackupFileMeta {
+            val match = BACKUP_NAME_PATTERN.matchEntire(fileName) ?: return BackupFileMeta()
+            val device = match.groupValues[1].takeIf { it.isNotBlank() }
+            val timeKey = match.groupValues[2]
+            val isAuto = match.groupValues[3].isNotEmpty()
+            val pattern = if (timeKey.length > 19) "yyyy-MM-dd_HH-mm-ss_SSS" else "yyyy-MM-dd_HH-mm-ss"
+            val millis = runCatching {
+                SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }.parse(timeKey)?.time
+            }.getOrNull()
+            return BackupFileMeta(deviceName = device, timestampMillis = millis, isAutomatic = isAuto)
+        }
     }
 }
+
+/** 从备份文件名解析出的可读信息。 */
+data class BackupFileMeta(
+    val deviceName: String? = null,
+    val timestampMillis: Long? = null,
+    val isAutomatic: Boolean = false,
+)

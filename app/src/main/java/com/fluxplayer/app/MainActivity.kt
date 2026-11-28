@@ -49,6 +49,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.rememberNavController
+import com.fluxplayer.app.core.common.di.ApplicationScope
 import com.fluxplayer.app.core.common.storagePermission
 import com.fluxplayer.app.core.data.backup.AutoBackupHelper
 import com.fluxplayer.app.core.data.backup.BackupManager
@@ -69,8 +70,10 @@ import com.fluxplayer.app.settings.screens.backup.RemoteRestoreDialog
 import com.google.accompanist.permissions.ExperimentalPermissionsApi
 import com.google.accompanist.permissions.isGranted
 import com.google.accompanist.permissions.rememberMultiplePermissionsState
+import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
@@ -78,16 +81,20 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
 
     @Inject
-    lateinit var synchronizer: MediaSynchronizer
+    lateinit var synchronizer: Lazy<MediaSynchronizer>
 
     @Inject
     lateinit var mediaService: MediaService
 
     @Inject
-    lateinit var autoBackupHelper: AutoBackupHelper
+    lateinit var autoBackupHelper: Lazy<AutoBackupHelper>
 
     @Inject
     lateinit var backupManager: BackupManager
+
+    @Inject
+    @ApplicationScope
+    lateinit var applicationScope: CoroutineScope
 
     private val viewModel: MainViewModel by viewModels()
 
@@ -187,7 +194,7 @@ class MainActivity : ComponentActivity() {
 
                     LaunchedEffect(storageGranted) {
                         if (storageGranted) {
-                            synchronizer.startSync()
+                            synchronizer.get().startSync()
                         }
                     }
 
@@ -303,13 +310,29 @@ class MainActivity : ComponentActivity() {
                         if (backupConfig.hasPendingNewBackup) showNewBackupDialog = true
                     }
                     if (showNewBackupDialog) {
+                        val newBackupText = remember(backupConfig.lastSeenRemoteBackup, backupConfig.lastSeenRemoteBackupAt) {
+                            val meta = BackupWebDavConfig.parseBackupFileName(backupConfig.lastSeenRemoteBackup)
+                            val timeMillis = meta.timestampMillis ?: backupConfig.lastSeenRemoteBackupAt.takeIf { it > 0L }
+                            val timeText = timeMillis?.let {
+                                java.text.SimpleDateFormat("MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(it))
+                            }
+                            when {
+                                !meta.deviceName.isNullOrBlank() && timeText != null ->
+                                    "发现来自「${meta.deviceName}」的新备份（$timeText）。是否要从其中恢复？"
+                                !meta.deviceName.isNullOrBlank() ->
+                                    "发现来自「${meta.deviceName}」的新备份。是否要从其中恢复？"
+                                timeText != null ->
+                                    "服务器上发现了新的备份文件（$timeText）。是否要从其中恢复？"
+                                else -> null
+                            }
+                        } ?: stringResource(R.string.backup_new_available_message)
                         AlertDialog(
                             onDismissRequest = {
                                 showNewBackupDialog = false
                                 backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
                             },
                             title = { Text(stringResource(R.string.backup_new_available_title)) },
-                            text = { Text(stringResource(R.string.backup_new_available_message)) },
+                            text = { Text(newBackupText) },
                             confirmButton = {
                                 TextButton(onClick = {
                                     showNewBackupDialog = false
@@ -343,14 +366,14 @@ class MainActivity : ComponentActivity() {
         if (now - lastBackupCheckAt < backupCheckMinIntervalMs) return
         lastBackupCheckAt = now
         lifecycleScope.launch(Dispatchers.IO) {
-            autoBackupHelper.checkNewBackupAvailable()
+            autoBackupHelper.get().checkNewBackupAvailable()
         }
     }
 
     override fun onStop() {
         super.onStop()
-        lifecycleScope.launch(Dispatchers.IO) {
-            autoBackupHelper.performAutoBackup(onLaunch = false)
+        applicationScope.launch(Dispatchers.IO) {
+            autoBackupHelper.get().performAutoBackup(onLaunch = false)
         }
     }
 }

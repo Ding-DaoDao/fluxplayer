@@ -3,6 +3,7 @@ package com.fluxplayer.app.settings.screens.backup
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -39,13 +40,13 @@ class BackupViewModel @Inject constructor(
 ) : ViewModel() {
     private val state = MutableStateFlow(BackupUiState())
     val uiState: StateFlow<BackupUiState> = state.asStateFlow()
-    val config = backupWebDavDataSource.config.stateIn(viewModelScope, SharingStarted.Eagerly, BackupWebDavConfig())
+    val config = backupWebDavDataSource.config.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BackupWebDavConfig())
     private var operation: Job? = null
 
     /** 所有页面操作串行执行，消息清理不会覆盖正在运行的状态。 */
     private fun execute(block: suspend () -> Unit) {
         if (operation?.isActive == true) return
-        state.update { it.copy(isLoading = true, successMessage = null, errorMessage = null, operationError = null, coverWarnings = emptyList()) }
+        state.update { it.copy(isLoading = true, successMessage = null, errorMessage = null, operationError = null, exportWarnings = emptyList()) }
         operation = viewModelScope.launch {
             try {
                 block()
@@ -154,25 +155,27 @@ class BackupViewModel @Inject constructor(
             val failures = mutableListOf<String>()
             val warnings = mutableListOf<String>()
             if (localDirectory != null) {
-                runCatching {
-                    backupManager.exportToDirectory(Uri.parse(localDirectory), current.generateBackupFileName())
-                }.onSuccess {
+                try {
+                    val result = backupManager.exportToDirectory(Uri.parse(localDirectory), current.generateBackupFileName())
                     succeeded += "本地"
-                    warnings += it.coverWarnings
-                }.onFailure {
-                    Log.w("BackupViewModel", "本地备份失败", it)
-                    failures += "本地：${it.message.orEmpty()}"
+                    warnings += result.warnings
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w("BackupViewModel", "本地备份失败", error)
+                    failures += "本地：${error.message.orEmpty()}"
                 }
             }
             if (current.isConfigured) {
-                runCatching {
-                    backupManager.uploadToCloud(current).getOrThrow()
-                }.onSuccess {
+                try {
+                    val result = backupManager.uploadToCloud(current).getOrThrow()
                     succeeded += "WebDAV"
-                    warnings += it.coverWarnings
-                }.onFailure {
-                    Log.w("BackupViewModel", "WebDAV 备份失败", it)
-                    failures += "WebDAV：${it.message.orEmpty()}"
+                    warnings += result.warnings
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    Log.w("BackupViewModel", "WebDAV 备份失败", error)
+                    failures += "WebDAV：${error.message.orEmpty()}"
                 }
             }
             check(succeeded.isNotEmpty()) { "备份失败：${failures.joinToString("；")}" }
@@ -184,12 +187,12 @@ class BackupViewModel @Inject constructor(
                     append(failures.joinToString("；"))
                 }
             }
-            state.update { it.copy(successMessage = message, coverWarnings = warnings.distinct()) }
+            state.update { it.copy(successMessage = message, exportWarnings = warnings.distinct()) }
         }
     }
 
-    fun dismissCoverWarnings() {
-        state.update { it.copy(coverWarnings = emptyList()) }
+    fun dismissExportWarnings() {
+        state.update { it.copy(exportWarnings = emptyList()) }
     }
 
     /** 打开恢复列表：本地读取备份目录，WebDAV 读取远端目录，由用户选择具体某一份。 */
@@ -201,17 +204,38 @@ class BackupViewModel @Inject constructor(
                 RestoreSource.LOCAL -> {
                     require(current.localDirectoryUri.isNotBlank()) { "请先选择本地备份目录" }
                     backupManager.listLocalBackupFiles(Uri.parse(current.localDirectoryUri)).getOrThrow()
-                        .map { RestoreFileEntry(it.name, localUri = it.uri) }
+                        .map {
+                            RestoreFileEntry(
+                                name = it.name,
+                                localUri = it.uri,
+                                sizeBytes = it.sizeBytes,
+                                lastModifiedMillis = it.lastModified,
+                            )
+                        }
                 }
                 RestoreSource.REMOTE -> {
                     require(current.isConfigured) { appContext.getString(R.string.backup_invalid_url) }
                     backupManager.listRemoteBackupFiles(current).getOrThrow()
-                        .map { RestoreFileEntry(it.name, remotePath = it.path) }
+                        .map {
+                            RestoreFileEntry(
+                                name = it.name,
+                                remotePath = it.path,
+                                sizeBytes = it.size,
+                                lastModifiedMillis = parseHttpLastModified(it.lastModified),
+                            )
+                        }
                 }
             }
             state.update { it.copy(restoreFiles = files) }
         }
     }
+
+    /** 解析单文件选择器返回的备份文件名，用于恢复确认弹窗展示。 */
+    fun resolveBackupFileName(uri: Uri): String = runCatching {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getString(0) else null
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: "所选备份文件.zip"
 
     fun closeRestore() {
         if (state.value.isLoading) return
@@ -283,7 +307,7 @@ data class BackupUiState(
     val restoreSource: RestoreSource? = null,
     val restoreFiles: List<RestoreFileEntry> = emptyList(),
     val restoreCompleted: Boolean = false,
-    val coverWarnings: List<String> = emptyList(),
+    val exportWarnings: List<String> = emptyList(),
 )
 
 /** 恢复入口的来源。 */
@@ -294,4 +318,6 @@ data class RestoreFileEntry(
     val name: String,
     val localUri: Uri? = null,
     val remotePath: String? = null,
+    val sizeBytes: Long = 0L,
+    val lastModifiedMillis: Long = 0L,
 )

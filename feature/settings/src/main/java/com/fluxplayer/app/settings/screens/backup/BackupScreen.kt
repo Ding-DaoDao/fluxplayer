@@ -64,12 +64,21 @@ fun BackupScreen(
     var showInterval by remember { mutableStateOf(false) }
     var showTrigger by remember { mutableStateOf(false) }
     var showRetention by remember { mutableStateOf(false) }
+    var pendingRestoreFile by remember { mutableStateOf<RestoreFileEntry?>(null) }
     var draft by remember { mutableStateOf(BackupWebDavConfig()) }
     // 点击“自动备份到本地目录”时若还没选目录，先拉起选择器，选完再自动打开开关。
     var enableLocalAutoAfterPick by remember { mutableStateOf(false) }
     val chooseDirectory = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { viewModel.setLocalDirectory(it, enableAutoBackup = enableLocalAutoAfterPick) }
         enableLocalAutoAfterPick = false
+    }
+    val pickSingleBackupFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let {
+            pendingRestoreFile = RestoreFileEntry(
+                name = viewModel.resolveBackupFileName(it),
+                localUri = it,
+            )
+        }
     }
     BackHandler(enabled = state.isLoading) { }
     LaunchedEffect(state.successMessage, state.errorMessage) {
@@ -103,7 +112,7 @@ fun BackupScreen(
                 HorizontalDivider()
                 ClickablePreferenceItem(
                     title = stringResource(R.string.backup_export_local),
-                    description = stringResource(R.string.backup_export_local_desc),
+                    description = "${stringResource(R.string.backup_export_local_desc)}\n${formatLastBackupStatus("上次本地备份", config.displayLastLocalBackupAt)}",
                     enabled = !state.isLoading,
                     isFirstItem = false,
                     onClick = viewModel::backupNow,
@@ -113,13 +122,24 @@ fun BackupScreen(
                     title = stringResource(R.string.backup_restore_local),
                     description = stringResource(R.string.backup_restore_local_desc),
                     enabled = !state.isLoading && config.localDirectoryUri.isNotBlank(),
-                    isLastItem = true,
                     onClick = { viewModel.openRestore(RestoreSource.LOCAL) },
+                )
+                HorizontalDivider()
+                ClickablePreferenceItem(
+                    title = "从单个备份文件恢复",
+                    description = "直接选择任意 .zip 备份文件导入，无需先配置目录",
+                    enabled = !state.isLoading,
+                    isLastItem = true,
+                    onClick = { pickSingleBackupFile.launch(arrayOf("application/zip", "application/octet-stream")) },
                 )
                 ListSectionTitle(text = stringResource(R.string.backup_webdav_section))
                 ClickablePreferenceItem(
                     title = stringResource(R.string.backup_webdav_settings),
-                    description = config.url.ifBlank { stringResource(R.string.backup_not_set) },
+                    description = if (config.url.isBlank()) {
+                        stringResource(R.string.backup_not_set)
+                    } else {
+                        "${config.url}\n${formatLastBackupStatus("上次 WebDAV 备份", config.displayLastRemoteBackupAt)}"
+                    },
                     enabled = !state.isLoading,
                     isFirstItem = true,
                     onClick = {
@@ -279,15 +299,15 @@ fun BackupScreen(
             onDismiss = { if (!state.isLoading) showAccount = false },
         )
     }
-    if (state.coverWarnings.isNotEmpty()) {
+    if (state.exportWarnings.isNotEmpty()) {
         NextDialog(
-            title = { Text("备份已完成，部分封面未包含") },
-            onDismissRequest = viewModel::dismissCoverWarnings,
-            confirmButton = { TextButton(onClick = viewModel::dismissCoverWarnings) { Text("知道了") } },
+            title = { Text("备份已完成，部分网盘账号未能备份") },
+            onDismissRequest = viewModel::dismissExportWarnings,
+            confirmButton = { TextButton(onClick = viewModel::dismissExportWarnings) { Text("知道了") } },
             content = {
                 Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("设置与书库已保存。以下封面无法取得，书籍信息和原封面地址仍已保留：")
-                    state.coverWarnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
+                    Text("设置、历史与其余健康账号已正常备份。以下网盘账号的凭证在本机无法解密，已跳过：")
+                    state.exportWarnings.forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
                 }
             },
         )
@@ -321,12 +341,38 @@ fun BackupScreen(
                         Text(stringResource(R.string.backup_no_restore_files))
                     }
                     state.restoreFiles.forEach { file ->
-                        TextButton(
-                            onClick = { viewModel.restoreSelected(file) },
+                        RestoreFileListItem(
+                            file = file,
                             enabled = !state.isLoading,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(file.name) }
+                            onClick = { pendingRestoreFile = file },
+                        )
                     }
+                }
+            },
+        )
+    }
+    pendingRestoreFile?.let { file ->
+        NextDialog(
+            title = { Text("确认恢复备份") },
+            onDismissRequest = { if (!state.isLoading) pendingRestoreFile = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestoreFile = null
+                        viewModel.restoreSelected(file)
+                    },
+                    enabled = !state.isLoading,
+                ) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreFile = null }, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(file.name, style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.backup_restore_all_description), style = MaterialTheme.typography.bodySmall)
                 }
             },
         )

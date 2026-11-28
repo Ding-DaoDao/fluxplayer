@@ -22,6 +22,10 @@ class AutoBackupHelper @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
     private val backupMutex = Mutex()
+    private var lastLocalFailureAt: Long = 0L
+    private var lastLocalFailureTarget: String = ""
+    private var lastRemoteFailureAt: Long = 0L
+    private var lastRemoteFailureTarget: String = ""
 
     /**
      * @param onLaunch 由应用启动触发，只在触发时机包含启动时执行；
@@ -34,29 +38,45 @@ class AutoBackupHelper @Inject constructor(
             val targets = dueAutoBackupTargets(config, now, onLaunch)
             val keep = config.effectiveAutoBackupRetentionCount
             if (targets.local) {
-                val directory = android.net.Uri.parse(config.localDirectoryUri)
-                backupResult { backupManager.exportToDirectory(directory, config.generateBackupFileName(automatic = true)) }
-                    .onSuccess { exported ->
-                        recordSuccess(config, now, local = true)
-                        showMessage(exported.successMessage("本地自动备份成功"))
-                        backupManager.pruneLocalBackups(directory, keep, exported.fileName)
-                            .onFailure { Log.w(TAG, "清理本地旧备份失败", it) }
-                    }.onFailure {
-                        Log.e(TAG, "本地自动备份失败", it)
-                        showMessage("本地自动备份失败，下次触发时重试")
-                    }
+                val localKey = config.localDirectoryUri
+                val coolingDown = localKey == lastLocalFailureTarget && isInFailureCooldown(now, lastLocalFailureAt)
+                if (!coolingDown) {
+                    val directory = android.net.Uri.parse(localKey)
+                    backupResult { backupManager.exportToDirectory(directory, config.generateBackupFileName(automatic = true)) }
+                        .onSuccess { exported ->
+                            lastLocalFailureAt = 0L
+                            lastLocalFailureTarget = ""
+                            recordSuccess(config, now, local = true)
+                            showMessage(exported.successMessage("本地自动备份成功"))
+                            backupManager.pruneLocalBackups(directory, keep, exported.fileName)
+                                .onFailure { Log.w(TAG, "清理本地旧备份失败", it) }
+                        }.onFailure {
+                            lastLocalFailureAt = now
+                            lastLocalFailureTarget = localKey
+                            Log.e(TAG, "本地自动备份失败", it)
+                            showMessage("本地自动备份失败，稍后将重试")
+                        }
+                }
             }
             if (targets.remote) {
-                backupManager.uploadToCloud(config, automatic = true)
-                    .onSuccess { exported ->
-                        recordSuccess(config, now, local = false)
-                        showMessage(exported.successMessage("在线自动备份成功：${exported.fileName}"))
-                        backupManager.pruneRemoteBackups(config, keep, exported.fileName)
-                            .onFailure { Log.w(TAG, "清理远端旧备份失败", it) }
-                    }.onFailure {
-                        Log.e(TAG, "WebDAV 自动备份失败", it)
-                        showMessage("WebDAV 自动备份失败，下次触发时重试")
-                    }
+                val remoteKey = "${config.url.trimEnd('/')}|${config.username}|${config.subfolder.trim('/')}"
+                val coolingDown = remoteKey == lastRemoteFailureTarget && isInFailureCooldown(now, lastRemoteFailureAt)
+                if (!coolingDown) {
+                    backupManager.uploadToCloud(config, automatic = true)
+                        .onSuccess { exported ->
+                            lastRemoteFailureAt = 0L
+                            lastRemoteFailureTarget = ""
+                            recordSuccess(config, now, local = false)
+                            showMessage(exported.successMessage("在线自动备份成功：${exported.fileName}"))
+                            backupManager.pruneRemoteBackups(config, keep, exported.fileName)
+                                .onFailure { Log.w(TAG, "清理远端旧备份失败", it) }
+                        }.onFailure {
+                            lastRemoteFailureAt = now
+                            lastRemoteFailureTarget = remoteKey
+                            Log.e(TAG, "WebDAV 自动备份失败", it)
+                            showMessage("WebDAV 自动备份失败，稍后将重试")
+                        }
+                }
             }
         }
     }
@@ -125,8 +145,15 @@ class AutoBackupHelper @Inject constructor(
 
     companion object {
         private const val TAG = "AutoBackupHelper"
+        internal const val FAILURE_COOLDOWN_MS = 15L * 60 * 1000
     }
 }
+
+internal fun isInFailureCooldown(
+    now: Long,
+    lastFailureAt: Long,
+    cooldownMs: Long = AutoBackupHelper.FAILURE_COOLDOWN_MS,
+): Boolean = lastFailureAt > 0L && now >= lastFailureAt && now - lastFailureAt < cooldownMs
 
 internal data class AutoBackupTargets(val local: Boolean = false, val remote: Boolean = false)
 

@@ -1,5 +1,6 @@
 package com.fluxplayer.app.settings.screens.backup
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
@@ -10,8 +11,12 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
@@ -27,6 +32,7 @@ fun RemoteRestoreDialog(
     onFinished: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    var pendingRestoreFile by remember { mutableStateOf<RestoreFileEntry?>(null) }
     // 每次弹出都重新读一遍远端目录，保证看到的是最新备份。
     LaunchedEffect(Unit) { viewModel.openRestore(RestoreSource.REMOTE) }
     val message = state.operationError ?: state.errorMessage
@@ -103,12 +109,39 @@ fun RemoteRestoreDialog(
                         Text(stringResource(R.string.backup_no_restore_files))
                     }
                     state.restoreFiles.forEach { file ->
-                        TextButton(
-                            onClick = { viewModel.restoreSelected(file) },
+                        RestoreFileListItem(
+                            file = file,
                             enabled = !state.isLoading,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) { Text(file.name) }
+                            onClick = { pendingRestoreFile = file },
+                        )
                     }
+                }
+            },
+        )
+    }
+
+    pendingRestoreFile?.let { file ->
+        NextDialog(
+            title = { Text("确认恢复备份") },
+            onDismissRequest = { if (!state.isLoading) pendingRestoreFile = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pendingRestoreFile = null
+                        viewModel.restoreSelected(file)
+                    },
+                    enabled = !state.isLoading,
+                ) { Text("确认恢复") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreFile = null }, enabled = !state.isLoading) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            content = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(file.name, style = MaterialTheme.typography.titleSmall)
+                    Text(stringResource(R.string.backup_restore_all_description), style = MaterialTheme.typography.bodySmall)
                 }
             },
         )

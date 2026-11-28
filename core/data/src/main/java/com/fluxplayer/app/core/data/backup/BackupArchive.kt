@@ -20,15 +20,15 @@ data class BackupArchive(
     val data: BackupData,
     val openListFiles: Map<String, ByteArray> = emptyMap(),
     val coverFiles: Map<String, ByteArray> = emptyMap(),
-    val coverWarnings: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
 )
 
 data class BackupExportResult(
     val fileName: String = "",
-    val coverWarnings: List<String> = emptyList(),
+    val warnings: List<String> = emptyList(),
 ) {
     fun successMessage(message: String): String =
-        if (coverWarnings.isEmpty()) message else "$message；${coverWarnings.size} 张封面未能备份"
+        if (warnings.isEmpty()) message else "$message；${warnings.size} 个账号凭证未能备份"
 }
 
 internal object BackupArchiveCodec {
@@ -192,6 +192,12 @@ internal fun backupFreshnessMillis(name: String, lastModified: String): Long {
         SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).parse(lastModified)?.time
     }.getOrNull() ?: 0
     return maxOf(fromName, fromServer)
+}
+
+/** 本地备份文件的有效创建时间：文件名内嵌时间与文件系统修改时间取较大值，兼容用户手动改名。 */
+internal fun localBackupFreshnessMillis(name: String, lastModifiedMillis: Long): Long {
+    val fromName = backupFileTimestampMillis(name) ?: 0L
+    return maxOf(fromName, lastModifiedMillis.coerceAtLeast(0L))
 }
 
 internal suspend fun <T> backupResult(block: suspend () -> T): Result<T> = try {
