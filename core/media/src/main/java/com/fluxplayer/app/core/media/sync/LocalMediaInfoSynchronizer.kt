@@ -11,6 +11,7 @@ import com.fluxplayer.app.core.database.dao.MediumDao
 import com.fluxplayer.app.core.database.entities.AudioStreamInfoEntity
 import com.fluxplayer.app.core.database.entities.SubtitleStreamInfoEntity
 import com.fluxplayer.app.core.database.entities.VideoStreamInfoEntity
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.anilbeesetti.nextlib.mediainfo.AudioStream
 import io.github.anilbeesetti.nextlib.mediainfo.MediaInfoBuilder
@@ -19,13 +20,15 @@ import io.github.anilbeesetti.nextlib.mediainfo.VideoStream
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 class LocalMediaInfoSynchronizer @Inject constructor(
     private val mediumDao: MediumDao,
-    private val imageLoader: ImageLoader,
+    private val imageLoader: Lazy<ImageLoader>,
     @ApplicationScope private val applicationScope: CoroutineScope,
     @ApplicationContext private val context: Context,
-    @Dispatcher(NextDispatchers.Default) private val dispatcher: CoroutineDispatcher,
+    @Dispatcher(NextDispatchers.IO) private val dispatcher: CoroutineDispatcher,
 ) : MediaInfoSynchronizer {
 
     private val syncTasks = MediaSyncTasks(applicationScope, dispatcher)
@@ -37,8 +40,11 @@ class LocalMediaInfoSynchronizer @Inject constructor(
     }
 
     override suspend fun clearThumbnailsCache() {
-        imageLoader.diskCache?.clear()
-        imageLoader.memoryCache?.clear()
+        withContext(Dispatchers.IO) {
+            val loader = imageLoader.get()
+            loader.diskCache?.clear()
+            loader.memoryCache?.clear()
+        }
     }
 
     private suspend fun performSync(uri: Uri) {

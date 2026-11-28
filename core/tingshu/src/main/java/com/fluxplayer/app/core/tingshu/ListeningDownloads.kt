@@ -87,11 +87,28 @@ class ListeningDownloads(context: Context) {
         }
     }
 
-    fun reservedBytes(): Long = prefs.all.values.filterIsInstance<String>().sumOf { raw ->
-        runCatching {
-            val data = JSONObject(raw)
-            manager.query(DownloadManager.Query().setFilterById(data.getLong("id")))?.use { cursor ->
-                if (cursor.moveToFirst() && cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)) != DownloadManager.STATUS_FAILED) data.optLong("size") else 0L
+    fun reservedBytes(): Long {
+        val sizesById = mutableMapOf<Long, Long>()
+        prefs.all.values.filterIsInstance<String>().forEach { raw ->
+            runCatching {
+                val data = JSONObject(raw)
+                val id = data.getLong("id")
+                sizesById[id] = (sizesById[id] ?: 0L) + data.optLong("size")
+            }
+        }
+        if (sizesById.isEmpty()) return 0L
+        val ids = sizesById.keys
+        return runCatching {
+            manager.query(DownloadManager.Query().setFilterById(*ids.toLongArray()))?.use { cursor ->
+                val idColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_ID)
+                val statusColumn = cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                var total = 0L
+                while (cursor.moveToNext()) {
+                    if (cursor.getInt(statusColumn) != DownloadManager.STATUS_FAILED) {
+                        total += sizesById[cursor.getLong(idColumn)] ?: 0L
+                    }
+                }
+                total
             } ?: 0L
         }.getOrDefault(0L)
     }

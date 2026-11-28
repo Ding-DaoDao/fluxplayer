@@ -56,21 +56,25 @@ internal object SourcePrefsCipher {
 
     private fun decode(value: String): ByteArray = Base64.decode(value, Base64.NO_WRAP)
 
-    @Synchronized
-    private fun secretKey(): SecretKey {
-        val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
-        (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
-            init(
-                KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
-                    KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
-                )
-                    .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                    .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                    .build(),
-            )
-        }.generateKey()
+    @Volatile
+    private var cachedKey: SecretKey? = null
+
+    private fun secretKey(): SecretKey = cachedKey ?: synchronized(this) {
+        cachedKey ?: run {
+            val store = KeyStore.getInstance(KEYSTORE).apply { load(null) }
+            (store.getKey(KEY_ALIAS, null) as? SecretKey)
+                ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE).apply {
+                    init(
+                        KeyGenParameterSpec.Builder(
+                            KEY_ALIAS,
+                            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT,
+                        )
+                            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                            .build(),
+                    )
+                }.generateKey()
+        }.also { cachedKey = it }
     }
 
     private const val KEYSTORE = "AndroidKeyStore"

@@ -21,31 +21,45 @@ object BookCoverCache {
     const val LIMIT_BYTES = com.fluxplayer.app.core.tingshu.ListeningCoverStore.CACHE_LIMIT_BYTES
     val capacityOptions = com.fluxplayer.app.core.tingshu.ListeningCoverStore.cacheLimits
     private val loaders = mutableMapOf<Boolean, ImageLoader>()
+    private var sharedMemoryCache: MemoryCache? = null
     private var state: MutableStateFlow<Boolean>? = null
 
-    fun capacity(context: Context) = com.fluxplayer.app.core.tingshu.ListeningCoverStore.configuredLimit(context)
+    fun capacity(context: Context) = com.fluxplayer.app.core.tingshu.ListeningCoverStore.configuredLimit(context.applicationContext)
 
-    fun setCapacity(context: Context, bytes: Long) = com.fluxplayer.app.core.tingshu.ListeningCoverStore.setLimit(context, bytes)
+    fun setCapacity(context: Context, bytes: Long) = com.fluxplayer.app.core.tingshu.ListeningCoverStore.setLimit(context.applicationContext, bytes)
 
     fun activeCapacity(context: Context): Long = disk(context).maxSize
 
     @Synchronized
-    fun enabled(context: Context) = (state ?: MutableStateFlow(context.getSharedPreferences("book_cover_cache", Context.MODE_PRIVATE).getBoolean("enabled", true)).also { state = it }).asStateFlow()
+    private fun enabledState(context: Context): MutableStateFlow<Boolean> {
+        val appContext = context.applicationContext
+        return state ?: MutableStateFlow(
+            appContext.getSharedPreferences("book_cover_cache", Context.MODE_PRIVATE).getBoolean("enabled", true),
+        ).also { state = it }
+    }
 
+    fun enabled(context: Context) = enabledState(context).asStateFlow()
+
+    @Synchronized
     fun setEnabled(context: Context, enabled: Boolean) {
-        context.getSharedPreferences("book_cover_cache", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply()
-        this.enabled(context)
-        state!!.value = enabled
+        val appContext = context.applicationContext
+        appContext.getSharedPreferences("book_cover_cache", Context.MODE_PRIVATE).edit().putBoolean("enabled", enabled).apply()
+        enabledState(appContext).value = enabled
     }
 
     @Synchronized
-    private fun disk(context: Context): DiskCache = com.fluxplayer.app.core.tingshu.ListeningCoverStore.disk(context)
+    private fun disk(context: Context): DiskCache = com.fluxplayer.app.core.tingshu.ListeningCoverStore.disk(context.applicationContext)
+
+    @Synchronized
+    private fun memoryCache(): MemoryCache =
+        sharedMemoryCache ?: MemoryCache.Builder().maxSizeBytes(32L * 1024 * 1024).build().also { sharedMemoryCache = it }
 
     @Synchronized
     fun imageLoader(context: Context, enabled: Boolean = BookCoverCache.enabled(context).value): ImageLoader = loaders.getOrPut(enabled) {
-        SingletonImageLoader.get(context).newBuilder()
-            .diskCache(disk(context))
-            .memoryCache(MemoryCache.Builder().maxSizeBytes(32L * 1024 * 1024).build())
+        val appContext = context.applicationContext
+        SingletonImageLoader.get(appContext).newBuilder()
+            .diskCache(disk(appContext))
+            .memoryCache(memoryCache())
             .diskCachePolicy(if (enabled) CachePolicy.ENABLED else CachePolicy.READ_ONLY)
             .build()
     }
@@ -53,15 +67,17 @@ object BookCoverCache {
     suspend fun size(context: Context): Long = withContext(Dispatchers.IO) { disk(context).size }
 
     suspend fun clear(context: Context) = withContext(Dispatchers.IO) {
-        disk(context).clear()
-        com.fluxplayer.app.core.tingshu.ListeningCoverStore.clearRestored(context)
-        synchronized(this@BookCoverCache) { loaders.values.forEach { it.memoryCache?.clear() } }
+        val appContext = context.applicationContext
+        disk(appContext).clear()
+        com.fluxplayer.app.core.tingshu.ListeningCoverStore.clearRestored(appContext)
+        synchronized(this@BookCoverCache) { sharedMemoryCache?.clear() }
     }
 }
 
 @Composable
 fun rememberBookCoverImageLoader(): ImageLoader {
-    val context = LocalContext.current
-    val enabled by BookCoverCache.enabled(context).collectAsStateWithLifecycle()
-    return remember(context, enabled) { BookCoverCache.imageLoader(context, enabled) }
+    val appContext = LocalContext.current.applicationContext
+    val enabledFlow = remember(appContext) { BookCoverCache.enabled(appContext) }
+    val enabled by enabledFlow.collectAsStateWithLifecycle()
+    return remember(appContext, enabled) { BookCoverCache.imageLoader(appContext, enabled) }
 }

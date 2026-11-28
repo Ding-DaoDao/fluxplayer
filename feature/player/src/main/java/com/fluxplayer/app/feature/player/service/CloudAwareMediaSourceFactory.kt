@@ -4,6 +4,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
@@ -25,7 +27,6 @@ class CloudAwareMediaSourceFactory(
     private var storedDrmSessionManagerProvider: DrmSessionManagerProvider? = null
     private var storedLoadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
     private var simpleCache: SimpleCache? = null
-    private val manifestCounter = java.util.concurrent.atomic.AtomicLong()
 
     fun updateCacheSettings(maxSizeBytes: Long) {
         val manager = playbackCacheManager ?: return
@@ -73,18 +74,16 @@ class CloudAwareMediaSourceFactory(
             val account = ownerUri.getQueryParameter("account") ?: "legacy"
             val scoped = authAwareFactory.forCloudAccount(ownerProvider, account)
             val cache = simpleCache
-            // 清单文件每次播放重新拉取：阿里云盘等直链的 HLS 清单带签名，过期后
-            // 缓存中按 path 复用的旧清单仍指向已失效的分片地址，会直接报 source error。
-            val manifestGeneration = manifestCounter.incrementAndGet()
+            // 清单文件绕过 SimpleCache 直接拉取：阿里云盘等直链的 HLS 清单带签名，过期后
+            // 缓存中按 path 复用的旧清单仍指向已失效的分片地址，且写入一次性缓存键会污染磁盘缓存。
             val source: DataSource.Factory = if (cache != null) {
-                CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(scoped)
+                val cachedSourceFactory = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(scoped)
                     .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                    .setCacheKeyFactory { spec ->
-                        val path = spec.uri.path.orEmpty()
-                        val base = "${mediaItem.mediaId}|$path"
-                        if (isManifestPath(path)) "$base|manifest-$manifestGeneration" else base
-                    }
-            } else scoped
+                    .setCacheKeyFactory { spec -> "${mediaItem.mediaId}|${spec.uri.path.orEmpty()}" }
+                DataSource.Factory { ManifestBypassDataSource(cachedSourceFactory, scoped) }
+            } else {
+                scoped
+            }
             val ownedFactory = DefaultMediaSourceFactory(source)
             storedDrmSessionManagerProvider?.let { ownedFactory.setDrmSessionManagerProvider(it) }
             storedLoadErrorHandlingPolicy?.let { ownedFactory.setLoadErrorHandlingPolicy(it) }
@@ -135,6 +134,43 @@ class CloudAwareMediaSourceFactory(
         cachedFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
         nonCachedFactory.setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
         return this
+    }
+
+    private class ManifestBypassDataSource(
+        private val cachedFactory: DataSource.Factory,
+        private val directFactory: DataSource.Factory,
+    ) : DataSource {
+        private val listeners = mutableListOf<TransferListener>()
+        private var active: DataSource? = null
+
+        override fun addTransferListener(transferListener: TransferListener) {
+            listeners.add(transferListener)
+            active?.addTransferListener(transferListener)
+        }
+
+        override fun open(dataSpec: DataSpec): Long {
+            val delegate = if (isManifestPath(dataSpec.uri.path.orEmpty())) {
+                directFactory.createDataSource()
+            } else {
+                cachedFactory.createDataSource()
+            }
+            listeners.forEach(delegate::addTransferListener)
+            active = delegate
+            return delegate.open(dataSpec)
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+            active?.read(buffer, offset, length) ?: error("No active data source")
+
+        override fun getUri(): Uri? = active?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            active?.responseHeaders ?: emptyMap()
+
+        override fun close() {
+            active?.close()
+            active = null
+        }
     }
 
     companion object {

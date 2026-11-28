@@ -74,15 +74,11 @@ class SearchMediaUseCase @Inject constructor(
  * 2. All words appear in order with gaps (e.g., "stranger 2019" matches "stranger things 2019")
  * 3. All words appear anywhere (e.g., "stranger 2019" matches "2019 stranger things")
  */
+private val WHITESPACE_REGEX = Regex("\\s+")
+
 private class SearchMatcher(query: String) {
     private val queryLower = query.lowercase()
-    private val queryWords = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
-
-    private val wordsInOrderPattern: Regex? = if (queryWords.size > 1) {
-        Regex(queryWords.joinToString(".*") { Regex.escape(it) }, RegexOption.IGNORE_CASE)
-    } else {
-        null
-    }
+    private val queryWords = queryLower.split(WHITESPACE_REGEX).filter { it.isNotBlank() }
 
     /**
      * Calculate a relevance score for the given texts.
@@ -119,10 +115,8 @@ private class SearchMatcher(query: String) {
 
         // Level 2: All words appear in order (with gaps allowed)
         // e.g., "stranger 2019" matches "stranger things 2019"
-        wordsInOrderPattern?.let { pattern ->
-            if (pattern.containsMatchIn(textLower)) {
-                return 500
-            }
+        if (matchesWordsInOrder(textLower)) {
+            return 500
         }
 
         // Level 3: All words appear somewhere in the text (any order)
@@ -152,7 +146,18 @@ private class SearchMatcher(query: String) {
         return isAtStart || isPrecededByBoundary
     }
 
-    private fun Char.isWordBoundary(): Boolean {
-        return this in listOf(' ', '_', '-', '.', '/', '\\', '[', ']', '(', ')')
+    private fun matchesWordsInOrder(textLower: String): Boolean {
+        var searchFrom = 0
+        for (word in queryWords) {
+            val idx = textLower.indexOf(word, startIndex = searchFrom)
+            if (idx < 0) return false
+            searchFrom = idx + word.length
+        }
+        return true
+    }
+
+    private fun Char.isWordBoundary(): Boolean = when (this) {
+        ' ', '_', '-', '.', '/', '\\', '[', ']', '(', ')' -> true
+        else -> false
     }
 }

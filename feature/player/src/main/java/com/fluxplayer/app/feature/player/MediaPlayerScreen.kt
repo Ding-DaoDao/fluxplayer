@@ -363,8 +363,13 @@ fun MediaPlayerScreen(
     LaunchedEffect(tapGestureState.isLongPressGestureInAction) {
         if (tapGestureState.isLongPressGestureInAction) {
             if (playerPreferences.hapticFeedbackStrength > 0f) {
-                val amplitude = (playerPreferences.hapticFeedbackStrength * 255).toInt().coerceIn(1, 255)
-                vibrator?.vibrate(VibrationEffect.createOneShot(50, amplitude))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val amplitude = (playerPreferences.hapticFeedbackStrength * 255).toInt().coerceIn(1, 255)
+                    vibrator?.vibrate(VibrationEffect.createOneShot(50, amplitude))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(50)
+                }
             }
             controlsVisibilityState.hideControls()
         }
@@ -378,6 +383,7 @@ fun MediaPlayerScreen(
 
     LaunchedEffect(brightnessState.currentBrightness) {
         if (playerPreferences.rememberPlayerBrightness) {
+            delay(300)
             viewModel.updatePlayerBrightness(brightnessState.currentBrightness)
         }
     }
@@ -418,10 +424,11 @@ fun MediaPlayerScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    // 播放过程中检测是否到达片尾，自动跳过（保留设置跨剧集生效）
+    // 播放过程中检测是否到达片尾，自动跳过（保留设置跨剧集生效）；暂停时挂起避免空转轮询
     // rememberSaveable：旋转/重建后保留已跳过标记，避免片尾重复触发
     var lastSkippedOutroIndex by rememberSaveable { mutableStateOf(-1) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(mediaPresentationState.isPlaying) {
+        if (!mediaPresentationState.isPlaying) return@LaunchedEffect
         while (isActive) {
             delay(500)
             val key = currentIntroOutroKey(player, viewModel)
@@ -758,7 +765,18 @@ fun MediaPlayerScreen(
                                                         .setMediaId(currentItem.mediaId)
                                                         .setMediaMetadata(currentItem.mediaMetadata)
                                                         .build()
-                                                    player.setMediaItems(listOf(newMediaItem), 0, currentPosition)
+                                                    val targetIndex = currentIndex.takeIf {
+                                                        it in 0 until player.mediaItemCount &&
+                                                            player.getMediaItemAt(it).mediaId == currentItem.mediaId
+                                                    } ?: (0 until player.mediaItemCount).firstOrNull {
+                                                        player.getMediaItemAt(it).mediaId == currentItem.mediaId
+                                                    }
+                                                    if (targetIndex == null) {
+                                                        isSwitchingQuality = false
+                                                        return@launch
+                                                    }
+                                                    player.replaceMediaItem(targetIndex, newMediaItem)
+                                                    player.seekTo(currentPosition)
                                                     player.playWhenReady = playWhenReady
                                                     // 事件驱动等待切换结果：出错立即回退、就绪即成功；
                                                     // 10 秒仅作超时兜底，避免快速失败也要白等 10 秒
@@ -766,11 +784,13 @@ fun MediaPlayerScreen(
                                                         kotlinx.coroutines.suspendCancellableCoroutine { cont ->
                                                             val switchListener = object : Player.Listener {
                                                                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                                                                    player.removeListener(this)
                                                                     if (cont.isActive) cont.resume(false) {}
                                                                 }
                                                                 override fun onPlaybackStateChanged(playbackState: Int) {
-                                                                    if (playbackState == Player.STATE_READY && cont.isActive) {
-                                                                        cont.resume(true) {}
+                                                                    if (playbackState == Player.STATE_READY) {
+                                                                        player.removeListener(this)
+                                                                        if (cont.isActive) cont.resume(true) {}
                                                                     }
                                                                 }
                                                             }
@@ -784,13 +804,23 @@ fun MediaPlayerScreen(
                                                     if (!switchSucceeded) {
                                                         Log.w("FluxQuality", "切换失败, error=${player.playerError}")
                                                         selectedQualityLabel = previousLabel
-                                                        val revertItem = androidx.media3.common.MediaItem.Builder()
-                                                            .setUri(currentItem.localConfiguration?.uri ?: Uri.EMPTY)
-                                                            .setMediaId(currentItem.mediaId)
-                                                            .setMediaMetadata(currentItem.mediaMetadata)
-                                                            .build()
-                                                        player.setMediaItems(listOf(revertItem), 0, currentPosition)
-                                                        player.playWhenReady = true
+                                                        val revertIndex = targetIndex.takeIf {
+                                                            it in 0 until player.mediaItemCount &&
+                                                                player.getMediaItemAt(it).mediaId == currentItem.mediaId
+                                                        } ?: (0 until player.mediaItemCount).firstOrNull {
+                                                            player.getMediaItemAt(it).mediaId == currentItem.mediaId
+                                                        }
+                                                        if (revertIndex != null) {
+                                                            val revertItem = androidx.media3.common.MediaItem.Builder()
+                                                                .setUri(currentItem.localConfiguration?.uri ?: Uri.EMPTY)
+                                                                .setMediaId(currentItem.mediaId)
+                                                                .setMediaMetadata(currentItem.mediaMetadata)
+                                                                .build()
+                                                            player.replaceMediaItem(revertIndex, revertItem)
+                                                            player.seekTo(currentPosition)
+                                                            player.prepare()
+                                                            player.playWhenReady = true
+                                                        }
                                                     }
                                                     isSwitchingQuality = false
                                                     errorState.dismiss()

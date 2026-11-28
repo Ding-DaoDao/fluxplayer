@@ -19,6 +19,7 @@ import com.fluxplayer.app.core.common.extensions.scanStorage
 import com.fluxplayer.app.core.database.entities.DirectoryEntity
 import com.fluxplayer.app.core.database.entities.MediumEntity
 import com.fluxplayer.app.core.media.model.MediaVideo
+import dagger.Lazy
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import javax.inject.Inject
@@ -42,7 +43,7 @@ import kotlinx.coroutines.withContext
 
 class LocalMediaSynchronizer @Inject constructor(
     private val snapshotWriter: MediaSnapshotWriter,
-    private val imageLoader: ImageLoader,
+    private val imageLoader: Lazy<ImageLoader>,
     @ApplicationScope private val applicationScope: CoroutineScope,
     @ApplicationContext private val context: Context,
     @Dispatcher(NextDispatchers.IO) private val dispatcher: CoroutineDispatcher,
@@ -84,8 +85,9 @@ class LocalMediaSynchronizer @Inject constructor(
                         val cleanup = snapshotWriter.write(entities, directories)
                         cleanup.mediaUris.forEach { uri ->
                             try {
-                                imageLoader.diskCache?.remove(LOCAL_VIDEO_THUMBNAIL_PREFIX + uri)
-                                imageLoader.diskCache?.remove(uri)
+                                val diskCache = imageLoader.get().diskCache
+                                diskCache?.remove(LOCAL_VIDEO_THUMBNAIL_PREFIX + uri)
+                                diskCache?.remove(uri)
                             } catch (error: Exception) {
                                 Log.w("MediaSynchronizer", "清理缩略图失败", error)
                             }

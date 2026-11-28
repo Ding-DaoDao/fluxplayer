@@ -146,24 +146,24 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     ): Result<Unit> = Result.failure(UnsupportedOperationException("当前网盘不支持复制"))
 
     protected open suspend fun doDeleteResources(
-        items: List<WebDavResource>
+        items: List<WebDavResource>,
     ): Result<Unit> = runCatching {
         items.forEach { doDeleteResource(it).getOrThrow() }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     protected open suspend fun doMoveResources(
         fileIds: List<String>,
-        targetFolderId: String
+        targetFolderId: String,
     ): Result<Unit> = runCatching {
         fileIds.forEach { doMoveResource(it, targetFolderId).getOrThrow() }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     protected open suspend fun doCopyResources(
         fileIds: List<String>,
-        targetFolderId: String
+        targetFolderId: String,
     ): Result<Unit> = runCatching {
         fileIds.forEach { doCopyResource(it, targetFolderId).getOrThrow() }
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     /**
      * 获取下载信息（URL、headers、文件名）
@@ -301,14 +301,18 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                 hasMore = update.hasMore ?: current.hasMore,
                 currentPage = update.currentPage ?: current.currentPage,
                 isLoggedIn = update.isLoggedIn ?: current.isLoggedIn,
-                error = update.error ?: current.error,
+                error = if (update.clearError) null else (update.error ?: current.error),
                 orderBy = update.orderBy ?: current.orderBy,
                 orderDirection = update.orderDirection ?: current.orderDirection,
                 scrollTargetIndex = update.scrollTargetIndex ?: current.scrollTargetIndex,
                 scrollTargetOffset = update.scrollTargetOffset ?: current.scrollTargetOffset,
-                scrollTargetParentKey = update.scrollTargetParentKey ?: current.scrollTargetParentKey,
-                pendingAction = update.pendingAction ?: current.pendingAction,
-                moveFileId = update.moveFileId ?: current.moveFileId,
+                scrollTargetParentKey = if (update.clearScrollTargetParentKey) {
+                    null
+                } else {
+                    update.scrollTargetParentKey ?: current.scrollTargetParentKey
+                },
+                pendingAction = if (update.clearPicker) null else (update.pendingAction ?: current.pendingAction),
+                moveFileId = if (update.clearPicker) null else (update.moveFileId ?: current.moveFileId),
                 pickerFolders = update.pickerFolders ?: current.pickerFolders,
                 pickerIsLoading = update.pickerIsLoading ?: current.pickerIsLoading,
                 playedUriSet = update.playedUriSet ?: current.playedUriSet
@@ -339,8 +343,8 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                     items = sorted,
                     currentFileId = fileId,
                     isLoading = false,
-                    error = null
-                )
+                    clearError = true,
+                ),
             )
             syncStackTop { it.copy(items = sorted, isLoading = false, error = null) }
         } else {
@@ -384,8 +388,8 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
             CommonStateUpdate(
                 breadcrumbs = breadcrumbs.dropLast(1),
                 scrollTargetIndex = -1,
-                scrollTargetParentKey = null
-            )
+                clearScrollTargetParentKey = true,
+            ),
         )
         _navigationStack.update { if (it.size > 1) it.dropLast(1) else it }
         loadDirectoryCached(parentFileId)
@@ -404,8 +408,8 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
             CommonStateUpdate(
                 breadcrumbs = breadcrumbs.subList(0, index + 1),
                 scrollTargetIndex = -1,
-                scrollTargetParentKey = null
-            )
+                clearScrollTargetParentKey = true,
+            ),
         )
         _navigationStack.update { it.take(index + 1) }
         loadDirectoryCached(targetFileId)
@@ -557,8 +561,9 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                 items = resources,
                 isLoading = false,
                 hasMore = hasMore,
-                currentPage = 1
-            )
+                currentPage = 1,
+                clearError = true,
+            ),
         )
         syncStackTop { it.copy(items = resources, isLoading = false, error = null) }
     }
@@ -871,11 +876,10 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
         pendingTransferIds = emptyList()
         updateState(
             CommonStateUpdate(
-                pendingAction = null,
-                moveFileId = null,
+                clearPicker = true,
                 pickerFolders = emptyList(),
-                pickerIsLoading = false
-            )
+                pickerIsLoading = false,
+            ),
         )
     }
 

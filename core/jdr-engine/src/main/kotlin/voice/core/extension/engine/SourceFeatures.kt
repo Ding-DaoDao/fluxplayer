@@ -71,11 +71,13 @@ public data class DirectoryItem(val id: String, val name: String, val directory:
 public data class DirectoryPage(val items: List<DirectoryItem>, val nextPage: Int?, val shortcuts: List<DirectoryItem> = emptyList())
 
 public object SourceFeatures {
+    private val SETTING_KEY_REGEX = Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")
+
     public fun validateSettings(fields: List<SourceSetting>, canBrowse: Boolean) {
         require(fields.size <= 32) { "书源配置项不能超过 32 项" }
         require(fields.map { it.key }.distinct().size == fields.size) { "书源配置键重复" }
         fields.forEach {
-            require(it.key.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")) && it.label.isNotBlank()) { "无效的书源配置项" }
+            require(it.key.matches(SETTING_KEY_REGEX) && it.label.isNotBlank()) { "无效的书源配置项" }
             require(it.type in setOf("text", "password", "switch", "select", "directory", "multiselect", "button")) { "未知配置类型 ${it.type}" }
             require(it.type != "directory" || canBrowse) { "目录设置需要 browse 能力" }
             require(it.type !in setOf("select", "multiselect") || it.options.isNotEmpty()) { "选择项不能为空" }

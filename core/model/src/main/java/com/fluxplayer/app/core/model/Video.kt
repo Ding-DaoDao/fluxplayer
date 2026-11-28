@@ -25,7 +25,11 @@ data class Video(
 ) : Serializable {
 
     val displayName: String = nameWithExtension.substringBeforeLast(".")
-    val playedPercentage: Float = (playbackPosition.toFloat() / duration.toFloat()).takeIf { playbackPosition >= 0 } ?: 1f
+    val playedPercentage: Float = when {
+        playbackPosition < 0 -> 1f
+        duration <= 0L -> 0f
+        else -> playbackPosition.toFloat() / duration.toFloat()
+    }
 
     companion object {
         val sample = Video(
@@ -45,5 +49,15 @@ data class Video(
     }
 }
 
-fun List<Video>.recentPlayed(): Video? =
-    filter { it.lastPlayedAt != null }.sortedByDescending { it.lastPlayedAt?.time }.firstOrNull()
+fun List<Video>.recentPlayed(): Video? {
+    var latest: Video? = null
+    var latestTime = Long.MIN_VALUE
+    for (video in this) {
+        val time = video.lastPlayedAt?.time ?: continue
+        if (latest == null || time > latestTime) {
+            latest = video
+            latestTime = time
+        }
+    }
+    return latest
+}

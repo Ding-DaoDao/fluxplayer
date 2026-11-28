@@ -44,6 +44,7 @@ internal object ListeningStreamCache {
     fun setEnabled(context: Context, value: Boolean) {
         initialize(context)
         context.getSharedPreferences("listening_stream_cache", Context.MODE_PRIVATE).edit().putBoolean("enabled", value).apply()
+        if (value) cacheUnavailable = false
         enabledState.value = value
     }
 
@@ -78,11 +79,30 @@ internal object ListeningStreamCache {
         val current = cache(context)
         // 保留缓存实例和文件锁，避免清理后播放线程继续访问已释放实例。
         synchronized(current) { current.keys.toList().forEach(current::removeResource) }
+        cacheUnavailable = false
     }
 
     fun factory(context: Context, upstream: DataSource.Factory, namespace: String): DataSource.Factory {
         val appContext = context.applicationContext
         initialize(appContext)
+        val cacheFactoryLock = Any()
+        val cachedFactory = java.util.concurrent.atomic.AtomicReference<CacheDataSource.Factory?>(null)
+        fun getOrCreateCacheFactory(): CacheDataSource.Factory? {
+            cachedFactory.get()?.let { return it }
+            return synchronized(cacheFactoryLock) {
+                cachedFactory.get() ?: try {
+                    CacheDataSource.Factory()
+                        .setCache(cache(appContext))
+                        .setUpstreamDataSourceFactory(upstream)
+                        .setCacheKeyFactory { spec -> digest("$namespace\u0000${spec.key ?: spec.uri}") }
+                        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                        .also { cachedFactory.set(it) }
+                } catch (_: Exception) {
+                    cacheUnavailable = true
+                    null
+                }
+            }
+        }
         return DataSource.Factory {
             object : DataSource {
                 private val listeners = mutableListOf<TransferListener>()
@@ -98,11 +118,10 @@ internal object ListeningStreamCache {
                     // 清单随直播和鉴权更新，始终重新获取；分片和普通音频则按完整地址分别缓存。
                     val cacheable = enabledState.value && !cacheUnavailable && dataSpec.uri.scheme in setOf("http", "https") &&
                         dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && !path.endsWith(".m3u8") && !path.endsWith(".mpd")
-                    val source = if (cacheable) {
+                    val resolvedCacheFactory = if (cacheable) getOrCreateCacheFactory() else null
+                    val source = if (resolvedCacheFactory != null) {
                         try {
-                            CacheDataSource.Factory().setCache(cache(appContext)).setUpstreamDataSourceFactory(upstream)
-                                .setCacheKeyFactory { spec -> digest("$namespace\u0000${spec.key ?: spec.uri}") }
-                                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR).createDataSource()
+                            resolvedCacheFactory.createDataSource()
                         } catch (_: Exception) {
                             // 缓存不可用时仍允许直接播放。
                             cacheUnavailable = true

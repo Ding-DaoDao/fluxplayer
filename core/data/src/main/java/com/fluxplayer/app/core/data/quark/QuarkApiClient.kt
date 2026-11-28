@@ -107,7 +107,7 @@ class QuarkApiClient(
         val revision = CloudSessionFence.current(provider)
         val request = Request.Builder().url("$baseUrl/1/clouddrive/file/sort?pr=$pr&fr=pc&pdir_fid=0&_page=1&_size=1&_fetch_total=0")
             .get().header("cookie", cookie).header("User-Agent", if (isUc) UC_PLAY_UA else QUARK_UA).header("referer", homeUrl).build()
-        executeRequestAndGetResponse(request).use { response ->
+        executeRequestWithResponse(request) { response ->
             val json = JSONObject(response.body?.string().orEmpty())
             CloudSessionFence.checkCurrent(provider, revision)
             check(response.isSuccessful && json.optInt("code", -1) == 0 && json.optInt("status", 200) == 200 && json.optJSONObject("data") != null) { "Cookie 验证失败，请重新登录" }
@@ -246,8 +246,9 @@ class QuarkApiClient(
         val sentCookie = prepareCookie()
         val builder = Request.Builder().url(url).get()
         (buildHeaders() + extraHeaders).forEach { (k, v) -> builder.header(k, v) }
-        val resp = executeRequestAndGetResponse(builder.build())
-        val respBody = resp.use { it.body?.string() } ?: throw IllegalStateException("网盘响应为空")
+        val (resp, respBody) = executeRequestWithResponse(builder.build()) { resp ->
+            resp to (resp.body?.string() ?: throw IllegalStateException("网盘响应为空"))
+        }
         CloudSessionFence.checkCurrent(provider, sentRevision)
         if (resp.code == 401 && retry && refreshCookie()) return apiGet(url, false, extraHeaders)
         if (!resp.isSuccessful) {
@@ -270,8 +271,9 @@ class QuarkApiClient(
             builder.post("".toRequestBody(null))
         }
         (buildHeaders() + extraHeaders).forEach { (k, v) -> builder.header(k, v) }
-        val resp = executeRequestAndGetResponse(builder.build())
-        val respBody = resp.use { it.body?.string() } ?: throw IllegalStateException("网盘响应为空")
+        val (resp, respBody) = executeRequestWithResponse(builder.build()) { resp ->
+            resp to (resp.body?.string() ?: throw IllegalStateException("网盘响应为空"))
+        }
         CloudSessionFence.checkCurrent(provider, sentRevision)
         if (resp.code == 401 && retry && refreshCookie()) return apiPost(url, body, false, extraHeaders)
         if (!resp.isSuccessful) {
@@ -310,17 +312,16 @@ class QuarkApiClient(
         val reduced = expected.split(';').filterNot { it.trim().startsWith("__puus=") }.joinToString(";")
         val request = Request.Builder().url("$baseUrl/1/clouddrive/config?pr=$pr&fr=pc")
         (buildHeaders() + ("cookie" to reduced)).forEach { (key, value) -> request.header(key, value) }
-        val response = executeRequestAndGetResponse(request.build())
-        response.use {
+        executeRequestWithResponse(request.build()) {
             val current = getCookie()
             if (current != expected) {
                 // 另一个并发请求（或服务端自己）已经轮换过 Cookie：只要 `__uid` 没变就是同一个账号。
                 // 之前这里比整个 Cookie 串，`__puus` 轮换就会被误判成「网盘账号已变化」，重试又正常。
                 check(sameCookieAccount(expected, current)) { "网盘账号已变化，请重新操作" }
                 recordRefreshedAt(prefs)
-                return@withLock current.contains("__puus=")
+                return@executeRequestWithResponse current.contains("__puus=")
             }
-            if (!it.isSuccessful || it.headers("set-cookie").isEmpty()) return@withLock false
+            if (!it.isSuccessful || it.headers("set-cookie").isEmpty()) return@executeRequestWithResponse false
             val json = runCatching { JSONObject(it.body?.string().orEmpty()) }.getOrNull()
             val loginFailed = json?.optInt("code") == 31001 || json?.optInt("status") == 401
             updateCookieFromResponse(it, loginFailed, expected, sentRevision)

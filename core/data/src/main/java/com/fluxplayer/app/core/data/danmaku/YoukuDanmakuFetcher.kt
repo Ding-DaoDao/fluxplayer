@@ -5,6 +5,7 @@ import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -67,28 +68,34 @@ class YoukuDanmakuFetcher(
                         .header("Referer", "https://www.youku.com/")
                         .get()
                         .build()
-                    val resp = client.newCall(req).execute()
-                    Log.d(TAG, "tryJsonSearch: HTTP ${resp.code}")
-                    if (resp.isSuccessful) {
-                        val body = resp.body?.string()
-                        if (body != null) {
-                            Log.d(TAG, "tryJsonSearch: body=${body.take(300)}")
-                            try {
-                                val json = JSONObject(body)
-                                val youkuResults = parseYoukuJsonSearch(json)
-                                if (youkuResults.isNotEmpty()) return youkuResults
-                            } catch (e: Exception) {
-                                Log.d(TAG, "tryJsonSearch: parse failed: ${e.message}")
-                            }
+                    val body = client.newCall(req).execute().use { resp ->
+                        Log.d(TAG, "tryJsonSearch: HTTP ${resp.code}")
+                        if (resp.isSuccessful) {
+                            resp.body?.string()
+                        } else {
+                            Log.d(TAG, "tryJsonSearch: HTTP ${resp.code} FAILED")
+                            null
                         }
-                    } else {
-                        Log.d(TAG, "tryJsonSearch: HTTP ${resp.code} FAILED")
                     }
+                    if (body != null) {
+                        Log.d(TAG, "tryJsonSearch: body=${body.take(300)}")
+                        try {
+                            val json = JSONObject(body)
+                            val youkuResults = parseYoukuJsonSearch(json)
+                            if (youkuResults.isNotEmpty()) return youkuResults
+                        } catch (e: Exception) {
+                            Log.d(TAG, "tryJsonSearch: parse failed: ${e.message}")
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.d(TAG, "tryJsonSearch: network error: ${e.message}")
                 }
             }
             emptyList()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "tryJsonSearch: outer error: ${e.message}")
             emptyList()
@@ -150,25 +157,31 @@ class YoukuDanmakuFetcher(
                         .header("Cookie", cookie)
                         .get()
                         .build()
-                    val htmlResp = client.newCall(htmlReq).execute()
-                    Log.d(TAG, "tryHtmlSearch: $searchUrl HTTP ${htmlResp.code}")
-                    if (htmlResp.isSuccessful) {
-                        val html = htmlResp.body?.string()
-                        if (html != null) {
-                            Log.d(TAG, "tryHtmlSearch: $searchUrl len=${html.length}")
-                            val jsonResults = extractJsonFromHtml(html)
-                            if (jsonResults.isNotEmpty()) return jsonResults
-                            val cardResults = parseSearchCards(html)
-                            if (cardResults.isNotEmpty()) return cardResults
+                    val html = client.newCall(htmlReq).execute().use { htmlResp ->
+                        Log.d(TAG, "tryHtmlSearch: $searchUrl HTTP ${htmlResp.code}")
+                        if (htmlResp.isSuccessful) {
+                            htmlResp.body?.string()
+                        } else {
+                            Log.d(TAG, "tryHtmlSearch: HTTP ${htmlResp.code} FAILED")
+                            null
                         }
-                    } else {
-                        Log.d(TAG, "tryHtmlSearch: HTTP ${htmlResp.code} FAILED")
                     }
+                    if (html != null) {
+                        Log.d(TAG, "tryHtmlSearch: $searchUrl len=${html.length}")
+                        val jsonResults = extractJsonFromHtml(html)
+                        if (jsonResults.isNotEmpty()) return jsonResults
+                        val cardResults = parseSearchCards(html)
+                        if (cardResults.isNotEmpty()) return cardResults
+                    }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     Log.d(TAG, "tryHtmlSearch: network error: ${e.message}")
                 }
             }
             emptyList()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.d(TAG, "tryHtmlSearch: outer error: ${e.message}")
             emptyList()
@@ -183,8 +196,11 @@ class YoukuDanmakuFetcher(
                 .header("Referer", "https://www.youku.com/")
                 .get()
                 .build()
-            val resp = client.newCall(req).execute()
-            resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
+            client.newCall(req).execute().use { resp ->
+                resp.headers("Set-Cookie").joinToString("; ") { it.substringBefore(";") }
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -284,17 +300,18 @@ class YoukuDanmakuFetcher(
             // Try h5 API first
             val h5Url = "https://search.youku.com/api/search?appScene=show_episode&showIds=$currentId&appCaller=h5"
             Log.d(TAG, "getEpisodes: h5 GET $h5Url")
-            val h5Resp = client.newCall(
+            val h5Body = client.newCall(
                 Request.Builder()
                     .url(h5Url)
                     .header("User-Agent", PC_UA)
                     .header("Referer", "https://www.youku.com/")
                     .get()
                     .build()
-            ).execute()
-            Log.d(TAG, "getEpisodes: h5 HTTP ${h5Resp.code}")
-            if (h5Resp.isSuccessful) {
-                val h5Body = h5Resp.body?.string() ?: ""
+            ).execute().use { h5Resp ->
+                Log.d(TAG, "getEpisodes: h5 HTTP ${h5Resp.code}")
+                if (h5Resp.isSuccessful) h5Resp.body?.string() ?: "" else null
+            }
+            if (h5Body != null) {
                 Log.d(TAG, "getEpisodes: h5 body len=${h5Body.length}, sample=${h5Body.take(200)}")
                 try {
                     addYoukuEpisodes(JSONObject(h5Body), episodes, seenVids)
@@ -307,17 +324,18 @@ class YoukuDanmakuFetcher(
             // Try pc API
             val pcUrl = "https://search.youku.com/api/search?appScene=show_episode&showIds=$currentId&appCaller=pc"
             Log.d(TAG, "getEpisodes: pc GET $pcUrl")
-            val pcResp = client.newCall(
+            val pcBody = client.newCall(
                 Request.Builder()
                     .url(pcUrl)
                     .header("User-Agent", PC_UA)
                     .header("Referer", "https://www.youku.com/")
                     .get()
                     .build()
-            ).execute()
-            Log.d(TAG, "getEpisodes: pc HTTP ${pcResp.code}")
-            if (pcResp.isSuccessful) {
-                val pcBody = pcResp.body?.string() ?: ""
+            ).execute().use { pcResp ->
+                Log.d(TAG, "getEpisodes: pc HTTP ${pcResp.code}")
+                if (pcResp.isSuccessful) pcResp.body?.string() ?: "" else null
+            }
+            if (pcBody != null) {
                 Log.d(TAG, "getEpisodes: pc body len=${pcBody.length}, sample=${pcBody.take(200)}")
                 val pcJson = JSONObject(pcBody)
                 val pcSeries = pcJson.optJSONArray("serisesList") ?: JSONArray()
@@ -361,6 +379,8 @@ class YoukuDanmakuFetcher(
 
             Log.d(TAG, "getEpisodes: total ${episodes.size} episodes")
             episodes
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getEpisodes: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
@@ -490,27 +510,26 @@ class YoukuDanmakuFetcher(
                         .post(("data=$dataStr").toRequestBody(null))
                         .build()
 
-                    val resp = client.newCall(req).execute()
-                    if (resp.isSuccessful) {
-                        val respBody = resp.body?.string()
-                        if (respBody != null) {
-                            val resultJson = JSONObject(respBody)
-                            val dataObj = resultJson.optJSONObject("data")
-                            if (dataObj != null) {
-                                val danmuInfo = dataObj.optString("result", "")
-                                if (danmuInfo != null) {
-                                    val danmuResult = JSONObject(danmuInfo)
-                                    if (danmuResult.optString("code", "") != "-1") {
-                                        val danmuData = JSONObject(danmuResult.optString("data", "{}"))
-                                        val danmuArray = danmuData.optJSONArray("result")
-                                        if (danmuArray != null) {
-                                            for (i in 0 until danmuArray.length()) {
-                                                val dm = danmuArray.optJSONObject(i) ?: continue
-                                                val line = formatYoukuBarrage(dm)
-                                                if (line != null) {
-                                                    xmlBuilder.append(line)
-                                                    hasData = true
-                                                }
+                    val respBody = client.newCall(req).execute().use { resp ->
+                        if (resp.isSuccessful) resp.body?.string() else null
+                    }
+                    if (respBody != null) {
+                        val resultJson = JSONObject(respBody)
+                        val dataObj = resultJson.optJSONObject("data")
+                        if (dataObj != null) {
+                            val danmuInfo = dataObj.optString("result", "")
+                            if (danmuInfo != null) {
+                                val danmuResult = JSONObject(danmuInfo)
+                                if (danmuResult.optString("code", "") != "-1") {
+                                    val danmuData = JSONObject(danmuResult.optString("data", "{}"))
+                                    val danmuArray = danmuData.optJSONArray("result")
+                                    if (danmuArray != null) {
+                                        for (i in 0 until danmuArray.length()) {
+                                            val dm = danmuArray.optJSONObject(i) ?: continue
+                                            val line = formatYoukuBarrage(dm)
+                                            if (line != null) {
+                                                xmlBuilder.append(line)
+                                                hasData = true
                                             }
                                         }
                                     }
@@ -518,6 +537,8 @@ class YoukuDanmakuFetcher(
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                 }
             }
@@ -530,6 +551,8 @@ class YoukuDanmakuFetcher(
             }
 
             ByteArrayInputStream(xmlBuilder.toString().toByteArray(Charsets.UTF_8))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fetchDanmaku failed for $url", e)
             null
@@ -572,14 +595,17 @@ class YoukuDanmakuFetcher(
                 .header("User-Agent", PC_UA)
                 .get()
                 .build()
-            val resp = client.newCall(req).execute()
-            for (cookie in resp.headers("Set-Cookie")) {
-                val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
-                if (trimmed.startsWith("cna=")) {
-                    return trimmed.removePrefix("cna=")
+            client.newCall(req).execute().use { resp ->
+                for (cookie in resp.headers("Set-Cookie")) {
+                    val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
+                    if (trimmed.startsWith("cna=")) {
+                        return trimmed.removePrefix("cna=")
+                    }
                 }
+                ""
             }
-            ""
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             ""
         }
@@ -593,19 +619,22 @@ class YoukuDanmakuFetcher(
                 .header("User-Agent", PC_UA)
                 .get()
                 .build()
-            val resp = client.newCall(req).execute()
-            val result = mutableMapOf<String, String>()
-            for (cookie in resp.headers("Set-Cookie")) {
-                val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
-                when {
-                    trimmed.startsWith("_m_h5_tk=") ->
-                        result["_m_h5_tk"] = trimmed.removePrefix("_m_h5_tk=")
-                    trimmed.startsWith("_m_h5_tk_enc=") ->
-                        result["_m_h5_tk_enc"] = trimmed.removePrefix("_m_h5_tk_enc=")
+            client.newCall(req).execute().use { resp ->
+                val result = mutableMapOf<String, String>()
+                for (cookie in resp.headers("Set-Cookie")) {
+                    val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
+                    when {
+                        trimmed.startsWith("_m_h5_tk=") ->
+                            result["_m_h5_tk"] = trimmed.removePrefix("_m_h5_tk=")
+                        trimmed.startsWith("_m_h5_tk_enc=") ->
+                            result["_m_h5_tk_enc"] = trimmed.removePrefix("_m_h5_tk_enc=")
+                    }
                 }
+                if (!result.containsKey("_m_h5_tk") || !result.containsKey("_m_h5_tk_enc")) null
+                else result
             }
-            if (!result.containsKey("_m_h5_tk") || !result.containsKey("_m_h5_tk_enc")) null
-            else result
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             null
         }
@@ -619,13 +648,16 @@ class YoukuDanmakuFetcher(
                 .header("User-Agent", PC_UA)
                 .get()
                 .build()
-            val resp = client.newCall(req).execute()
-            if (resp.isSuccessful) {
-                val body = resp.body?.string()
-                if (body != null) {
-                    JSONObject(body).optLong("duration", 0L)
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (body != null) {
+                        JSONObject(body).optLong("duration", 0L)
+                    } else 0L
                 } else 0L
-            } else 0L
+            }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             0L
         }

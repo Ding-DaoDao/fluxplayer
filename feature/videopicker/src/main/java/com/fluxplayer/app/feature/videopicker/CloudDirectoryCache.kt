@@ -4,6 +4,9 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import com.fluxplayer.app.core.model.WebDavResource
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -26,44 +29,65 @@ object CloudDirectoryCache {
      */
     private const val CACHE_VERSION = 2
 
+    @Volatile
     private var prefs: SharedPreferences? = null
 
+    private val memoryCache = ConcurrentHashMap<String, List<WebDavResource>>()
+    private val cacheGeneration = AtomicLong(0L)
+
+    private val ioExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "CloudDirectoryCache").apply { isDaemon = true }
+    }
+
     fun init(context: Context) {
-        prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
     private fun ensurePrefs(context: Context): SharedPreferences {
-        return prefs ?: context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { prefs = it }
+        return prefs ?: context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).also { prefs = it }
     }
 
     /**
-     * 缓存目录列表到磁盘
+     * 缓存目录列表到磁盘（后台单线程串行序列化与落盘，避免阻塞主线程）
      */
     fun put(context: Context, provider: String, fileId: String, items: List<WebDavResource>) {
-        val key = "dir_${com.fluxplayer.app.core.common.CloudAccountIdentity.cacheKey(provider)}_${fileId}"
-        val json = JSONArray()
-        items.forEach { item ->
-            json.put(
-                JSONObject().apply {
-                    put("path", item.path)
-                    put("name", item.name)
-                    put("isDirectory", item.isDirectory)
-                    put("size", item.size)
-                    put("lastModified", item.lastModified)
-                    // 封面 URL 必须持久化：缺失会让缓存恢复的目录全部退化为默认图标
-                    put("thumbnailUrl", item.thumbnailUrl)
-                    put("fileCount", item.fileCount)
-                    put("folderSize", item.folderSize)
-                    put("category", item.category)
-                    put("createdAt", item.createdAt)
+        val appContext = context.applicationContext
+        val key = "dir_${com.fluxplayer.app.core.common.CloudAccountIdentity.cacheKey(provider)}_$fileId"
+        val snapshot = items.toList()
+        val generation = cacheGeneration.get()
+        memoryCache[key] = snapshot
+        ioExecutor.execute {
+            if (cacheGeneration.get() != generation) return@execute
+            try {
+                val json = JSONArray()
+                snapshot.forEach { item ->
+                    json.put(
+                        JSONObject().apply {
+                            put("path", item.path)
+                            put("name", item.name)
+                            put("isDirectory", item.isDirectory)
+                            put("size", item.size)
+                            put("lastModified", item.lastModified)
+                            // 封面 URL 必须持久化：缺失会让缓存恢复的目录全部退化为默认图标
+                            put("thumbnailUrl", item.thumbnailUrl)
+                            put("fileCount", item.fileCount)
+                            put("folderSize", item.folderSize)
+                            put("category", item.category)
+                            put("createdAt", item.createdAt)
+                        },
+                    )
                 }
-            )
+                val payload = JSONObject()
+                    .put("v", CACHE_VERSION)
+                    .put("items", json)
+                    .toString()
+                if (cacheGeneration.get() == generation) {
+                    ensurePrefs(appContext).edit().putString(key, payload).apply()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "写入目录缓存失败 $key: ${e.message}")
+            }
         }
-        val payload = JSONObject()
-            .put("v", CACHE_VERSION)
-            .put("items", json)
-            .toString()
-        ensurePrefs(context).edit().putString(key, payload).apply()
     }
 
     /**
@@ -74,6 +98,7 @@ object CloudDirectoryCache {
      */
     fun get(context: Context, provider: String, fileId: String): List<WebDavResource>? {
         val key = "dir_${com.fluxplayer.app.core.common.CloudAccountIdentity.cacheKey(provider)}_${fileId}"
+        memoryCache[key]?.let { return it }
         val raw = ensurePrefs(context).getString(key, null) ?: return null
         return try {
             val envelope = JSONObject(raw)
@@ -84,7 +109,7 @@ object CloudDirectoryCache {
                 return null
             }
             val jsonArray = envelope.getJSONArray("items")
-            (0 until jsonArray.length()).map { i ->
+            val parsed = (0 until jsonArray.length()).map { i ->
                 val obj = jsonArray.getJSONObject(i)
                 WebDavResource(
                     name = obj.optString("name"),
@@ -99,6 +124,8 @@ object CloudDirectoryCache {
                     createdAt = obj.optString("createdAt"),
                 )
             }
+            memoryCache.putIfAbsent(key, parsed)
+            parsed
         } catch (e: Exception) {
             Log.w(TAG, "读取目录缓存失败 $key: ${e.message}")
             null
@@ -107,16 +134,23 @@ object CloudDirectoryCache {
 
     /** 登出时清除缓存 */
     fun clear(context: Context, provider: String) {
-        val p = ensurePrefs(context)
+        val appContext = context.applicationContext
+        val prefix = "dir_${com.fluxplayer.app.core.common.CloudAccountIdentity.cacheKey(provider)}_"
+        cacheGeneration.incrementAndGet()
+        memoryCache.keys.removeIf { it.startsWith(prefix) }
+        val p = ensurePrefs(appContext)
         val editor = p.edit()
-        p.all.keys.filter { it.startsWith("dir_${com.fluxplayer.app.core.common.CloudAccountIdentity.cacheKey(provider)}_") }
+        p.all.keys.filter { it.startsWith(prefix) }
             .forEach { editor.remove(it) }
         editor.apply()
     }
 
     /** 清除所有云盘目录缓存（清除历史时使用） */
     fun clearAll(context: Context) {
-        val p = ensurePrefs(context)
+        val appContext = context.applicationContext
+        cacheGeneration.incrementAndGet()
+        memoryCache.clear()
+        val p = ensurePrefs(appContext)
         val editor = p.edit()
         p.all.keys.filter { it.startsWith("dir_") }
             .forEach { editor.remove(it) }

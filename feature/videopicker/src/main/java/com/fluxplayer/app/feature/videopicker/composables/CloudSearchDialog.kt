@@ -294,7 +294,7 @@ internal fun CloudSearchDialog(
             title = { Text("未能读取的目录") },
             text = {
                 LazyColumn {
-                    items(progress.issues) { issue ->
+                    items(progress.issues, key = { "${it.path}|${it.message}" }) { issue ->
                         Column(Modifier.padding(vertical = 8.dp)) {
                             Text(issue.path, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
                             Text(issue.message, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

@@ -18,7 +18,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
     private val listeners = mutableListOf<androidx.media3.datasource.TransferListener>()
     private val active = java.util.concurrent.ConcurrentHashMap.newKeySet<DataSource>()
     private var direct: DataSource? = null
-    private var executor: java.util.concurrent.ExecutorService? = null
+    private var parallelActive = false
     private val pending = ArrayDeque<Future<ByteArray>>()
 
     @Volatile private var closed = false
@@ -85,9 +85,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
             end = if (dataSpec.length == C.LENGTH_UNSET.toLong()) total else minOf(total, position + dataSpec.length)
             firstRemaining = range.second - range.first + 1
             next = position + firstRemaining
-            executor = Executors.newFixedThreadPool(CONNECTIONS) { runnable ->
-                Thread(runnable, "QuarkRange").apply { isDaemon = true }
-            }
+            parallelActive = true
             android.util.Log.i("QuarkRange", "原画分段读取已启用：首段256KiB，预读3段，每段1MiB")
             fillQueue()
             return end - position
@@ -115,7 +113,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
             val identity = validator!!
             val expectedTotal = total
             val session = generation.get()
-            pending.add(executor!!.submit(Callable { fetch(start, size, request, identity, expectedTotal, session) }))
+            pending.add(sharedExecutor.submit(Callable { fetch(start, size, request, identity, expectedTotal, session) }))
         }
     }
 
@@ -154,7 +152,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
         if (length == 0) return 0
         if (closed) throw InterruptedIOException("原画读取已取消")
-        if (executor == null) return direct!!.read(buffer, offset, length)
+        if (!parallelActive) return direct!!.read(buffer, offset, length)
         if (position >= end) return C.RESULT_END_OF_INPUT
         if (firstRemaining > 0) {
             val read = direct!!.read(buffer, offset, minOf(length.toLong(), firstRemaining).toInt())
@@ -178,7 +176,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
             } catch (error: ExecutionException) {
                 // 失败后从尚未交付给播放器的位置串行续读，避免坏分段和重复字节。
                 stopWorkers()
-                executor = null
+                parallelActive = false
                 if (closed) throw InterruptedIOException("原画读取已取消")
                 android.util.Log.w("QuarkRange", "分段读取失败，从未交付位置回退到单连接")
                 openDirect(spec!!.buildUpon().setPosition(position).setLength(end - position).build())
@@ -205,7 +203,6 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
     private fun stopWorkers() {
         pending.forEach { it.cancel(true) }
         pending.clear()
-        executor?.shutdownNow()
         active.toList().forEach { runCatching { release(it) } }
     }
 
@@ -213,7 +210,7 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
         closed = true
         generation.incrementAndGet()
         stopWorkers()
-        executor = null
+        parallelActive = false
         direct = null
         bytes = null
         firstRemaining = 0
@@ -226,11 +223,17 @@ internal class ParallelRangeDataSource(private val upstream: DataSource.Factory)
         private const val CONNECTIONS = 3
         private const val WARMUP = 256L * 1024
         private const val CHUNK = 1024L * 1024
+        private val RANGE_REGEX = Regex("bytes (\\d+)-(\\d+)/(\\d+)")
+        private val sharedExecutor: java.util.concurrent.ExecutorService =
+            Executors.newFixedThreadPool(CONNECTIONS * 2) { runnable ->
+                Thread(runnable, "QuarkRange").apply { isDaemon = true }
+            }
+
         private fun header(headers: Map<String, List<String>>, name: String) =
             headers.entries.firstOrNull { it.key.equals(name, true) }?.value?.firstOrNull()
 
         private fun parseRange(value: String?): Triple<Long, Long, Long>? {
-            val parts = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(value ?: return null)?.groupValues ?: return null
+            val parts = RANGE_REGEX.matchEntire(value ?: return null)?.groupValues ?: return null
             val start = parts[1].toLongOrNull() ?: return null
             val end = parts[2].toLongOrNull() ?: return null
             val total = parts[3].toLongOrNull() ?: return null

@@ -10,7 +10,9 @@ import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 class GetSortedFoldersUseCase @Inject constructor(
     private val mediaRepository: MediaRepository,
@@ -19,16 +21,20 @@ class GetSortedFoldersUseCase @Inject constructor(
 ) {
 
     operator fun invoke(): Flow<List<Folder>> {
+        val sortPrefsFlow = preferencesRepository.applicationPreferences
+            .map { Triple(it.sortBy, it.sortOrder, it.excludeFolders) }
+            .distinctUntilChanged()
+
         return combine(
             mediaRepository.getFoldersFlow(),
-            preferencesRepository.applicationPreferences,
-        ) { folders, preferences ->
-
+            sortPrefsFlow,
+        ) { folders, (sortBy, sortOrder, excludeFolders) ->
+            val excludedSet = excludeFolders.toHashSet()
             val nonExcludedDirectories = folders.filter {
-                it.mediaList.isNotEmpty() && it.path !in preferences.excludeFolders
+                it.mediaList.isNotEmpty() && it.path !in excludedSet
             }
 
-            val sort = Sort(by = preferences.sortBy, order = preferences.sortOrder)
+            val sort = Sort(by = sortBy, order = sortOrder)
             nonExcludedDirectories.sortedWith(sort.folderComparator())
         }.flowOn(defaultDispatcher)
     }

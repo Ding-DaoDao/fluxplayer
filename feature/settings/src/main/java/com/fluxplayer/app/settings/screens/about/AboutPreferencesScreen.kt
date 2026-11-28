@@ -146,22 +146,19 @@ fun AboutApp(
                 horizontal = 8.dp,
             )
             .drawWithCache {
-                val cx = size.width - size.width * fraction
-                val cy = size.height * fraction
-
-                val gradient = Brush.radialGradient(
-                    colors = listOf(colorPrimary, colorTertiary),
-                    center = Offset(cx, cy),
-                    radius = 800f,
-                )
-
+                val colors = listOf(colorPrimary, colorTertiary)
+                val radiusPx = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
                 onDrawBehind {
+                    val cx = size.width - size.width * fraction
+                    val cy = size.height * fraction
+                    val gradient = Brush.radialGradient(
+                        colors = colors,
+                        center = Offset(cx, cy),
+                        radius = 800f,
+                    )
                     drawRoundRect(
                         brush = gradient,
-                        cornerRadius = CornerRadius(
-                            cornerRadius.toPx(),
-                            cornerRadius.toPx(),
-                        ),
+                        cornerRadius = radiusPx,
                     )
                 }
             }

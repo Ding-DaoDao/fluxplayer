@@ -151,7 +151,9 @@ fun TingshuSourceContent(
             }
         }
         // 多入口书源：把入口摊平成分类条，首屏已经自动加载第一类，不再多一层「浏览书籍」。
-        val categoryEntries = state.menus.flatMap { menu -> menu.tabs.map { menu.title to it } }
+        val categoryEntries = remember(state.menus) {
+            state.menus.flatMap { menu -> menu.tabs.map { menu.title to it } }
+        }
         if (categoryEntries.isNotEmpty() && state.searchKeyword == null && pendingBook == null) {
             val multipleMenus = state.menus.size > 1
             LazyRow(
@@ -186,6 +188,7 @@ fun TingshuSourceContent(
         val visibleBooks = remember(state.books, state.sortMode) {
             state.books.distinctBy { it.bookUrl }.sortedForDisplay(state.sortMode)
         }
+        val chunkedBooks = remember(visibleBooks) { visibleBooks.chunked(3) }
         // 换目录、换分类、换关键词、切排序或切视图都回到顶部：重排后停在中间会像「没生效」
         LaunchedEffect(state.searchKeyword, state.directoryId, state.currentCategoryUrl, state.sortMode, state.viewMode) { listState.scrollToItem(0) }
         // 触底自动加载下一页：提前 3 项预加载，滚到底后不再触发
@@ -245,7 +248,7 @@ fun TingshuSourceContent(
                     }
                 }
                 if (state.viewMode == BookViewMode.GRID) {
-                    items(visibleBooks.chunked(3), key = { row -> "books-${row.first().bookUrl}" }) { row ->
+                    items(chunkedBooks, key = { row -> "books-${row.first().bookUrl}" }) { row ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             row.forEach { book ->
                                 SourceBookTile(

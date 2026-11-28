@@ -9,6 +9,7 @@ import com.fluxplayer.app.core.model.SurfaceStyle
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -21,6 +22,9 @@ class MainViewModel @Inject constructor(
     init {
         // 首次升级修复旧底栏配置；之后用户主动关闭玻璃的选择不会被覆盖。
         viewModelScope.launch {
+            if (preferencesRepository.persistedApplicationPreferences.first().glassSettingsVersion >= 1) {
+                return@launch
+            }
             preferencesRepository.updateApplicationPreferences { preferences ->
                 if (preferences.glassSettingsVersion >= 1) {
                     preferences

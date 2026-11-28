@@ -64,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -152,12 +153,18 @@ fun MediaPickerRoute(
     val activeWebDavServers by viewModel.activeWebDavServers.collectAsStateWithLifecycle()
     if (!uiState.preferencesLoaded) return
 
-    val visibleTabs = remember(uiState.preferences) {
+    val prefs = uiState.preferences
+    val visibleTabs = remember(
+        prefs.showVideosTab,
+        prefs.showBrowseTab,
+        prefs.showHistoryTab,
+        prefs.showAudiobookTab,
+    ) {
         buildList {
-            if (uiState.preferences.showVideosTab) add(0)
-            if (uiState.preferences.showBrowseTab) add(1)
-            if (uiState.preferences.showHistoryTab) add(2)
-            if (uiState.preferences.showAudiobookTab) add(3)
+            if (prefs.showVideosTab) add(0)
+            if (prefs.showBrowseTab) add(1)
+            if (prefs.showHistoryTab) add(2)
+            if (prefs.showAudiobookTab) add(3)
         }.ifEmpty { listOf(0) }
     }
 
@@ -547,7 +554,7 @@ internal fun MediaPickerScreen(
                     targetState = selectedTab,
                     modifier = Modifier.fillMaxSize()
                         .hazeSource(hazeState)
-                        .then(if (backdrop != null) Modifier.layerBackdrop(backdrop) else Modifier),
+                        .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
                     animationSpec = tween(if (uiState.preferences.navAnimationsEnabled) 280 else 0, easing = EaseOutCubic),
                     label = "TabTransition",
                 ) { tab ->
@@ -687,9 +694,11 @@ internal fun MediaPickerScreen(
             }
         }
 
-        LaunchedEffect(lazyGridState.isScrollInProgress) {
-            if (isFabExpanded && lazyGridState.isScrollInProgress) {
-                isFabExpanded = false
+        LaunchedEffect(lazyGridState) {
+            snapshotFlow { lazyGridState.isScrollInProgress }.collect { scrolling ->
+                if (scrolling && isFabExpanded) {
+                    isFabExpanded = false
+                }
             }
         }
 

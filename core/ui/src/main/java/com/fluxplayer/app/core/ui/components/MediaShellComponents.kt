@@ -163,8 +163,9 @@ fun MediaPullToRefreshBox(
 /** 花形图标底座与设置、来源入口共用，保持大小和内边距一致。 */
 @Composable
 fun MediaIconBadge(icon: ImageVector, enabled: Boolean = true, modifier: Modifier = Modifier) {
+    val badgeShape = MaterialShapes.Cookie7Sided.toShape()
     Box(
-        modifier = modifier.size(44.dp).mediaGlass(MaterialShapes.Cookie7Sided.toShape()).clip(MaterialShapes.Cookie7Sided.toShape())
+        modifier = modifier.size(44.dp).mediaGlass(badgeShape).clip(badgeShape)
             .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (mediaGlassEnabled()) 0.35f else 1f).applyAlpha(enabled)),
         contentAlignment = Alignment.Center,
     ) {
@@ -369,17 +370,16 @@ fun MediaAlertDialog(
 }
 
 @Composable
-private fun SkeletonBlock(modifier: Modifier) {
-    val animation = rememberInfiniteTransition(label = "media-skeleton")
-    val phase by animation.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "media-skeleton-phase")
+private fun SkeletonBlock(modifier: Modifier, phaseProvider: () -> Float) {
     val base = MaterialTheme.colorScheme.surfaceContainerHigh
     val highlight = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.8f)
     Box(
         modifier.clip(RoundedCornerShape(14.dp)).background(base).drawWithCache {
+            val shimmerColors = listOf(Color.Transparent, highlight, Color.Transparent)
             onDrawWithContent {
                 drawContent()
-                val center = size.width * (phase * 3f - 1f)
-                drawRect(Brush.linearGradient(listOf(Color.Transparent, highlight, Color.Transparent), Offset(center - size.width, 0f), Offset(center + size.width, size.height)))
+                val center = size.width * (phaseProvider() * 3f - 1f)
+                drawRect(Brush.linearGradient(shimmerColors, Offset(center - size.width, 0f), Offset(center + size.width, size.height)))
             }
         },
     )
@@ -388,6 +388,8 @@ private fun SkeletonBlock(modifier: Modifier) {
 /** 等待列表时先保留内容占位，避免整页只剩转圈。 */
 @Composable
 fun MediaListSkeleton(modifier: Modifier = Modifier, contentPadding: PaddingValues = PaddingValues(20.dp)) {
+    val animation = rememberInfiniteTransition(label = "media-skeleton")
+    val phase = animation.animateFloat(0f, 1f, infiniteRepeatable(tween(1200, easing = LinearEasing)), label = "media-skeleton-phase")
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
@@ -403,11 +405,11 @@ fun MediaListSkeleton(modifier: Modifier = Modifier, contentPadding: PaddingValu
         items(5) {
             Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    SkeletonBlock(Modifier.width(88.dp).height(64.dp))
+                    SkeletonBlock(Modifier.width(88.dp).height(64.dp), phaseProvider = phase::value)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SkeletonBlock(Modifier.fillMaxWidth(0.8f).height(18.dp))
-                        SkeletonBlock(Modifier.fillMaxWidth(0.55f).height(12.dp))
-                        SkeletonBlock(Modifier.fillMaxWidth().height(6.dp))
+                        SkeletonBlock(Modifier.fillMaxWidth(0.8f).height(18.dp), phaseProvider = phase::value)
+                        SkeletonBlock(Modifier.fillMaxWidth(0.55f).height(12.dp), phaseProvider = phase::value)
+                        SkeletonBlock(Modifier.fillMaxWidth().height(6.dp), phaseProvider = phase::value)
                     }
                 }
             }

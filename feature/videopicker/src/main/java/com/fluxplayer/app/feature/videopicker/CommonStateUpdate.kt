@@ -26,4 +26,7 @@ data class CommonStateUpdate<TBreadcrumb>(
     val pickerFolders: List<WebDavResource>? = null,
     val pickerIsLoading: Boolean? = null,
     val playedUriSet: Set<String>? = null,
+    val clearError: Boolean = false,
+    val clearScrollTargetParentKey: Boolean = false,
+    val clearPicker: Boolean = false,
 )

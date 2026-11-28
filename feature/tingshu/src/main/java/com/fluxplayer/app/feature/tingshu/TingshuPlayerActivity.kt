@@ -96,7 +96,7 @@ class TingshuPlayerActivity : ComponentActivity() {
                         onBackClick = { finish() },
                         bookPath = book.key,
                         bookName = book.title,
-                        chapterNames = book.episodes.map { it.title },
+                        chapterNames = remember(book) { book.episodes.map { it.title } },
                         chapterProgress = remember(book, progresses) { repository.chapterProgress(book) },
                         currentChapterIndex = state.index,
                         introSkipSeconds = state.introSkipSeconds,

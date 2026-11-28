@@ -34,26 +34,11 @@ fun DanmakuOverlay(
 ) {
     var danmakuView by remember { mutableStateOf<DanmakuView?>(null) }
     var controller by remember { mutableStateOf<DanmakuController?>(null) }
+    var lastAppliedConfig by remember { mutableStateOf<DanmakuConfig?>(null) }
 
     // 获取 density（remember 内初始化，避免每次重组都写入 state）
     val context = LocalContext.current
     var density by remember { mutableFloatStateOf(context.resources.displayMetrics.density) }
-
-    // DisposableEffect: 监听播放状态变化（暂停/恢复）
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                val v = danmakuView
-                if (v != null) {
-                    if (isPlaying) v.resumePlayback() else v.pausePlayback()
-                }
-            }
-        }
-        player?.addListener(listener)
-        onDispose {
-            player?.removeListener(listener)
-        }
-    }
 
     // disabled 时也保持 View 实例（用 visibility 控制），避免反复重建
     AndroidView(
@@ -103,27 +88,30 @@ fun DanmakuOverlay(
             })
 
             danmakuView = view
+            lastAppliedConfig = config
             view
         },
         update = { view ->
-            view.danmakuOpacity = config.opacity
-            view.speedMultiplier = config.speed
-            view.timeOffsetMs = config.timeOffsetMs.toLong()
-            view.trackSpacingPx = (config.trackSpacingDp * density).toInt()
-            view.targetFps = config.targetFps
-            view.bottomMargin = (config.bottomSafeAreaPx * density).toInt()
-            view.maxActiveDanmaku = config.maxDanmakuCount
-            view.displayDensity = density
-            view.danmakuDensity = config.density
-            view.blockKeywords = config.blockKeywords
-            view.displayMode = config.displayMode
-            view.baseFontSizePx = config.fontSize * density
+            if (lastAppliedConfig != config) {
+                view.danmakuOpacity = config.opacity
+                view.speedMultiplier = config.speed
+                view.timeOffsetMs = config.timeOffsetMs.toLong()
+                view.trackSpacingPx = (config.trackSpacingDp * density).toInt()
+                view.targetFps = config.targetFps
+                view.bottomMargin = (config.bottomSafeAreaPx * density).toInt()
+                view.maxActiveDanmaku = config.maxDanmakuCount
+                view.displayDensity = density
+                view.danmakuDensity = config.density
+                view.blockKeywords = config.blockKeywords
+                view.displayMode = config.displayMode
+                view.baseFontSizePx = config.fontSize * density
+                lastAppliedConfig = config
+                // 配置变化后重新计算轨道
+                view.post { view.reconfigure() }
+            }
 
             // 根据 enabled 控制 visibility
             view.visibility = if (enabled && danmakuList != null) View.VISIBLE else View.GONE
-
-            // 配置变化后重新计算轨道
-            view.post { view.reconfigure() }
 
             // 从 View tag 取 Controller（避免 Compose state 时序问题）
             val latestCtl = view.getTag() as? DanmakuController ?: controller

@@ -4,6 +4,7 @@ import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -55,8 +56,7 @@ class MgtvDanmakuFetcher(
                     .header("Referer", url)
                     .get()
                     .build()
-                val resp = client.newCall(req).execute()
-                val body = resp.body?.string()
+                val body = client.newCall(req).execute().use { resp -> resp.body?.string() }
                 if (body != null) {
                     val jsonMatch = Regex("""\{[\S\s]+\}""").find(body)
                     if (jsonMatch != null) {
@@ -65,6 +65,8 @@ class MgtvDanmakuFetcher(
                             ?.takeIf { it.isNotEmpty() }
                     } else null
                 } else null
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 null
             }
@@ -86,8 +88,7 @@ class MgtvDanmakuFetcher(
                             .header("Referer", url)
                             .get()
                             .build()
-                        val resp = client.newCall(req).execute()
-                        val body = resp.body?.string() ?: break
+                        val body = client.newCall(req).execute().use { resp -> resp.body?.string() } ?: break
                         val data = JSONObject(body).optJSONObject("data")
                         if (data == null) {
                             fileNum++
@@ -107,6 +108,8 @@ class MgtvDanmakuFetcher(
                             }
                         }
                         fileNum++
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         break
                     }
@@ -124,8 +127,7 @@ class MgtvDanmakuFetcher(
                             .header("Referer", url)
                             .get()
                             .build()
-                        val resp = client.newCall(req).execute()
-                        val body = resp.body?.string() ?: break
+                        val body = client.newCall(req).execute().use { resp -> resp.body?.string() } ?: break
 
                         val jsonMatch = Regex("""\{[\S\s]+\}""").find(body)
                         if (jsonMatch == null) break
@@ -156,6 +158,8 @@ class MgtvDanmakuFetcher(
                             }
                         }
                         time = danmuData.optInt("next", time + 60000)
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         break
                     }
@@ -169,6 +173,8 @@ class MgtvDanmakuFetcher(
             }
 
             ByteArrayInputStream(xmlBuilder.toString().toByteArray(Charsets.UTF_8))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fetchDanmaku failed for $url", e)
             null
@@ -263,14 +269,14 @@ class MgtvDanmakuFetcher(
                 .get()
                 .build()
 
-            val response = client.newCall(request).execute()
-            Log.d(TAG, "search: HTTP ${response.code}")
-            if (!response.isSuccessful) {
-                Log.w(TAG, "search: HTTP ${response.code} FAILED")
-                return emptyList()
+            val body = client.newCall(request).execute().use { response ->
+                Log.d(TAG, "search: HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "search: HTTP ${response.code} FAILED")
+                    return emptyList()
+                }
+                response.body?.string() ?: ""
             }
-
-            val body = response.body?.string() ?: ""
             if (body.isBlank()) { Log.w(TAG, "search: empty body"); return emptyList() }
             Log.d(TAG, "search: body len=${body.length}, sample=${body.take(200)}")
 
@@ -331,6 +337,8 @@ class MgtvDanmakuFetcher(
 
             Log.d(TAG, "search: parsed ${results.size} results")
             results
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "search: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
@@ -358,21 +366,21 @@ class MgtvDanmakuFetcher(
 
             val firstUrl = "https://pcweb.api.mgtv.com/episode/list?_support=10000000&version=5.5.35&video_id=$vid&page=1&size=30&allowedRC=1&_support=10000000"
             Log.d(TAG, "getEpisodes: page 1 GET $firstUrl")
-            val firstResp = client.newCall(
+            val firstBody = client.newCall(
                 Request.Builder()
                     .url(firstUrl)
                     .header("User-Agent", PC_UA)
                     .header("Referer", url)
                     .get()
                     .build()
-            ).execute()
-
-            Log.d(TAG, "getEpisodes: page 1 HTTP ${firstResp.code}")
-            if (!firstResp.isSuccessful) {
-                Log.w(TAG, "getEpisodes: page 1 HTTP ${firstResp.code} FAILED")
-                return emptyList()
+            ).execute().use { firstResp ->
+                Log.d(TAG, "getEpisodes: page 1 HTTP ${firstResp.code}")
+                if (!firstResp.isSuccessful) {
+                    Log.w(TAG, "getEpisodes: page 1 HTTP ${firstResp.code} FAILED")
+                    return emptyList()
+                }
+                firstResp.body?.string() ?: ""
             }
-            val firstBody = firstResp.body?.string() ?: ""
             if (firstBody.isBlank()) { Log.w(TAG, "getEpisodes: page 1 empty body"); return emptyList() }
             Log.d(TAG, "getEpisodes: page 1 body len=${firstBody.length}, sample=${firstBody.take(200)}")
 
@@ -391,23 +399,24 @@ class MgtvDanmakuFetcher(
                 for (page in 2..totalPage) {
                     val pageUrl = "https://pcweb.api.mgtv.com/episode/list?_support=10000000&version=5.5.35&video_id=$vid&page=$page&size=30&allowedRC=1&_support=10000000"
                     try {
-                        val resp = client.newCall(
+                        val body = client.newCall(
                             Request.Builder()
                                 .url(pageUrl)
                                 .header("User-Agent", PC_UA)
                                 .header("Referer", url)
                                 .get()
                                 .build()
-                        ).execute()
-                        if (resp.isSuccessful) {
-                            val body = resp.body?.string()
-                            if (body != null) {
-                                val pageList = JSONObject(body).optJSONObject("data")?.optJSONArray("list")
-                                if (pageList != null) {
-                                    addEpisodesFromList(pageList, url, allEpisodes, seenUrls)
-                                }
+                        ).execute().use { resp ->
+                            if (resp.isSuccessful) resp.body?.string() else null
+                        }
+                        if (body != null) {
+                            val pageList = JSONObject(body).optJSONObject("data")?.optJSONArray("list")
+                            if (pageList != null) {
+                                addEpisodesFromList(pageList, url, allEpisodes, seenUrls)
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
                         // continue to next page
                     }
@@ -416,6 +425,8 @@ class MgtvDanmakuFetcher(
 
             Log.d(TAG, "getEpisodes: total ${allEpisodes.size} episodes")
             allEpisodes
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getEpisodes: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()

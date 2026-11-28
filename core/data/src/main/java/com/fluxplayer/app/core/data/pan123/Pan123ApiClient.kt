@@ -111,10 +111,9 @@ class Pan123ApiClient(
             header("auth-key", signature.first).header("auth-value", signature.second)
             header("loginuuid", loginUuid())
         }.build()
-        val response = executeRequestAndGetResponse(request)
-        val retryAfter = response.header("Retry-After")
-        val httpCode = response.code
-        val text = response.use { it.body?.string() }.orEmpty()
+        val (retryAfter, httpCode, text) = executeRequestWithResponse(request) { response ->
+            Triple(response.header("Retry-After"), response.code, response.body?.string().orEmpty())
+        }
         CloudSessionFence.checkCurrent("pan123", revision)
         val json = try {
             JSONObject(text)

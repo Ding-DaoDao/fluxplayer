@@ -98,6 +98,7 @@ class DanmakuView @JvmOverloads constructor(
 
     private val trackAllocator = DanmakuTrackAllocator()
     private val paintCache = HashMap<Float, Paint>()
+    private val reusableMetrics = Paint.FontMetrics()
     private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         isAntiAlias = true
         typeface = Typeface.DEFAULT_BOLD
@@ -132,7 +133,14 @@ class DanmakuView @JvmOverloads constructor(
     // ── 公开 API ──────────────────────────────────────────
 
     fun setDanmakuList(list: List<Danmaku>) {
-        allDanmaku = list.sortedBy { it.timeMs }
+        var isSorted = true
+        for (i in 1 until list.size) {
+            if (list[i].timeMs < list[i - 1].timeMs) {
+                isSorted = false
+                break
+            }
+        }
+        allDanmaku = if (isSorted) list else list.sortedBy { it.timeMs }
         nextEmitIndex = 0
         activeDanmaku.clear()
         trackAllocator.clear()
@@ -341,12 +349,14 @@ class DanmakuView @JvmOverloads constructor(
 
     /** 固定弹幕占据的垂直区域不能与滚动轨道重叠。 */
     private fun fixedLaneAvailable(y: Float, fontSize: Float): Boolean {
-        val metrics = getOrCreatePaint(fontSize, Color.WHITE, 1f).fontMetrics
+        getOrCreatePaint(fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
+        val ascent = reusableMetrics.ascent
+        val descent = reusableMetrics.descent
         return activeDanmaku.none { active ->
             if (active.mode == Danmaku.MODE_SCROLL) return@none false
-            val other = getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).fontMetrics
-            y + metrics.descent > active.y + other.ascent &&
-                y + metrics.ascent < active.y + other.descent
+            getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
+            y + descent > active.y + reusableMetrics.ascent &&
+                y + ascent < active.y + reusableMetrics.descent
         }
     }
 
@@ -355,21 +365,23 @@ class DanmakuView @JvmOverloads constructor(
         if (trackAllocator.trackCount == 0 ||
             nowMs - danmaku.timeMs >= ActiveDanmaku.FIXED_DURATION_MS
         ) return false
-        val metrics = getOrCreatePaint(danmaku.fontSize, danmaku.color, danmakuOpacity).fontMetrics
-        val laneHeight = max(trackAllocator.trackHeight, metrics.descent - metrics.ascent)
+        getOrCreatePaint(danmaku.fontSize, danmaku.color, danmakuOpacity).getFontMetrics(reusableMetrics)
+        val ascent = reusableMetrics.ascent
+        val descent = reusableMetrics.descent
+        val laneHeight = max(trackAllocator.trackHeight, descent - ascent)
         val top = trackAllocator.topPadding.toFloat()
         val bottom = height.toFloat() - bottomMargin
         for (slot in 0 until trackAllocator.trackCount) {
             val y = if (danmaku.mode == Danmaku.MODE_BOTTOM) {
-                bottom - metrics.descent - slot * laneHeight
+                bottom - descent - slot * laneHeight
             } else {
-                top - metrics.ascent + slot * laneHeight
+                top - ascent + slot * laneHeight
             }
-            if (y + metrics.ascent < top || y + metrics.descent > bottom) continue
+            if (y + ascent < top || y + descent > bottom) continue
             val occupied = activeDanmaku.any { active ->
-                val other = getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).fontMetrics
-                y + metrics.descent > active.y + other.ascent &&
-                    y + metrics.ascent < active.y + other.descent
+                getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
+                y + descent > active.y + reusableMetrics.ascent &&
+                    y + ascent < active.y + reusableMetrics.descent
             }
             if (occupied) continue
             val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)

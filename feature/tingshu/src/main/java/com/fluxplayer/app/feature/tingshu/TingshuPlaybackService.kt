@@ -44,7 +44,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -100,10 +99,12 @@ class TingshuPlaybackService : MediaSessionService() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var resolveJob: Job? = null
     private var refreshJob: Job? = null
+    private var tickerJob: Job? = null
     private var activeBook: ListeningBook? = null
     private var activeIndex = 0
     private var sleepSeconds = 0L
     private val preferences by lazy { getSharedPreferences("tingshu_playback", MODE_PRIVATE) }
+    private val downloads by lazy { ListeningDownloads(this) }
     private var introSkipSeconds = 0
     private var outroSkipSeconds = 0
     private var sleepEpisodes = 0
@@ -131,6 +132,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 resolveJob?.cancel()
                 refreshJob?.cancel()
                 artworkJob?.cancel()
+                stopTicker()
                 preload?.cancel()
                 preload = null
                 preloadKey = null
@@ -148,20 +150,18 @@ class TingshuPlaybackService : MediaSessionService() {
         )
         val audioFocusPreferences = (application as? ListeningAudioPreferencesProvider)?.listeningRequireAudioFocus ?: flowOf(true)
         val headsetPreferences = (application as? ListeningAudioPreferencesProvider)?.listeningPauseOnHeadsetDisconnect ?: flowOf(true)
-        val initialPreferences = runBlocking(Dispatchers.IO) { audioFocusPreferences.first() to headsetPreferences.first() }
-        requireAudioFocus = initialPreferences.first
         player = ExoPlayer.Builder(this).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 requireAudioFocus,
             )
-            setHandleAudioBecomingNoisy(initialPreferences.second)
+            setHandleAudioBecomingNoisy(true)
             addListener(object : Player.Listener {
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     if (ListeningPlayback.state.value.resolving) return
                     updateState()
                     if (playbackState == Player.STATE_ENDED) {
-                        saveProgress()
+                        saveProgress(updateIntent = true)
                         val book = activeBook ?: return
                         if (activeIndex == book.episodes.lastIndex) {
                             sleepEpisodes = 0
@@ -191,15 +191,17 @@ class TingshuPlaybackService : MediaSessionService() {
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (!isPlaying) stopTicker()
                     if (ListeningPlayback.state.value.resolving) return
                     if (isPlaying) {
+                        startTicker()
                         ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(lastPlayedAt = System.currentTimeMillis())
                         val playedAt = ListeningPlayback.state.value.lastPlayedAt
                         activeBook?.let { book -> scope.launch { repository.markPlayed(book, playedAt) } }
                     }
                     updateState()
                     // 开始播放就保存当前章节，避免首次记录等待周期保存才补齐进度。
-                    saveProgress()
+                    saveProgress(updateIntent = true)
                 }
 
                 override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -222,7 +224,15 @@ class TingshuPlaybackService : MediaSessionService() {
                         return
                     }
                     updateState()
-                    if (!playWhenReady) saveProgress()
+                    if (!playWhenReady) saveProgress(updateIntent = true)
+                }
+
+                override fun onPositionDiscontinuity(
+                    oldPosition: Player.PositionInfo,
+                    newPosition: Player.PositionInfo,
+                    reason: Int,
+                ) {
+                    if (!ListeningPlayback.state.value.resolving) updateState()
                 }
 
                 override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
@@ -254,7 +264,7 @@ class TingshuPlaybackService : MediaSessionService() {
                         error = ListeningErrors.describe(error, "音频播放失败", status),
                     )
                     // 终止错误后让普通播放按钮产生新的播放意图，统一重新解析失效地址。
-                    saveProgress()
+                    saveProgress(updateIntent = true)
                     player.pause()
                 }
             })
@@ -360,11 +370,16 @@ class TingshuPlaybackService : MediaSessionService() {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 ),
             ).build()
-        scope.launch {
+    }
+
+    private fun startTicker() {
+        if (tickerJob?.isActive == true) return
+        tickerJob = scope.launch {
             var seconds = 0
-            while (true) {
+            while (player.isPlaying) {
                 delay(1000)
-                if (player.isPlaying && sleepSeconds > 0 && --sleepSeconds == 0L) {
+                if (!player.isPlaying) break
+                if (sleepSeconds > 0 && --sleepSeconds == 0L) {
                     player.pause()
                 }
                 updateState()
@@ -401,6 +416,11 @@ class TingshuPlaybackService : MediaSessionService() {
                 }
             }
         }
+    }
+
+    private fun stopTicker() {
+        tickerJob?.cancel()
+        tickerJob = null
     }
 
     private fun select(book: ListeningBook, index: Int, position: Long, retry: Boolean = false) {
@@ -450,7 +470,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 val resolvedIndex = listeningChapterIndex(book.episodes.map { it.url }, index, requestedUrl)
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(book = book, index = resolvedIndex, position = position, loading = true, resolving = true)
                 val ready = preload.takeIf { !retry && preloadKey == key && preloadEpisodeUrl == book.episodes[resolvedIndex].url && System.currentTimeMillis() - preloadAt < 90_000 }
-                val offline = ListeningDownloads(this@TingshuPlaybackService).offlineUri(book, resolvedIndex)
+                val offline = downloads.offlineUri(book, resolvedIndex)
                 val resource = if (offline != null) {
                     ListeningResource(offline.toString(), emptyMap())
                 } else if (ready != null) {
@@ -495,6 +515,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 loadNotificationArtwork(book)
                 updateResumeIntent()
                 updateState()
+                if (player.isPlaying) startTicker()
             } catch (error: Throwable) {
                 if (error is CancellationException && error !is TimeoutCancellationException) throw error
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(
@@ -572,16 +593,20 @@ class TingshuPlaybackService : MediaSessionService() {
         )
     }
 
-    private fun saveProgress() {
+    private fun saveProgress(updateIntent: Boolean = false, synchronous: Boolean = false) {
         val book = activeBook ?: return
-        updateResumeIntent()
+        if (updateIntent) updateResumeIntent()
         val progress = currentProgress() ?: return
         if (progress.duration <= 0) return
-        repository.saveProgress(
-            book.key,
-            progress,
-            ListeningPlayback.state.value.lastPlayedAt,
-        )
+        val bookKey = book.key
+        val playedAt = ListeningPlayback.state.value.lastPlayedAt
+        if (synchronous) {
+            repository.saveProgress(bookKey, progress, playedAt)
+        } else {
+            scope.launch(Dispatchers.IO) {
+                repository.saveProgress(bookKey, progress, playedAt)
+            }
+        }
     }
 
     private fun currentProgress(): ListeningProgress? {
@@ -642,7 +667,8 @@ class TingshuPlaybackService : MediaSessionService() {
                 preload = null
                 preloadKey = null
                 preloadEpisodeUrl = null
-                val renamed = refreshed.episodes.count { latest -> book.episodes.any { it.url == latest.url && it.title != latest.title } }
+                val previousTitles = book.episodes.associate { it.url to it.title }
+                val renamed = refreshed.episodes.count { latest -> previousTitles[latest.url]?.let { it != latest.title } == true }
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(
                     refreshing = false,
                     directoryMessage = "目录已更新：共 ${refreshed.episodes.size} 集，新增 ${(refreshed.episodes.size - book.episodes.size).coerceAtLeast(0)} 集，名称更新 $renamed 集",
@@ -659,7 +685,7 @@ class TingshuPlaybackService : MediaSessionService() {
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        saveProgress()
+        saveProgress(updateIntent = true)
         super.onTaskRemoved(rootIntent)
     }
 
@@ -669,7 +695,7 @@ class TingshuPlaybackService : MediaSessionService() {
         com.fluxplayer.app.feature.player.PlaybackCoordinator.shared.release(this)
         destroying = true
         preferences.edit().putFloat("speed", player.playbackParameters.speed).apply()
-        saveProgress()
+        saveProgress(synchronous = true)
         scope.cancel()
         session.release()
         player.release()

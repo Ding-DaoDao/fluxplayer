@@ -160,9 +160,33 @@ object DanmakuParser {
                 append("</d>\n")
             }
 
-            context.contentResolver.openOutputStream(uri, "wa")?.use { out ->
-                // "wa" = append mode
-                out.write(line.toByteArray(Charsets.UTF_8))
+            val existing = runCatching {
+                context.contentResolver.openInputStream(uri)?.use {
+                    it.bufferedReader(Charsets.UTF_8).readText()
+                }
+            }.getOrNull().orEmpty()
+            val updated = if (existing.isBlank()) {
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<i>\n$line</i>\n"
+            } else {
+                val closingIdx = existing.lastIndexOf("</i>")
+                if (closingIdx >= 0) {
+                    buildString(existing.length + line.length + 1) {
+                        append(existing, 0, closingIdx)
+                        if (closingIdx > 0 && existing[closingIdx - 1] != '\n') append('\n')
+                        append(line)
+                        append(existing, closingIdx, existing.length)
+                    }
+                } else {
+                    buildString(existing.length + line.length + 6) {
+                        append(existing)
+                        if (existing.isNotEmpty() && !existing.endsWith('\n')) append('\n')
+                        append(line)
+                        append("</i>\n")
+                    }
+                }
+            }
+            context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+                out.write(updated.toByteArray(Charsets.UTF_8))
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to append danmaku to file", e)

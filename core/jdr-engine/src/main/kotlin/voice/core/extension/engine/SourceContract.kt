@@ -58,32 +58,33 @@ public object SourceContract {
         } catch (error: Exception) {
             throw SourceContractException("search 返回的不是合法 JSON", error)
         }
-        if (element is JsonArray) return SearchPage(if (page == 1) parseSearchResults(value) else emptyList(), 1)
-        if (element !is JsonObject || element["items"] !is JsonArray) {
-            throw SourceContractException("search 必须返回数组或包含 items 数组的分页对象")
-        }
+        if (element is JsonArray) return SearchPage(if (page == 1) parseSearchResults(element) else emptyList(), 1)
+        val items = (element as? JsonObject)?.get("items") as? JsonArray
+            ?: throw SourceContractException("search 必须返回数组或包含 items 数组的分页对象")
         val total = (element["totalPages"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
         val next = (element["nextPage"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull()
         if (total != null && total < page || next != null && next != page + 1) {
             throw SourceContractException("search 分页信息无效")
         }
-        return SearchPage(parseSearchResults(element.getValue("items").toString()), total ?: next ?: page)
+        return SearchPage(parseSearchResults(items), total ?: next ?: page)
     }
 
-    public fun parseSearchResults(json: String): List<SearchItem> {
-        return parseItems(json, "search") { item, index ->
-            val id = item.stringField(listOf("id"), index)
-            val title = item.stringField(listOf("bookTitle", "title"), index)
-            SearchItem(
-                id = id,
-                title = title,
-                author = item.stringField(listOf("bookAnchor", "author", "teller"), index, optional = true),
-                cover = item.stringField(listOf("bookImage", "cover"), index, optional = true),
-                intro = item.stringField(listOf("bookDesc", "intro", "description"), index, optional = true),
-                trackCount = item.intField(listOf("count", "trackCount", "total"), index, optional = true) ?: 0,
-                extra = item,
-            )
-        }
+    public fun parseSearchResults(json: String): List<SearchItem> = parseItems(json, "search", ::parseSearchItem)
+
+    public fun parseSearchResults(array: JsonArray): List<SearchItem> = parseItems(array, "search", ::parseSearchItem)
+
+    public fun parseSearchItem(item: JsonObject, index: Int = 0): SearchItem {
+        val id = item.stringField(listOf("id"), index)
+        val title = item.stringField(listOf("bookTitle", "title"), index)
+        return SearchItem(
+            id = id,
+            title = title,
+            author = item.stringField(listOf("bookAnchor", "author", "teller"), index, optional = true),
+            cover = item.stringField(listOf("bookImage", "cover"), index, optional = true),
+            intro = item.stringField(listOf("bookDesc", "intro", "description"), index, optional = true),
+            trackCount = item.intField(listOf("count", "trackCount", "total"), index, optional = true) ?: 0,
+            extra = item,
+        )
     }
 
     public fun parseChapters(json: String): List<ChapterItem> {
@@ -169,12 +170,18 @@ public object SourceContract {
         if (element !is JsonArray) {
             throw SourceContractException("$stage 必须返回数组")
         }
-        return element.mapIndexed { index, item ->
-            if (item !is JsonObject) {
-                throw SourceContractException("$stage[$index] 不是对象")
-            }
-            mapItem(item, index)
+        return parseItems(element, stage, mapItem)
+    }
+
+    private inline fun <T> parseItems(
+        element: JsonArray,
+        stage: String,
+        mapItem: (JsonObject, Int) -> T,
+    ): List<T> = element.mapIndexed { index, item ->
+        if (item !is JsonObject) {
+            throw SourceContractException("$stage[$index] 不是对象")
         }
+        mapItem(item, index)
     }
 
     private fun String.decodeJsonLenient() = json.parseToJsonElement(this)

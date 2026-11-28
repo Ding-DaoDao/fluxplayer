@@ -70,9 +70,10 @@ class CustomDownloadManager @Inject constructor() {
                         temporaryFile = partial
                         val totalBytes = body.contentLength()
                         var downloadedBytes = 0L
+                        var lastProgressEmitMs = 0L
                         body.byteStream().use { input ->
                             partial.outputStream().use { output ->
-                                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                                val buffer = ByteArray(DOWNLOAD_BUFFER_SIZE)
                                 while (true) {
                                     if (!continuation.isActive) throw IOException("下载已取消")
                                     val count = input.read(buffer)
@@ -80,14 +81,18 @@ class CustomDownloadManager @Inject constructor() {
                                     if (!continuation.isActive) throw IOException("下载已取消")
                                     output.write(buffer, 0, count)
                                     downloadedBytes += count
-                                    onProgress?.invoke(
-                                        DownloadProgress(
-                                            fileName = fileName,
-                                            progress = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f,
-                                            downloadedBytes = downloadedBytes,
-                                            totalBytes = totalBytes,
-                                        ),
-                                    )
+                                    val now = System.currentTimeMillis()
+                                    if (onProgress != null && (now - lastProgressEmitMs >= PROGRESS_EMIT_INTERVAL_MS || (totalBytes > 0 && downloadedBytes >= totalBytes))) {
+                                        lastProgressEmitMs = now
+                                        onProgress.invoke(
+                                            DownloadProgress(
+                                                fileName = fileName,
+                                                progress = if (totalBytes > 0) (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f) else 0f,
+                                                downloadedBytes = downloadedBytes,
+                                                totalBytes = totalBytes,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -121,5 +126,11 @@ class CustomDownloadManager @Inject constructor() {
     }
 
     private fun sanitizeFileName(name: String): String =
-        name.replace(Regex("[/\\\\:*?\"<>|]"), "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "download"
+        name.replace(INVALID_FILENAME_REGEX, "_").takeUnless { it.isBlank() || it == "." || it == ".." } ?: "download"
+
+    companion object {
+        private const val DOWNLOAD_BUFFER_SIZE = 64 * 1024
+        private const val PROGRESS_EMIT_INTERVAL_MS = 100L
+        private val INVALID_FILENAME_REGEX = Regex("[/\\\\:*?\"<>|]")
+    }
 }

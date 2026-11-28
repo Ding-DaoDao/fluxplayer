@@ -22,10 +22,14 @@ import com.fluxplayer.app.feature.videopicker.navigation.FolderArgs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -61,18 +65,24 @@ class MediaPickerViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            playbackHistoryRepository.getAllHistoryFlow().collect { history ->
-                // 按 parentPath 分组，每组只保留最新一条
-                val latestPerDir = history
-                    .filter { it.parentPath != null }
-                    .groupBy { it.parentPath!! }
-                    .mapValues { (_, list) -> list.maxByOrNull { it.lastPlayedTime }!! }
-                    .values.map { it.uriString }.toSet()
-                uiStateInternal.update { currentState ->
-                    currentState.copy(playedUriSet = latestPerDir)
+            playbackHistoryRepository.getAllHistoryFlow()
+                .map { history ->
+                    // 按 parentPath 分组，每组只保留最新一条
+                    history
+                        .asSequence()
+                        .filter { it.parentPath != null }
+                        .groupBy { it.parentPath }
+                        .values
+                        .mapNotNull { list -> list.maxByOrNull { it.lastPlayedTime }?.uriString }
+                        .toSet()
                 }
-
-            }
+                .distinctUntilChanged()
+                .flowOn(Dispatchers.Default)
+                .collect { latestPerDir ->
+                    uiStateInternal.update { currentState ->
+                        currentState.copy(playedUriSet = latestPerDir)
+                    }
+                }
         }
         viewModelScope.launch {
             getSortedMediaUseCase.invoke(folderPath).collect {
@@ -155,8 +165,11 @@ class MediaPickerViewModel @Inject constructor(
     private fun refresh() {
         viewModelScope.launch {
             uiStateInternal.update { it.copy(refreshing = true) }
-            mediaSynchronizer.refresh()
-            uiStateInternal.update { it.copy(refreshing = false) }
+            try {
+                mediaSynchronizer.refresh()
+            } finally {
+                uiStateInternal.update { it.copy(refreshing = false) }
+            }
         }
     }
 

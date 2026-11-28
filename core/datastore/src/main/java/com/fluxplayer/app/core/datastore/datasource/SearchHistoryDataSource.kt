@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.datastore.datasource
 import androidx.datastore.core.DataStore
 import com.fluxplayer.app.core.common.Logger
 import com.fluxplayer.app.core.model.SearchHistory
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 
@@ -21,7 +22,7 @@ class SearchHistoryDataSource @Inject constructor(
     ) {
         try {
             searchHistoryDataStore.updateData(transform)
-        } catch (ioException: Exception) {
+        } catch (ioException: IOException) {
             Logger.logError(TAG, "Failed to update search history: $ioException")
         }
     }

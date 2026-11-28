@@ -15,16 +15,18 @@ import org.json.JSONObject
 /** 仅按 MCP 请求访问本应用界面，不记录事件或读取其他应用。 */
 class McpAccessibilityService : AccessibilityService() {
     companion object {
+        @Volatile
         private var connected: McpAccessibilityService? = null
         private val mutableAvailable = MutableStateFlow(false)
         val available = mutableAvailable.asStateFlow()
 
         fun execute(name: String, args: JSONObject): JSONObject {
-            val service = connected ?: throw IllegalStateException("请先开启 Flux Player 辅助功能服务")
+            val service = connected ?: throw McpToolException("请先开启 Flux Player 辅助功能服务")
             return service.perform(name, args)
         }
     }
 
+    private val stateLock = Any()
     private var snapshot = 0L
     private val fingerprints = mutableMapOf<String, String>()
 
@@ -42,11 +44,13 @@ class McpAccessibilityService : AccessibilityService() {
             connected = null
             mutableAvailable.value = false
         }
-        fingerprints.clear()
+        synchronized(stateLock) {
+            fingerprints.clear()
+        }
         super.onDestroy()
     }
 
-    private fun perform(name: String, args: JSONObject): JSONObject {
+    private fun perform(name: String, args: JSONObject): JSONObject = synchronized(stateLock) {
         val root = rootInActiveWindow ?: throw McpToolException("没有可访问的前台界面，请先打开 App")
         try {
             if (root.packageName?.toString() != packageName) throw McpToolException("请先将 Flux Player 切到前台；不操作其他应用或系统授权页面")
@@ -55,12 +59,12 @@ class McpAccessibilityService : AccessibilityService() {
                 fingerprints.clear()
                 val nodes = JSONArray()
                 collect(root, "0", nodes, 0)
-                return JSONObject().put("snapshot_id", snapshot).put("nodes", nodes)
+                return@synchronized JSONObject().put("snapshot_id", snapshot).put("nodes", nodes)
                     .put("truncated", nodes.length() >= 800)
             }
             if (name == "app_back") {
                 fingerprints.clear()
-                return JSONObject().put("accepted", performGlobalAction(GLOBAL_ACTION_BACK))
+                return@synchronized JSONObject().put("accepted", performGlobalAction(GLOBAL_ACTION_BACK))
             }
             if (name == "tap_app_ui" || name == "swipe_app_ui") {
                 val bounds = Rect().also(root::getBoundsInScreen)
@@ -73,10 +77,10 @@ class McpAccessibilityService : AccessibilityService() {
                     moveTo(x.toFloat(), y.toFloat())
                     if (name == "swipe_app_ui") lineTo(endX.toFloat(), endY.toFloat())
                 }
-                val duration = if (name == "swipe_app_ui") args.optLong("duration_ms", 400) else 50L
+                val duration = (if (name == "swipe_app_ui") args.optLong("duration_ms", 400) else 50L).coerceIn(1L, 60_000L)
                 fingerprints.clear()
                 val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, duration)).build()
-                return JSONObject().put("accepted", dispatchGesture(gesture, null, null))
+                return@synchronized JSONObject().put("accepted", dispatchGesture(gesture, null, null))
                     .put("note", "手势已提交，请重新读取界面确认结果")
             }
             requireTool(args.getLong("snapshot_id") == snapshot, "界面快照已过期，请重新读取")
@@ -100,7 +104,7 @@ class McpAccessibilityService : AccessibilityService() {
                 }
                 val accepted = node.performAction(action, bundle)
                 fingerprints.clear()
-                return JSONObject().put("accepted", accepted).put("note", "请重新读取界面确认操作结果")
+                return@synchronized JSONObject().put("accepted", accepted).put("note", "请重新读取界面确认操作结果")
             } finally {
                 node.recycle()
             }

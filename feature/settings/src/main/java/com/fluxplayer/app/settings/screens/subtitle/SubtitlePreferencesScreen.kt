@@ -178,7 +178,7 @@ private fun SubtitlePreferencesContent(
                         text = stringResource(id = R.string.preferred_subtitle_lang),
                         onDismissClick = { onEvent(SubtitlePreferencesUiEvent.ShowDialog(null)) },
                     ) {
-                        items(languages) {
+                        items(languages, key = { it.second }) {
                             RadioTextButton(
                                 text = it.first,
                                 selected = it.second == uiState.preferences.preferredSubtitleLanguage,
@@ -210,22 +210,25 @@ private fun SubtitlePreferencesContent(
                 }
 
                 SubtitlePreferenceDialog.SubtitleEncodingDialog -> {
+                    val supportedCharsets = remember(charsetResource) {
+                        charsetResource.mapNotNull { label ->
+                            val charset = label.substringAfterLast("(", "").removeSuffix(")")
+                            if (charset.isEmpty() || Charset.isSupported(charset)) label to charset else null
+                        }
+                    }
                     OptionsDialog(
                         text = stringResource(id = R.string.subtitle_text_encoding),
                         onDismissClick = { onEvent(SubtitlePreferencesUiEvent.ShowDialog(null)) },
                     ) {
-                        items(charsetResource) {
-                            val currentCharset = it.substringAfterLast("(", "").removeSuffix(")")
-                            if (currentCharset.isEmpty() || Charset.isSupported(currentCharset)) {
-                                RadioTextButton(
-                                    text = it,
-                                    selected = currentCharset == uiState.preferences.subtitleTextEncoding,
-                                    onClick = {
-                                        onEvent(SubtitlePreferencesUiEvent.UpdateSubtitleEncoding(currentCharset))
-                                        onEvent(SubtitlePreferencesUiEvent.ShowDialog(null))
-                                    },
-                                )
-                            }
+                        items(supportedCharsets, key = { it.first }) { (label, currentCharset) ->
+                            RadioTextButton(
+                                text = label,
+                                selected = currentCharset == uiState.preferences.subtitleTextEncoding,
+                                onClick = {
+                                    onEvent(SubtitlePreferencesUiEvent.UpdateSubtitleEncoding(currentCharset))
+                                    onEvent(SubtitlePreferencesUiEvent.ShowDialog(null))
+                                },
+                            )
                         }
                     }
                 }

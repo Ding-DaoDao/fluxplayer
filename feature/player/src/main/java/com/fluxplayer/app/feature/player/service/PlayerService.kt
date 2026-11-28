@@ -82,13 +82,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.guava.future
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
@@ -164,6 +166,7 @@ class PlayerService : MediaSessionService() {
      */
     @Volatile
     private var isAudioSession = false
+    private val isPlayingFlow = MutableStateFlow(false)
     private var nextAfterAudioSleep = false
     private var speedSaveJob: Job? = null
 
@@ -457,6 +460,7 @@ class PlayerService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             super.onIsPlayingChanged(isPlaying)
+            isPlayingFlow.value = isPlaying
             mediaSession?.run {
                 persistence.savePosition(
                     uri = player.currentMediaItem?.mediaId ?: return@run,
@@ -813,8 +817,11 @@ class PlayerService : MediaSessionService() {
 
     override fun onCreate() {
         super.onCreate()
-        // 服务必须同步创建会话，先在 IO 线程读取磁盘参数，避免默认值覆盖缓冲设置。
-        loadedPlayerPreferences = runBlocking(Dispatchers.IO) { preferencesRepository.persistedPlayerPreferences.first() }
+        loadedPlayerPreferences = kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+            kotlinx.coroutines.withTimeoutOrNull(300L) {
+                preferencesRepository.persistedPlayerPreferences.first()
+            } ?: preferencesRepository.playerPreferences.value
+        }
 
         persistence = PlaybackPersistence(applicationContext, mediaRepository, playbackHistoryRepository, saveScope)
         mediaItemEnricher = MediaItemEnricher(
@@ -869,6 +876,7 @@ class PlayerService : MediaSessionService() {
             key = { if (isAudioSession) localListeningBookPath(mediaSession?.player?.currentMediaItem)?.let { "local:$it" } else null },
             reset = {
                 isAudioSession = false
+                isPlayingFlow.value = false
                 localProgressSaveJob?.cancel()
                 mediaSession?.player?.apply {
                     pause()
@@ -888,10 +896,33 @@ class PlayerService : MediaSessionService() {
             }
         }
 
-        // 音轨偏好与隧道参数实时交给现有轨道选择器。
+        // 音轨偏好与隧道参数实时交给现有轨道选择器，同时同步持久化后的播放配置。
         serviceScope.launch {
+            var appliedInitialPrefs = false
             preferencesRepository.persistedPlayerPreferences
-                .onEach { loadedPlayerPreferences = it }
+                .onEach { prefs ->
+                    loadedPlayerPreferences = prefs
+                    val currentPlayer = mediaSession?.player
+                    (currentPlayer as? ExoPlayer)?.pauseAtEndOfMediaItems =
+                        if (isAudioSession) AudioSleepTimer.state.value.remainingEpisodes == 1 else !prefs.autoplay
+                    val targetRepeatMode = when (prefs.loopMode) {
+                        LoopMode.OFF -> Player.REPEAT_MODE_OFF
+                        LoopMode.ONE -> Player.REPEAT_MODE_ONE
+                        LoopMode.ALL -> Player.REPEAT_MODE_ALL
+                    }
+                    if (currentPlayer != null && currentPlayer.repeatMode != targetRepeatMode) {
+                        currentPlayer.repeatMode = targetRepeatMode
+                    }
+                    if (!appliedInitialPrefs) {
+                        appliedInitialPrefs = true
+                        if (!isAudioSession && currentPlayer != null && currentPlayer.mediaItemCount == 0) {
+                            sessionPlaybackSpeed = prefs.defaultPlaybackSpeed
+                            isRestoringPlaybackSpeed = true
+                            currentPlayer.setPlaybackSpeed(sessionPlaybackSpeed)
+                            isRestoringPlaybackSpeed = false
+                        }
+                    }
+                }
                 .map { TrackPreferences(it.tunneledPlayback, it.preferAacAudio, it.preferredAudioLanguage, it.preferredSubtitleLanguage) }
                 .distinctUntilChanged()
                 .collect { (tunneling, aac, audioLanguage, subtitleLanguage) ->
@@ -952,25 +983,51 @@ class PlayerService : MediaSessionService() {
                 }
         }
 
-        // 睡眠定时（按分钟）倒计时：仅在播放中计时，暂停不消耗；到时暂停播放。
+        // 睡眠定时（按分钟）倒计时与听书周期任务：仅在播放中或定时激活时运行，暂停且无定时挂起不空转。
         // 逻辑放在 Service 内，Activity 重建（旋转/息屏）不影响定时器
         serviceScope.launch {
-            while (true) {
-                delay(1000)
-                mediaSession?.player?.let {
-                    publishLocalAudiobook(it)
-                    applyLocalAudiobookSkip(it)
+            combine(
+                isPlayingFlow,
+                AudioSleepTimer.state.map { it.remainingSeconds > 0 }.distinctUntilChanged(),
+            ) { playing, hasSleepTimer -> playing || hasSleepTimer }
+                .distinctUntilChanged()
+                .collectLatest { active ->
+                    if (!active) {
+                        val currentPlayer = mediaSession?.player
+                        if (isAudioSession && LocalAudiobookPlayback.state.value.playing && currentPlayer != null) {
+                            localProgressTicks = 0
+                            publishLocalAudiobook(currentPlayer)
+                        } else if (!isAudioSession && LocalAudiobookPlayback.state.value.bookPath.isNotEmpty()) {
+                            localProgressTicks = 0
+                            LocalAudiobookPlayback.mutableState.value = LocalAudiobookPlaybackState()
+                        }
+                        return@collectLatest
+                    }
+                    while (true) {
+                        delay(1000)
+                        val currentPlayer = mediaSession?.player ?: continue
+                        if (isAudioSession) {
+                            if (currentPlayer.isPlaying) {
+                                publishLocalAudiobook(currentPlayer)
+                                applyLocalAudiobookSkip(currentPlayer)
+                                if (++localProgressTicks >= 5) {
+                                    localProgressTicks = 0
+                                    saveLocalAudiobookProgress()
+                                }
+                            } else if (LocalAudiobookPlayback.state.value.playing) {
+                                localProgressTicks = 0
+                                publishLocalAudiobook(currentPlayer)
+                            }
+                        } else if (LocalAudiobookPlayback.state.value.bookPath.isNotEmpty()) {
+                            localProgressTicks = 0
+                            LocalAudiobookPlayback.mutableState.value = LocalAudiobookPlaybackState()
+                        }
+                        if (AudioSleepTimer.state.value.remainingSeconds <= 0) continue
+                        if (currentPlayer.isPlaying && AudioSleepTimer.tickSecond()) {
+                            currentPlayer.pause()
+                        }
+                    }
                 }
-                if (LocalAudiobookPlayback.state.value.playing && ++localProgressTicks >= 5) {
-                    localProgressTicks = 0
-                    saveLocalAudiobookProgress()
-                }
-                if (AudioSleepTimer.state.value.remainingSeconds <= 0) continue
-                val currentPlayer = mediaSession?.player ?: continue
-                if (currentPlayer.isPlaying && AudioSleepTimer.tickSecond()) {
-                    currentPlayer.pause()
-                }
-            }
         }
     }
 
@@ -1057,8 +1114,8 @@ class PlayerService : MediaSessionService() {
         com.fluxplayer.app.core.mcp.McpPlaybackRegistry.unregister("video")
         com.fluxplayer.app.feature.player.ListeningHistorySessions.unregister(this)
         com.fluxplayer.app.feature.player.PlaybackCoordinator.shared.release(this)
-        super.onDestroy()
 
+        isPlayingFlow.value = false
         mediaSession?.player?.let(::publishLocalAudiobook)
         saveLocalAudiobookProgress()
         LocalAudiobookPlayback.mutableState.value = LocalAudiobookPlaybackState()
@@ -1102,8 +1159,12 @@ class PlayerService : MediaSessionService() {
             mediaSession = null
         }
         playbackCacheManager.release()
-        subtitleCacheDir.deleteFiles()
+        val staleSubtitleFiles = subtitleCacheDir.listFiles()?.toList().orEmpty()
+        if (staleSubtitleFiles.isNotEmpty()) {
+            saveScope.launch { staleSubtitleFiles.forEach { it.delete() } }
+        }
         serviceScope.cancel()
+        super.onDestroy()
     }
 
     /**
@@ -1257,22 +1318,21 @@ class PlayerService : MediaSessionService() {
         val savedPosition = currentPlayer.currentPosition
         val wasPlaying = currentPlayer.playWhenReady
 
-        // 投递到主线程执行 player/MediaSession 的重建，避免在监听器线程中 release
+        // 投递到主线程执行 player 原地切换，避免销毁 MediaSession 导致控制器断开
         serviceScope.launch {
             // 软件回退仅用于本次实例，不改动用户保存的偏好。
-            if (mediaSession?.player !== currentPlayer) return@launch
-            // 清理旧播放器和 MediaSession
+            val session = mediaSession ?: return@launch
+            if (session.player !== currentPlayer) return@launch
             updateVolumeBoost(false, 0)
             currentPlayer.removeListener(playbackStateListener)
             currentPlayer.stop()
-            currentPlayer.release()
-            mediaSession?.release()
-            mediaSession = null
 
-            // 用软件解码优先重建播放器
+            // 用软件解码优先重建播放器并原地替换到现有 MediaSession
             val newPlayer = createExoPlayer(DecoderPriority.PREFER_APP)
             configurePlayer(newPlayer)
-            buildMediaSession(newPlayer)
+            com.fluxplayer.app.core.mcp.McpPlaybackRegistry.register("video", newPlayer)
+            session.setPlayer(newPlayer)
+            currentPlayer.release()
 
             // 恢复播放
             if (savedItems.isNotEmpty()) {

@@ -111,8 +111,11 @@ class SearchViewModel @Inject constructor(
     }
 
     private fun onHistoryItemClick(query: String) {
-        uiStateInternal.update { it.copy(query = query, isSearching = true) }
-        searchQuery.value = query
+        val isChanged = query != searchQuery.value
+        uiStateInternal.update { it.copy(query = query, isSearching = isChanged && query.isNotBlank()) }
+        if (isChanged) {
+            searchQuery.value = query
+        }
         onSearch(query)
     }
 

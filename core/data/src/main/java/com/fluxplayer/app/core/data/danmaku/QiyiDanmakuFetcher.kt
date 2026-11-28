@@ -4,6 +4,7 @@ import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -52,14 +53,14 @@ class QiyiDanmakuFetcher(
                 .header("Referer", "https://www.iqiyi.com/")
                 .get()
                 .build()
-            val response = client.newCall(request).execute()
-            Log.d(TAG, "search: HTTP ${response.code}")
-            if (!response.isSuccessful) {
-                Log.w(TAG, "search: HTTP ${response.code} FAILED")
-                return emptyList()
+            val body = client.newCall(request).execute().use { response ->
+                Log.d(TAG, "search: HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "search: HTTP ${response.code} FAILED")
+                    return emptyList()
+                }
+                response.body?.string() ?: ""
             }
-
-            val body = response.body?.string() ?: ""
             if (body.isBlank()) { Log.w(TAG, "search: empty body"); return emptyList() }
             Log.d(TAG, "search: body len=${body.length}")
             val json = JSONObject(body)
@@ -118,6 +119,8 @@ class QiyiDanmakuFetcher(
             }
 
             results
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "search: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
@@ -144,12 +147,13 @@ class QiyiDanmakuFetcher(
                 .header("Referer", "https://www.iqiyi.com/")
                 .get()
                 .build()
-            val htmlResp = client.newCall(htmlReq).execute()
-            if (!htmlResp.isSuccessful) {
-                Log.w(TAG, "getEpisodes HTTP ${htmlResp.code}")
-                return emptyList()
+            val html = client.newCall(htmlReq).execute().use { htmlResp ->
+                if (!htmlResp.isSuccessful) {
+                    Log.w(TAG, "getEpisodes HTTP ${htmlResp.code}")
+                    return emptyList()
+                }
+                htmlResp.body?.string() ?: return emptyList()
             }
-            val html = htmlResp.body?.string() ?: return emptyList()
 
             Log.d(TAG, "getEpisodes: html len=${html.length}")
 
@@ -186,31 +190,30 @@ class QiyiDanmakuFetcher(
             // Step 4: If still blank, try desktop HTML
             if (albumQipuId.isBlank()) {
                 Log.w(TAG, "getEpisodes: cannot find albumQipuId, html sample=${html.take(1000)}")
-                val desktopResp = client.newCall(
+                val desktopHtml = client.newCall(
                     Request.Builder()
                         .url(url)
                         .header("User-Agent", PC_UA)
                         .header("Referer", "https://www.iqiyi.com/")
                         .get()
                         .build()
-                ).execute()
-                if (desktopResp.isSuccessful) {
-                    val desktopHtml = desktopResp.body?.string()
-                    if (desktopHtml != null) {
-                        val desktopVideoInfoRaw = extractJsonField(desktopHtml, "videoInfo", "videoType")
-                        val desktopVideoInfo = desktopVideoInfoRaw as? JSONObject
-                        if (desktopVideoInfo != null) {
-                            if (videoName.isBlank()) {
-                                videoName = desktopVideoInfo.optString("videoName", "")
-                            }
-                            channelName = desktopVideoInfo.optString("channelName", "")
-                            albumQipuId = desktopVideoInfo.optString("albumQipuId", "").ifBlank { null }
-                                ?: desktopVideoInfo.optString("albumId", "").ifBlank { null }
-                                ?: ""
+                ).execute().use { desktopResp ->
+                    if (desktopResp.isSuccessful) desktopResp.body?.string() else null
+                }
+                if (desktopHtml != null) {
+                    val desktopVideoInfoRaw = extractJsonField(desktopHtml, "videoInfo", "videoType")
+                    val desktopVideoInfo = desktopVideoInfoRaw as? JSONObject
+                    if (desktopVideoInfo != null) {
+                        if (videoName.isBlank()) {
+                            videoName = desktopVideoInfo.optString("videoName", "")
                         }
-                        if (albumQipuId.isBlank()) {
-                            albumQipuId = extractQipuIdFromHtml(desktopHtml)
-                        }
+                        channelName = desktopVideoInfo.optString("channelName", "")
+                        albumQipuId = desktopVideoInfo.optString("albumQipuId", "").ifBlank { null }
+                            ?: desktopVideoInfo.optString("albumId", "").ifBlank { null }
+                            ?: ""
+                    }
+                    if (albumQipuId.isBlank()) {
+                        albumQipuId = extractQipuIdFromHtml(desktopHtml)
                     }
                 }
             }
@@ -224,63 +227,64 @@ class QiyiDanmakuFetcher(
                         .header("Referer", mobileUrl)
                         .get()
                         .build()
-                    val accResp = client.newCall(accReq).execute()
-                    if (accResp.isSuccessful) {
-                        val accBody = accResp.body?.string()
-                        if (accBody != null) {
-                            val accJson = extractQiyiProphetData(accBody)
-                            if (accJson != null) {
-                                val aObj = accJson.optJSONObject("ao")
-                                if (aObj != null) {
-                                    val dataObj = aObj.optJSONObject("data")
-                                    if (dataObj != null) {
-                                        val sr = dataObj.optJSONObject("showResponse")
-                                        val vi = sr?.optJSONObject("videoInfo")
+                    val accBody = client.newCall(accReq).execute().use { accResp ->
+                        if (accResp.isSuccessful) accResp.body?.string() else null
+                    }
+                    if (accBody != null) {
+                        val accJson = extractQiyiProphetData(accBody)
+                        if (accJson != null) {
+                            val aObj = accJson.optJSONObject("ao")
+                            if (aObj != null) {
+                                val dataObj = aObj.optJSONObject("data")
+                                if (dataObj != null) {
+                                    val sr = dataObj.optJSONObject("showResponse")
+                                    val vi = sr?.optJSONObject("videoInfo")
 
-                                        val ids = mutableListOf<String>()
+                                    val ids = mutableListOf<String>()
 
-                                        if (vi != null) {
-                                            val id = vi.optString("albumId", "")
+                                    if (vi != null) {
+                                        val id = vi.optString("albumId", "")
+                                        if (id.isNotBlank()) ids.add(id)
+                                    }
+
+                                    if (sr != null) {
+                                        val pingbackParam = sr.optJSONObject("pingbackParam")
+                                        if (pingbackParam != null) {
+                                            val id = pingbackParam.optString("b", "")
                                             if (id.isNotBlank()) ids.add(id)
                                         }
+                                    }
 
-                                        if (sr != null) {
-                                            val pingbackParam = sr.optJSONObject("pingbackParam")
-                                            if (pingbackParam != null) {
-                                                val id = pingbackParam.optString("b", "")
+                                    val dataObj2 = accJson.optJSONObject("data")
+                                    if (dataObj2 != null) {
+                                        val albums = dataObj2.optJSONArray("albums")
+                                        if (albums != null) {
+                                            val firstAlbum = albums.optJSONObject(0)
+                                            if (firstAlbum != null) {
+                                                val id = firstAlbum.optString("albumId", "")
                                                 if (id.isNotBlank()) ids.add(id)
                                             }
                                         }
+                                    }
 
-                                        val dataObj2 = accJson.optJSONObject("data")
-                                        if (dataObj2 != null) {
-                                            val albums = dataObj2.optJSONArray("albums")
-                                            if (albums != null) {
-                                                val firstAlbum = albums.optJSONObject(0)
-                                                if (firstAlbum != null) {
-                                                    val id = firstAlbum.optString("albumId", "")
-                                                    if (id.isNotBlank()) ids.add(id)
-                                                }
-                                            }
+                                    for (id in ids.distinct()) {
+                                        if (videoName.isBlank()) {
+                                            videoName = vi?.optString("albumName", "") ?: ""
                                         }
+                                        channelName = vi?.optString("channelName", "") ?: ""
 
-                                        for (id in ids.distinct()) {
-                                            if (videoName.isBlank()) {
-                                                videoName = vi?.optString("albumName", "") ?: ""
-                                            }
-                                            channelName = vi?.optString("channelName", "") ?: ""
-
-                                            val testEpisodes = fetchPagedEpisodes(id)
-                                            if (testEpisodes.isNotEmpty()) {
-                                                albumQipuId = id
-                                                break
-                                            }
+                                        val testEpisodes = fetchPagedEpisodes(id)
+                                        if (testEpisodes.isNotEmpty()) {
+                                            albumQipuId = id
+                                            break
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // swallow, will check albumQipuId below
                 }
@@ -328,26 +332,27 @@ class QiyiDanmakuFetcher(
 
                             try {
                                 val svUrl = "https://pcw-api.iqiyi.com/album/source/svlistinfo?cid=6&sourceid=$albumQipuId&timelist=$year&callback=window.Q.__callbacks__.cbp5bps9"
-                                val svResp = client.newCall(
+                                val svBody = client.newCall(
                                     Request.Builder()
                                         .url(svUrl)
                                         .header("User-Agent", PC_UA)
                                         .header("Referer", "https://www.iqiyi.com/")
                                         .get()
                                         .build()
-                                ).execute()
-                                if (svResp.isSuccessful) {
-                                    val svBody = svResp.body?.string()
-                                    if (svBody != null) {
-                                        val svJson = extractJsonFromJsonp(svBody)
-                                        if (svJson != null) {
-                                            val yearData = svJson.optJSONObject("data")?.optJSONArray(year)
-                                            if (yearData != null) {
-                                                addQiyiEpisodes(yearData, result)
-                                            }
+                                ).execute().use { svResp ->
+                                    if (svResp.isSuccessful) svResp.body?.string() else null
+                                }
+                                if (svBody != null) {
+                                    val svJson = extractJsonFromJsonp(svBody)
+                                    if (svJson != null) {
+                                        val yearData = svJson.optJSONObject("data")?.optJSONArray(year)
+                                        if (yearData != null) {
+                                            addQiyiEpisodes(yearData, result)
                                         }
                                     }
                                 }
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (e: Exception) {
                                 // continue with next year
                             }
@@ -383,6 +388,8 @@ class QiyiDanmakuFetcher(
             }
 
             return listOf(EpisodeInfo(url.hashCode(), anime.animeId, title, 1, url))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getEpisodes: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             return emptyList()
@@ -405,9 +412,10 @@ class QiyiDanmakuFetcher(
                 .header("Referer", "https://www.iqiyi.com/")
                 .get()
                 .build()
-            val htmlResp = client.newCall(htmlReq).execute()
-            if (!htmlResp.isSuccessful) return null
-            val html = htmlResp.body?.string() ?: return null
+            val html = client.newCall(htmlReq).execute().use { htmlResp ->
+                if (!htmlResp.isSuccessful) return null
+                htmlResp.body?.string() ?: return null
+            }
 
             // Extract videoInfo from HTML
             val videoInfoRaw = try {
@@ -427,6 +435,8 @@ class QiyiDanmakuFetcher(
             }
 
             return fetchDanmakuSegments(url, tvid, albumId, categoryId, duration)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Accelerator fallback
             Log.d(TAG, "fetchDanmaku: trying accelerator fallback")
@@ -437,9 +447,10 @@ class QiyiDanmakuFetcher(
                     .header("Referer", url)
                     .get()
                     .build()
-                val accResp = client.newCall(accReq).execute()
-                if (!accResp.isSuccessful) return null
-                val accBody = accResp.body?.string() ?: return null
+                val accBody = client.newCall(accReq).execute().use { accResp ->
+                    if (!accResp.isSuccessful) return null
+                    accResp.body?.string() ?: return null
+                }
                 Log.d(TAG, "accelerator response body: $accBody")
 
                 val accJson = extractQiyiProphetData(accBody) ?: return null
@@ -498,6 +509,8 @@ class QiyiDanmakuFetcher(
                 if (tvid.isBlank() || tvid == "0") return null
 
                 return fetchDanmakuSegments(url, tvid, albumId, categoryId, duration)
+            } catch (e2: CancellationException) {
+                throw e2
             } catch (e2: Exception) {
                 Log.e(TAG, "fetchDanmaku failed for $url", e)
                 return null
@@ -567,9 +580,10 @@ class QiyiDanmakuFetcher(
                 .header("Referer", referer)
                 .get()
                 .build()
-            val segResp = client.newCall(segReq).execute()
-            if (!segResp.isSuccessful) return null
-            val segBytes = segResp.body?.bytes() ?: return null
+            val segBytes = client.newCall(segReq).execute().use { segResp ->
+                if (!segResp.isSuccessful) return null
+                segResp.body?.bytes() ?: return null
+            }
             if (segBytes.isEmpty()) return null
 
             val decompressed = zlibDecompress(segBytes) ?: return null
@@ -599,6 +613,8 @@ class QiyiDanmakuFetcher(
             }
 
             if (pageBuilder.isEmpty()) null else pageBuilder.toString()
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             null
         }
@@ -740,22 +756,24 @@ class QiyiDanmakuFetcher(
         while (totalPage - page >= 0) {
             val avUrl = "https://pcw-api.iqiyi.com/albums/album/avlistinfo?aid=$albumId&size=200&page=$page&callback=window.Q.__callbacks__.cbu0ch7s"
             try {
-                val avResp = client.newCall(
+                val avBody = client.newCall(
                     Request.Builder()
                         .url(avUrl)
                         .header("User-Agent", PC_UA)
                         .header("Referer", "https://www.iqiyi.com/")
                         .get()
                         .build()
-                ).execute()
-                if (!avResp.isSuccessful) break
-                val avBody = avResp.body?.string() ?: break
+                ).execute().use { avResp ->
+                    if (!avResp.isSuccessful) null else avResp.body?.string()
+                } ?: break
                 val avJson = extractJsonFromJsonp(avBody) ?: break
                 val avData = avJson.optJSONObject("data") ?: break
                 val epsodelist = avData.optJSONArray("epsodelist") ?: break
                 addQiyiEpisodes(epsodelist, episodes)
                 page++
                 totalPage = avData.optInt("page", 0)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 break
             }
@@ -890,12 +908,13 @@ class QiyiDanmakuFetcher(
                 .header("Referer", "https://www.iqiyi.com/")
                 .get()
                 .build()
-            val resp = client.newCall(req).execute()
-            if (!resp.isSuccessful) {
-                Log.w(TAG, "resolveAlbumIdFromTvid: HTTP ${resp.code}")
-                return ""
+            val body = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    Log.w(TAG, "resolveAlbumIdFromTvid: HTTP ${resp.code}")
+                    return ""
+                }
+                resp.body?.string() ?: return ""
             }
-            val body = resp.body?.string() ?: return ""
             Log.d(TAG, "resolveAlbumIdFromTvid: body len=${body.length}, sample=${body.take(300)}")
             val json = JSONObject(body)
             // Try multiple possible paths to find album ID
@@ -920,6 +939,8 @@ class QiyiDanmakuFetcher(
             }
             Log.d(TAG, "resolveAlbumIdFromTvid: albumId=$albumId")
             albumId
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "resolveAlbumIdFromTvid failed: ${e.message}")
             ""

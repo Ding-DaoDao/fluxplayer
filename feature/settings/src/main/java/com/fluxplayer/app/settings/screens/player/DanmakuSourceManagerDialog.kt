@@ -89,7 +89,7 @@ fun DanmakuSourceManagerDialog(
                             .fillMaxWidth()
                             .height(320.dp),
                     ) {
-                        items(sources) { source ->
+                        items(sources, key = { it.id }) { source ->
                             SourceRow(
                                 source = source,
                                 sources = sources,

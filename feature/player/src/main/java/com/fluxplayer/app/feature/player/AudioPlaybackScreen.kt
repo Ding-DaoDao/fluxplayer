@@ -53,7 +53,6 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -181,7 +180,7 @@ fun AudioPlaybackScreen(
 ) {
     val view = LocalView.current
     val lightBackground = FluxTheme.colorScheme.background.luminance() > 0.5f
-    SideEffect {
+    LaunchedEffect(lightBackground) {
         val activity = generateSequence(view.context) { (it as? android.content.ContextWrapper)?.baseContext }
             .filterIsInstance<android.app.Activity>().firstOrNull()
         activity?.let {

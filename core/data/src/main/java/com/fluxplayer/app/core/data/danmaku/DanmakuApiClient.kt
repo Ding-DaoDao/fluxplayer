@@ -6,6 +6,7 @@ import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -69,6 +70,8 @@ class DanmakuApiClient(
                 val body = response.body?.string() ?: return emptyList()
                 parseSearchResult(body)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "searchAnime failed for keyword=$keyword", e)
             emptyList()
@@ -102,6 +105,8 @@ class DanmakuApiClient(
                 val body = response.body?.string() ?: return emptyList()
                 parseEpisodes(body, animeId)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getEpisodes failed for animeId=$animeId", e)
             emptyList()
@@ -147,9 +152,7 @@ class DanmakuApiClient(
                     val bodyStr = response.body?.string()
                     Log.d(TAG, "JSON response body[:500]: ${bodyStr?.take(500)}")
                     if (bodyStr != null && bodyStr.trimStart().startsWith("{")) {
-                        val xmlStream = convertJsonToXmlStream(bodyStr)
-                        val xmlText = xmlStream.bufferedReader().readText()
-                        xmlStream.close()
+                        val xmlText = convertJsonToXml(bodyStr)
                         Log.d(TAG, "Converted XML[:500]:\n${xmlText.take(500)}")
                         xmlText.byteInputStream(Charsets.UTF_8)
                     } else {
@@ -158,6 +161,8 @@ class DanmakuApiClient(
                     }
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "downloadDanmaku failed for episodeId=$episodeId", e)
             null
@@ -305,9 +310,9 @@ class DanmakuApiClient(
      *
      * 部分自建 API 可能返回 JSON 格式如 {"comments": [...], "danmaku": [...]}
      */
-    private fun convertJsonToXmlStream(jsonStr: String): InputStream {
+    private fun convertJsonToXml(jsonStr: String): String {
         val root = JSONObject(jsonStr)
-        Log.d(TAG, "convertJsonToXmlStream: root keys=${root.names()?.toString()}")
+        Log.d(TAG, "convertJsonToXml: root keys=${root.names()?.toString()}")
 
         // 找出包含弹幕数据的数组
         val commentsArray = root.optJSONArray("comments")
@@ -328,9 +333,9 @@ class DanmakuApiClient(
                 }
             }
 
-        Log.d(TAG, "convertJsonToXmlStream: commentsArray=${commentsArray?.length()} items")
+        Log.d(TAG, "convertJsonToXml: commentsArray=${commentsArray?.length()} items")
 
-        val xml = buildString {
+        return buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
             appendLine("<i>")
             if (commentsArray != null) {
@@ -342,8 +347,6 @@ class DanmakuApiClient(
             }
             appendLine("</i>")
         }
-
-        return xml.byteInputStream(Charsets.UTF_8)
     }
 
     /**

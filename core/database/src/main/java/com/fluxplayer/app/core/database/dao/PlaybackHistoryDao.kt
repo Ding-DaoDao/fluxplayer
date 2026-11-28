@@ -16,6 +16,12 @@ interface PlaybackHistoryDao {
     @Upsert
     suspend fun upsert(history: PlaybackHistoryEntity)
 
+    @Upsert
+    suspend fun upsertAll(histories: List<PlaybackHistoryEntity>)
+
+    @Query("SELECT EXISTS(SELECT 1 FROM playback_history LIMIT 1)")
+    suspend fun hasAny(): Boolean
+
     /**
      * 原子写入历史记录，且 thumbnail_path 只在传入非空时更新（null 保留现有值）。
      * 解决退出播放时多次 recordHistory 并发导致的缩略图被 null 覆盖问题。

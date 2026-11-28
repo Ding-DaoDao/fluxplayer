@@ -12,41 +12,29 @@ data class WebDavResource(
     val category: String = "",
     val createdAt: String = "",
 ) {
-    val isVideo: Boolean
-        get() = !isDirectory && VIDEO_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
-
-    val isAudio: Boolean
-        get() = !isDirectory && AUDIO_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
-
-    val isImage: Boolean
-        get() = !isDirectory && IMAGE_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
-
-    val isDoc: Boolean
-        get() = !isDirectory && DOC_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
-
-    val isArchive: Boolean
-        get() = !isDirectory && ARCHIVE_EXTENSIONS.any { name.endsWith(it, ignoreCase = true) }
-
     val fileType: FileType
-        get() = when {
-            isDirectory -> FileType.FOLDER
-            isVideo -> FileType.VIDEO
-            isAudio -> FileType.AUDIO
-            isImage -> FileType.IMAGE
-            isDoc -> FileType.DOC
-            isArchive -> FileType.ARCHIVE
-            else -> FileType.UNKNOWN
+        get() {
+            if (isDirectory) return FileType.FOLDER
+            val dotIdx = name.lastIndexOf('.')
+            if (dotIdx < 0 || dotIdx == name.lastIndex) return FileType.UNKNOWN
+            return EXTENSION_TO_TYPE[name.substring(dotIdx).lowercase()] ?: FileType.UNKNOWN
         }
 
+    val isVideo: Boolean get() = fileType == FileType.VIDEO
+    val isAudio: Boolean get() = fileType == FileType.AUDIO
+    val isImage: Boolean get() = fileType == FileType.IMAGE
+    val isDoc: Boolean get() = fileType == FileType.DOC
+    val isArchive: Boolean get() = fileType == FileType.ARCHIVE
+
     val fileEmoji: String
-        get() = when {
-            isDirectory -> "📂"
-            isVideo -> "🎬"
-            isAudio -> "🎵"
-            isDoc -> "📒"
-            isImage -> "🖼️"
-            isArchive -> "📦"
-            else -> "❓"
+        get() = when (fileType) {
+            FileType.FOLDER -> "📂"
+            FileType.VIDEO -> "🎬"
+            FileType.AUDIO -> "🎵"
+            FileType.DOC -> "📒"
+            FileType.IMAGE -> "🖼️"
+            FileType.ARCHIVE -> "📦"
+            FileType.UNKNOWN -> "❓"
         }
 
     val fileTypeLabel: String
@@ -104,5 +92,13 @@ data class WebDavResource(
             ".xz",
             ".iso",
         )
+
+        private val EXTENSION_TO_TYPE: Map<String, FileType> = buildMap {
+            VIDEO_EXTENSIONS.forEach { put(it, FileType.VIDEO) }
+            AUDIO_EXTENSIONS.forEach { put(it, FileType.AUDIO) }
+            IMAGE_EXTENSIONS.forEach { put(it, FileType.IMAGE) }
+            DOC_EXTENSIONS.forEach { put(it, FileType.DOC) }
+            ARCHIVE_EXTENSIONS.forEach { put(it, FileType.ARCHIVE) }
+        }
     }
 }

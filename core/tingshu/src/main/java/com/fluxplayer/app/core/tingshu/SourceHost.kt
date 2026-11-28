@@ -30,6 +30,7 @@ object SourceHost {
     }
     private val plainCache = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val writeLock = Any()
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
     @Volatile
     private var migrationStarted = false
@@ -197,7 +198,7 @@ object SourceHost {
             it.add(message)
             return
         }
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
             Toast.makeText(context, message, Toast.LENGTH_LONG).show()
         }
     }

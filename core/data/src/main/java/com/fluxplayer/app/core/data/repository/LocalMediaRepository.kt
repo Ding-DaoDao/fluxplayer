@@ -27,12 +27,17 @@ class LocalMediaRepository @Inject constructor(
     private val preferences: DataStore<ApplicationPreferences>,
 ) : MediaRepository {
 
+    companion object {
+        private val AUDIO_EXTENSIONS = setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma")
+    }
+
     private suspend fun skipVideoState(uri: String): Boolean {
         if (!preferences.data.first().videoIncognito) return false
+        val extension = Uri.parse(uri).lastPathSegment?.substringAfterLast('.', "")?.lowercase(java.util.Locale.ROOT)
+        if (extension in AUDIO_EXTENSIONS) return false
         val medium = mediumDao.getWithInfo(uri)
         if (medium != null && medium.mediumEntity.width == 0 && medium.mediumEntity.height == 0 && medium.videoStreamInfo == null && medium.audioStreamsInfo.isNotEmpty()) return false
-        val extension = Uri.parse(uri).lastPathSegment?.substringAfterLast('.', "")?.lowercase(java.util.Locale.ROOT)
-        return extension !in setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma")
+        return true
     }
 
     override fun getVideosFlow(): Flow<List<Video>> {

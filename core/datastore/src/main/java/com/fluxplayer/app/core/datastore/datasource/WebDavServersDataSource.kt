@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.datastore.datasource
 import androidx.datastore.core.DataStore
 import com.fluxplayer.app.core.common.Logger
 import com.fluxplayer.app.core.model.WebDavServers
+import java.io.IOException
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 
@@ -26,7 +27,7 @@ class WebDavServersDataSource @Inject constructor(
     ) {
         try {
             webDavServersDataStore.updateData(transform)
-        } catch (ioException: Exception) {
+        } catch (ioException: IOException) {
             Logger.logError(TAG, "Failed to update WebDAV servers: $ioException")
         }
     }

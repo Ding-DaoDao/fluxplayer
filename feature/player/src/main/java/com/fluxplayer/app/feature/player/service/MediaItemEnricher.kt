@@ -12,6 +12,7 @@ import coil3.request.ImageRequest
 import com.fluxplayer.app.core.common.CloudAwareCacheKeyRegistry
 import com.fluxplayer.app.core.common.CloudPlaylistCache
 import com.fluxplayer.app.core.common.CloudUriScheme
+import com.fluxplayer.app.core.common.LOCAL_VIDEO_THUMBNAIL_PREFIX
 import com.fluxplayer.app.core.common.extensions.getFilenameFromUri
 import com.fluxplayer.app.core.common.extensions.getLocalSubtitles
 import com.fluxplayer.app.core.common.extensions.getPath
@@ -20,6 +21,7 @@ import com.fluxplayer.app.core.data.cloud.CloudUriResolver
 import com.fluxplayer.app.core.data.repository.MediaRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
+import com.fluxplayer.app.core.model.Video
 import com.fluxplayer.app.feature.player.R
 import com.fluxplayer.app.feature.player.extensions.audioTrackIndex
 import com.fluxplayer.app.feature.player.extensions.introMs
@@ -33,10 +35,13 @@ import com.fluxplayer.app.feature.player.extensions.subtitleTrackIndex
 import com.fluxplayer.app.feature.player.extensions.uriToSubtitleConfiguration
 import com.fluxplayer.app.feature.player.extensions.videoZoom
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
 private const val TAG = "MediaItemEnricher"
@@ -58,126 +63,136 @@ class MediaItemEnricher(
     private val cacheKeyRegistry: CloudAwareCacheKeyRegistry,
 ) {
 
+    private val enrichSemaphore = Semaphore(4)
+
     /**
-     * 为播放列表中的每个 [MediaItem] 补齐元数据（并行执行）。
+     * 为播放列表中的每个 [MediaItem] 补齐元数据（并行执行，限制最大并发数避免云盘 API 突发限流）。
      */
-    suspend fun enrich(mediaItems: List<MediaItem>): List<MediaItem> = supervisorScope {
-        mediaItems.map { mediaItem ->
-            async {
-                val mediaId = mediaItem.mediaId
-                val uri = mediaId.toUri()
+    suspend fun enrich(mediaItems: List<MediaItem>): List<MediaItem> = withContext(Dispatchers.IO) {
+        supervisorScope {
+            mediaItems.map { mediaItem ->
+                async {
+                    enrichSemaphore.withPermit {
+                        val mediaId = mediaItem.mediaId
+                        val uri = mediaId.toUri()
 
-                // Pre-resolve cloud URIs on background thread to avoid blocking ExoPlayer start
-                // 但如果 MediaItem 已有有效的 HTTP URL（如画质切换传入的新 URL），不要覆盖
-                val existingUri = mediaItem.localConfiguration?.uri
-                val resolvedUri = if (existingUri != null && existingUri.scheme in listOf("http", "https")) {
-                    // 已有 HTTP URL，保持原样（画质切换场景）
-                    Log.d(TAG, "Pre-resolve: keeping existing HTTP URI: ${existingUri.toString().take(120)}")
-                    null
-                } else if (CloudUriScheme.isCloudUri(uri)) {
-                    try {
-                        val resolved = cloudUriResolver.resolve(uri)
-                        if (resolved != null) {
-                            cacheKeyRegistry.register(resolved.toString(), uri.toString())
-                            Log.d(TAG, "Pre-resolved cloud URI: $uri -> ${sanitizeUrl(resolved.toString())}")
+                        // Pre-resolve cloud URIs on background thread to avoid blocking ExoPlayer start
+                        // 但如果 MediaItem 已有有效的 HTTP URL（如画质切换传入的新 URL），不要覆盖
+                        val existingUri = mediaItem.localConfiguration?.uri
+                        val resolvedUri = if (existingUri != null && existingUri.scheme in listOf("http", "https")) {
+                            // 已有 HTTP URL，保持原样（画质切换场景）
+                            Log.d(TAG, "Pre-resolve: keeping existing HTTP URI: ${existingUri.toString().take(120)}")
+                            null
+                        } else if (CloudUriScheme.isCloudUri(uri)) {
+                            try {
+                                val resolved = cloudUriResolver.resolve(uri)
+                                if (resolved != null) {
+                                    cacheKeyRegistry.register(resolved.toString(), uri.toString())
+                                    Log.d(TAG, "Pre-resolved cloud URI: $uri -> ${sanitizeUrl(resolved.toString())}")
+                                }
+                                resolved
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                Log.e(TAG, "Failed to pre-resolve cloud URI: $uri", e)
+                                null
+                            }
+                        } else {
+                            null
                         }
-                        resolved
-                    } catch (e: Exception) {
-                        Log.e(TAG, "Failed to pre-resolve cloud URI: $uri", e)
-                        null
-                    }
-                } else {
-                    null
-                }
 
-                val video = mediaRepository.getVideoByUri(uri = mediaId)
-                val videoState = mediaRepository.getVideoState(uri = mediaId)
-                // 恢复备份时媒体状态与播放历史各自合并，可能出现历史显示 7% 而
-                // 媒体状态进度为 0；此时用历史记录的进度兜底，避免点进去从头播放。
-                val historyPosition = playbackHistoryRepository.getPlaybackPosition(mediaId)
+                        val video = mediaRepository.getVideoByUri(uri = mediaId)
+                        val videoState = mediaRepository.getVideoState(uri = mediaId)
+                        // 恢复备份时媒体状态与播放历史各自合并，可能出现历史显示 7% 而
+                        // 媒体状态进度为 0；此时用历史记录的进度兜底，避免点进去从头播放。
+                        val historyPosition = playbackHistoryRepository.getPlaybackPosition(mediaId)
 
-                // 片头片尾 & 倍速使用带来源前缀的目录级 key
-                val parentDirKey = computeDirKey(mediaId)
-                val dirVideoState = if (parentDirKey.isNotEmpty()) mediaRepository.getVideoState(parentDirKey) else null
+                        // 片头片尾 & 倍速使用带来源前缀的目录级 key
+                        val parentDirKey = computeDirKey(mediaId, video)
+                        val dirVideoState = if (parentDirKey.isNotEmpty()) mediaRepository.getVideoState(parentDirKey) else null
 
-                val externalSubs = videoState?.externalSubs ?: emptyList()
-                val localSubs = (videoState?.path ?: context.getPath(uri))?.let {
-                    File(it).getLocalSubtitles(
-                        context = context,
-                        excludeSubsList = externalSubs,
-                    )
-                } ?: emptyList()
-
-                val existingSubConfigurations = mediaItem.localConfiguration?.subtitleConfigurations ?: emptyList()
-                val subConfigurations = (localSubs + externalSubs).map { subtitleUri ->
-                    context.uriToSubtitleConfiguration(
-                        uri = subtitleUri,
-                        subtitleEncoding = preferencesRepository.playerPreferences.value.subtitleTextEncoding,
-                    )
-                }
-
-                // 听书入口已提供的封面优先保留，不能被通用的视频占位图覆盖。
-                val artworkUri = mediaItem.mediaMetadata.artworkUri ?: getDefaultArtworkUri()
-
-                val title = mediaItem.mediaMetadata.title
-                    ?: video?.nameWithExtension
-                    ?: getTitleForUri(uri)
-                val positionMs = mediaItem.mediaMetadata.positionMs
-                    ?: videoState?.position?.takeIf { it > 0L }
-                    ?: historyPosition
-                val videoScale = mediaItem.mediaMetadata.videoZoom ?: videoState?.videoScale
-                // 倍速优先目录级，回退文件级（同目录所有剧集共享）
-                val playbackSpeed = mediaItem.mediaMetadata.playbackSpeed
-                    ?: dirVideoState?.playbackSpeed
-                    ?: videoState?.playbackSpeed
-                val audioTrackIndex = mediaItem.mediaMetadata.audioTrackIndex ?: videoState?.audioTrackIndex
-                val subtitleTrackIndex = mediaItem.mediaMetadata.subtitleTrackIndex ?: videoState?.subtitleTrackIndex
-                val subtitleDelay = mediaItem.mediaMetadata.subtitleDelayMilliseconds ?: videoState?.subtitleDelayMilliseconds
-                val subtitleSpeed = mediaItem.mediaMetadata.subtitleSpeed ?: videoState?.subtitleSpeed
-                // 片头片尾优先使用目录级 key（同目录所有剧集共享）
-                val introMs = dirVideoState?.introMs?.takeIf { it != -1L } ?: -1L
-                val outroMs = dirVideoState?.outroMs?.takeIf { it != -1L } ?: -1L
-
-                Log.d(
-                    TAG,
-                    "updatedMediaItems: mediaId=$mediaId, parentDirKey=$parentDirKey, " +
-                        "dbPosition=${videoState?.position}, historyPosition=$historyPosition, positionMs=$positionMs, " +
-                        "playbackSpeed=$playbackSpeed, introMs=$introMs, outroMs=$outroMs",
-                )
-
-                mediaItem.buildUpon().apply {
-                    // Use pre-resolved HTTP URL so ExoPlayer starts buffering immediately
-                    if (resolvedUri != null) {
-                        setUri(resolvedUri)
-                        setMediaId(mediaId)
-                    }
-                    setSubtitleConfigurations(existingSubConfigurations + subConfigurations)
-                    setMediaMetadata(
-                        mediaItem.mediaMetadata.buildUpon().apply {
-                            setTitle(title)
-                            setArtworkUri(artworkUri)
-                            setExtras(
-                                positionMs = positionMs,
-                                videoScale = videoScale,
-                                playbackSpeed = playbackSpeed,
-                                audioTrackIndex = audioTrackIndex,
-                                subtitleTrackIndex = subtitleTrackIndex,
-                                subtitleDelayMilliseconds = subtitleDelay,
-                                subtitleSpeed = subtitleSpeed,
-                                introMs = introMs,
-                                outroMs = outroMs,
-                                existingExtras = mediaItem.mediaMetadata.extras,
+                        val externalSubs = videoState?.externalSubs ?: emptyList()
+                        val localSubs = (videoState?.path ?: context.getPath(uri))?.let {
+                            File(it).getLocalSubtitles(
+                                context = context,
+                                excludeSubsList = externalSubs,
                             )
-                        }.build(),
-                    )
-                }.build()
-            }
-        }.awaitAll()
+                        } ?: emptyList()
+
+                        val existingSubConfigurations = mediaItem.localConfiguration?.subtitleConfigurations ?: emptyList()
+                        val subConfigurations = (localSubs + externalSubs).map { subtitleUri ->
+                            context.uriToSubtitleConfiguration(
+                                uri = subtitleUri,
+                                subtitleEncoding = preferencesRepository.playerPreferences.value.subtitleTextEncoding,
+                            )
+                        }
+
+                        // 听书入口已提供的封面优先保留，不能被通用的视频占位图覆盖。
+                        val artworkUri = mediaItem.mediaMetadata.artworkUri ?: getDefaultArtworkUri()
+
+                        val title = mediaItem.mediaMetadata.title
+                            ?: video?.nameWithExtension
+                            ?: getTitleForUri(uri)
+                        val positionMs = mediaItem.mediaMetadata.positionMs
+                            ?: videoState?.position?.takeIf { it > 0L }
+                            ?: historyPosition
+                        val videoScale = mediaItem.mediaMetadata.videoZoom ?: videoState?.videoScale
+                        // 倍速优先目录级，回退文件级（同目录所有剧集共享）
+                        val playbackSpeed = mediaItem.mediaMetadata.playbackSpeed
+                            ?: dirVideoState?.playbackSpeed
+                            ?: videoState?.playbackSpeed
+                        val audioTrackIndex = mediaItem.mediaMetadata.audioTrackIndex ?: videoState?.audioTrackIndex
+                        val subtitleTrackIndex = mediaItem.mediaMetadata.subtitleTrackIndex ?: videoState?.subtitleTrackIndex
+                        val subtitleDelay = mediaItem.mediaMetadata.subtitleDelayMilliseconds ?: videoState?.subtitleDelayMilliseconds
+                        val subtitleSpeed = mediaItem.mediaMetadata.subtitleSpeed ?: videoState?.subtitleSpeed
+                        // 片头片尾优先使用目录级 key（同目录所有剧集共享）
+                        val introMs = dirVideoState?.introMs?.takeIf { it != -1L } ?: -1L
+                        val outroMs = dirVideoState?.outroMs?.takeIf { it != -1L } ?: -1L
+
+                        Log.d(
+                            TAG,
+                            "updatedMediaItems: mediaId=$mediaId, parentDirKey=$parentDirKey, " +
+                                "dbPosition=${videoState?.position}, historyPosition=$historyPosition, positionMs=$positionMs, " +
+                                "playbackSpeed=$playbackSpeed, introMs=$introMs, outroMs=$outroMs",
+                        )
+
+                        mediaItem.buildUpon().apply {
+                            // Use pre-resolved HTTP URL so ExoPlayer starts buffering immediately
+                            if (resolvedUri != null) {
+                                setUri(resolvedUri)
+                                setMediaId(mediaId)
+                            }
+                            setSubtitleConfigurations(existingSubConfigurations + subConfigurations)
+                            setMediaMetadata(
+                                mediaItem.mediaMetadata.buildUpon().apply {
+                                    setTitle(title)
+                                    setArtworkUri(artworkUri)
+                                    setExtras(
+                                        positionMs = positionMs,
+                                        videoScale = videoScale,
+                                        playbackSpeed = playbackSpeed,
+                                        audioTrackIndex = audioTrackIndex,
+                                        subtitleTrackIndex = subtitleTrackIndex,
+                                        subtitleDelayMilliseconds = subtitleDelay,
+                                        subtitleSpeed = subtitleSpeed,
+                                        introMs = introMs,
+                                        outroMs = outroMs,
+                                        existingExtras = mediaItem.mediaMetadata.extras,
+                                    )
+                                }.build(),
+                            )
+                        }.build()
+                    }
+                }
+            }.awaitAll()
+        }
     }
 
     /** 计算来源前缀的目录级 key，与 intro/outro 逻辑一致 */
-    suspend fun computeDirKey(mediaId: String): String {
-        val video = mediaRepository.getVideoByUri(mediaId)
+    suspend fun computeDirKey(mediaId: String): String =
+        computeDirKey(mediaId, mediaRepository.getVideoByUri(mediaId))
+
+    private fun computeDirKey(mediaId: String, video: Video?): String {
         return when {
             mediaId.startsWith("content://") || mediaId.startsWith("file://") -> {
                 val localPath = video?.parentPath
@@ -213,9 +228,11 @@ class MediaItemEnricher(
                 .build()
             imageLoader.execute(request)
             val diskCache = imageLoader.diskCache ?: return@withContext null
-            return@withContext diskCache.openSnapshot(uri.toString())?.use { snapshot ->
-                snapshot.data.toFile().toUri()
-            }
+            val snapshot = diskCache.openSnapshot(LOCAL_VIDEO_THUMBNAIL_PREFIX + uri.toString())
+                ?: diskCache.openSnapshot(uri.toString())
+            return@withContext snapshot?.use { it.data.toFile().toUri() }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Throwable) {
             null
         }

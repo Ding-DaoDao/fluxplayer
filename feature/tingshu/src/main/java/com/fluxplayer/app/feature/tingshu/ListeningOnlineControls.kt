@@ -81,8 +81,10 @@ internal fun ListeningOnlineControls(book: ListeningBook, state: ListeningPlayba
                             }
                             if (status != null) {
                                 TextButton(enabled = !busy && !state.playing, onClick = {
-                                    downloads.remove(book, index)
-                                    statuses = statuses - index
+                                    scope.launch {
+                                        withContext(Dispatchers.IO) { downloads.remove(book, index) }
+                                        statuses = statuses - index
+                                    }
                                 }) { Text("移除") }
                             }
                         }

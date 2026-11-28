@@ -117,7 +117,7 @@ private fun AudioPreferencesContent(
                         text = stringResource(id = R.string.preferred_audio_lang),
                         onDismissClick = { onEvent(AudioPreferencesUiEvent.ShowDialog(null)) },
                     ) {
-                        items(languages) {
+                        items(languages, key = { it.second }) {
                             RadioTextButton(
                                 text = it.first,
                                 selected = it.second == uiState.preferences.preferredAudioLanguage,

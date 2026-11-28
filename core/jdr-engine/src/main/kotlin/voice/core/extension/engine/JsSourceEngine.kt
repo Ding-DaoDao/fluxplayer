@@ -5,8 +5,12 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
 import java.io.Closeable
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.io.encoding.Base64
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
@@ -31,6 +35,8 @@ import voice.core.extension.engine.crypto.CryptoOps
 public class JsSourceEngine private constructor(
     public val sourceId: String,
     private val quickJs: QuickJs,
+    private val executor: ExecutorService,
+    private val workerThread: AtomicReference<Thread>,
     private val dispatcher: ExecutorCoroutineDispatcher,
 ) : Closeable {
 
@@ -54,8 +60,7 @@ public class JsSourceEngine private constructor(
     }
 
     override fun close() {
-        runQuietly { quickJs.close() }
-        dispatcher.close()
+        closeResources(quickJs, executor, workerThread, dispatcher)
     }
 
     public companion object {
@@ -64,6 +69,12 @@ public class JsSourceEngine private constructor(
 
         private val json = Json
         private const val PRELUDE_RESOURCE = "/voice/core/extension/engine/prelude.js"
+        private val SETTING_KEY_REGEX = Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}")
+        private val prelude: String by lazy {
+            val stream = JsSourceEngine::class.java.getResourceAsStream(PRELUDE_RESOURCE)
+                ?: throw IllegalStateException("缺少内嵌 prelude 资源 $PRELUDE_RESOURCE")
+            stream.use { it.readBytes().toString(Charsets.UTF_8) }
+        }
 
         /**
          * Loads [script] into a fresh sandbox, verifying it registered a source
@@ -79,14 +90,17 @@ public class JsSourceEngine private constructor(
             memoryLimitBytes: Long = DEFAULT_MEMORY_LIMIT_BYTES,
             host: SourceHostBridge = MemorySourceHost(),
         ): JsSourceEngine {
-            val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "js-source-$sourceId") }
+            val workerThread = AtomicReference<Thread>()
+            val executor = Executors.newSingleThreadExecutor { r ->
+                Thread(r, "js-source-$sourceId").also { workerThread.set(it) }
+            }
             val dispatcher = executor.asCoroutineDispatcher()
             val quickJs = QuickJs.create(jobDispatcher = dispatcher)
             try {
                 withContext(dispatcher) {
                     quickJs.memoryLimit = memoryLimitBytes
                     defineBindings(quickJs, http, log, host)
-                    quickJs.evaluate<Unit>(readPrelude(), "prelude.js")
+                    quickJs.evaluate<Unit>(prelude, "prelude.js")
                     quickJs.evaluate<Unit>(script, scriptName)
                     val info = quickJs.evaluate<String?>("__sourceInfo()")
                         ?: throw SourceContractException("源脚本未调用 registerSource")
@@ -96,16 +110,34 @@ public class JsSourceEngine private constructor(
                         throw SourceContractException("脚本注册的 id($registeredId) 与配置的($sourceId) 不一致")
                     }
                 }
+            } catch (e: CancellationException) {
+                closeResources(quickJs, executor, workerThread, dispatcher)
+                throw e
             } catch (e: SourceContractException) {
-                runQuietly { quickJs.close() }
-                dispatcher.close()
+                closeResources(quickJs, executor, workerThread, dispatcher)
                 throw e
             } catch (e: Exception) {
-                runQuietly { quickJs.close() }
-                dispatcher.close()
+                closeResources(quickJs, executor, workerThread, dispatcher)
                 throw SourceContractException("加载源脚本失败: ${rootMessage(e)}", e)
             }
-            return JsSourceEngine(sourceId, quickJs, dispatcher)
+            return JsSourceEngine(sourceId, quickJs, executor, workerThread, dispatcher)
+        }
+
+        private fun closeResources(
+            quickJs: QuickJs,
+            executor: ExecutorService,
+            workerThread: AtomicReference<Thread>,
+            dispatcher: ExecutorCoroutineDispatcher,
+        ) {
+            runQuietly {
+                if (Thread.currentThread() === workerThread.get()) {
+                    quickJs.close()
+                } else if (!executor.isShutdown) {
+                    executor.submit { runQuietly { quickJs.close() } }.get(5, TimeUnit.SECONDS)
+                }
+            }
+            runQuietly { executor.shutdown() }
+            runQuietly { dispatcher.close() }
         }
 
         private inline fun runQuietly(block: () -> Unit) {
@@ -123,7 +155,7 @@ public class JsSourceEngine private constructor(
         ) {
             quickJs.function("__settingSet") { args ->
                 val key = args[0] as String
-                require(key.matches(Regex("[a-zA-Z][a-zA-Z0-9_.-]{0,63}"))) { "无效配置键" }
+                require(key.matches(SETTING_KEY_REGEX)) { "无效配置键" }
                 val value = args.getOrNull(1) as? String
                 require(value == null || value.length <= 16_384) { "配置内容过长" }
                 host.putSetting(key, value)
@@ -193,12 +225,6 @@ public class JsSourceEngine private constructor(
         private fun storageKey(key: String): String {
             require(key.isNotBlank() && key.length <= 128) { "无效的书源存储键" }
             return key
-        }
-
-        private fun readPrelude(): String {
-            val stream = JsSourceEngine::class.java.getResourceAsStream(PRELUDE_RESOURCE)
-                ?: throw IllegalStateException("缺少内嵌 prelude 资源 $PRELUDE_RESOURCE")
-            return stream.use { it.readBytes().toString(Charsets.UTF_8) }
         }
 
         private fun jsString(value: String): String = json.encodeToString(serializer<String>(), value)

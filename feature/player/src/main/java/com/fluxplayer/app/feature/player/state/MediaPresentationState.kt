@@ -16,6 +16,8 @@ import com.fluxplayer.app.feature.player.extensions.formatted
 import kotlin.time.Duration.Companion.milliseconds
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 @UnstableApi
@@ -51,11 +53,14 @@ class MediaPresentationState(
     var bufferedPosition: Long by mutableLongStateOf(0L)
         private set
 
+    private val isPlayingFlow = MutableStateFlow(false)
+
     suspend fun observe() {
         updatePosition()
         updateDuration()
         updateBufferedPosition()
         isPlaying = player.isPlaying
+        isPlayingFlow.value = isPlaying
         isLoading = player.isLoading
         isBuffering = player.playbackState == Player.STATE_BUFFERING
 
@@ -77,6 +82,7 @@ class MediaPresentationState(
 
                     if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
                         this@MediaPresentationState.isPlaying = player.isPlaying
+                        isPlayingFlow.value = player.isPlaying
                     }
 
                     if (events.contains(Player.EVENT_POSITION_DISCONTINUITY)) {
@@ -90,9 +96,10 @@ class MediaPresentationState(
                 }
             }
 
-            while (true) {
-                delay(tickIntervalMs)
-                if (player.isPlaying) {
+            isPlayingFlow.collectLatest { playing ->
+                if (!playing) return@collectLatest
+                while (true) {
+                    delay(tickIntervalMs)
                     updatePosition()
                     updateBufferedPosition()
                 }

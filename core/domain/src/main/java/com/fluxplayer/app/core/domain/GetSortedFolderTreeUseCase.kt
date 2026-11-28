@@ -4,41 +4,54 @@ import com.fluxplayer.app.core.common.Dispatcher
 import com.fluxplayer.app.core.common.NextDispatchers
 import com.fluxplayer.app.core.data.repository.MediaRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
-import com.fluxplayer.app.core.model.ApplicationPreferences
 import com.fluxplayer.app.core.model.Folder
 import com.fluxplayer.app.core.model.Sort
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 class GetSortedFolderTreeUseCase @Inject constructor(
     private val mediaRepository: MediaRepository,
     private val preferencesRepository: PreferencesRepository,
     @Dispatcher(NextDispatchers.Default) private val defaultDispatcher: CoroutineDispatcher,
 ) {
-    operator fun invoke(folderPath: String? = null): Flow<Folder?> = combine(
-        mediaRepository.getFoldersFlow(),
-        preferencesRepository.applicationPreferences,
-    ) { folders, preferences ->
-        val currentFolder = folderPath?.let {
-            folders.find { it.path == folderPath } ?: return@combine null
-        } ?: Folder.rootFolder
+    operator fun invoke(folderPath: String? = null): Flow<Folder?> {
+        val sortPrefsFlow = preferencesRepository.applicationPreferences
+            .map { Triple(it.sortBy, it.sortOrder, it.excludeFolders) }
+            .distinctUntilChanged()
 
-        val sort = Sort(by = preferences.sortBy, order = preferences.sortOrder)
+        return combine(
+            mediaRepository.getFoldersFlow(),
+            sortPrefsFlow,
+        ) { folders, (sortBy, sortOrder, excludeFolders) ->
+            val currentFolder = folderPath?.let {
+                folders.find { it.path == folderPath } ?: return@combine null
+            } ?: Folder.rootFolder
 
-        currentFolder.copy(
-            folderList = folders.getFoldersFor(path = currentFolder.path, preferences = preferences),
-        ).let { folder ->
-            if (folderPath == null) folder.getInitialFolderWithContent() else folder
-        }.let { folder ->
-            folder.copy(
-                mediaList = folder.mediaList.sortedWith(sort.videoComparator()),
-                folderList = folder.folderList.sortedWith(sort.folderComparator()),
-            )
-        }
-    }.flowOn(defaultDispatcher)
+            val sort = Sort(by = sortBy, order = sortOrder)
+            val excludedSet = excludeFolders.toHashSet()
+            val foldersByParent = folders.groupBy { it.parentPath }
+
+            currentFolder.copy(
+                folderList = buildFoldersFor(
+                    path = currentFolder.path,
+                    foldersByParent = foldersByParent,
+                    excludedSet = excludedSet,
+                ),
+            ).let { folder ->
+                if (folderPath == null) folder.getInitialFolderWithContent() else folder
+            }.let { folder ->
+                folder.copy(
+                    mediaList = folder.mediaList.sortedWith(sort.videoComparator()),
+                    folderList = folder.folderList.sortedWith(sort.folderComparator()),
+                )
+            }
+        }.flowOn(defaultDispatcher)
+    }
 
     private fun Folder.getInitialFolderWithContent(): Folder {
         return when {
@@ -47,19 +60,24 @@ class GetSortedFolderTreeUseCase @Inject constructor(
         }
     }
 
-    private fun List<Folder>.getFoldersFor(
+    private fun buildFoldersFor(
         path: String,
-        preferences: ApplicationPreferences,
+        foldersByParent: Map<String?, List<Folder>>,
+        excludedSet: Set<String>,
     ): List<Folder> {
-        return filter {
-            it.parentPath == path && it.path !in preferences.excludeFolders
-        }.map { directory ->
+        val children = foldersByParent[path] ?: return emptyList()
+        return children.mapNotNull { directory ->
+            if (directory.path in excludedSet) return@mapNotNull null
             Folder(
                 name = directory.name,
                 path = directory.path,
                 dateModified = directory.dateModified,
                 mediaList = directory.mediaList,
-                folderList = getFoldersFor(path = directory.path, preferences = preferences),
+                folderList = buildFoldersFor(
+                    path = directory.path,
+                    foldersByParent = foldersByParent,
+                    excludedSet = excludedSet,
+                ),
             )
         }
     }

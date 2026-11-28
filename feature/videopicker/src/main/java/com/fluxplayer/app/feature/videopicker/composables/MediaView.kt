@@ -101,7 +101,7 @@ fun MediaView(
                 key = { _, folder -> folder.path },
                 span = { _, _ -> GridItemSpan(singleFolderSpan) },
             ) { index, folder ->
-                val selected by remember { derivedStateOf { selectionManager.isFolderSelected(folder) } }
+                val selected by remember(selectionManager, folder.path) { derivedStateOf { selectionManager.isFolderSelected(folder) } }
                 FolderItem(
                     folder = folder,
                     preferences = preferences,
@@ -140,7 +140,7 @@ fun MediaView(
                 key = { _, video -> video.uriString },
                 span = { _, _ -> GridItemSpan(singleVideoSpan) },
             ) { index, video ->
-                val selected by remember { derivedStateOf { selectionManager.isVideoSelected(video) } }
+                val selected by remember(selectionManager, video.uriString) { derivedStateOf { selectionManager.isVideoSelected(video) } }
                 VideoItem(
                     video = video,
                     preferences = preferences,

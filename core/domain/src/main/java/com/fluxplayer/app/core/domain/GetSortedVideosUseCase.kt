@@ -11,7 +11,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 class GetSortedVideosUseCase @Inject constructor(
     private val mediaRepository: MediaRepository,
@@ -25,17 +27,22 @@ class GetSortedVideosUseCase @Inject constructor(
         } else {
             mediaRepository.getVideosFlow()
         }
+        val sortPrefsFlow = preferencesRepository.applicationPreferences
+            .map { Triple(it.sortBy, it.sortOrder, it.excludeFolders) }
+            .distinctUntilChanged()
 
         return combine(
             videosFlow,
-            preferencesRepository.applicationPreferences,
-        ) { videoItems, preferences ->
-
-            val nonExcludedVideos = videoItems.filterNot {
-                it.parentPath in preferences.excludeFolders
+            sortPrefsFlow,
+        ) { videoItems, (sortBy, sortOrder, excludeFolders) ->
+            val excludedSet = excludeFolders.toHashSet()
+            val nonExcludedVideos = if (excludedSet.isEmpty()) {
+                videoItems
+            } else {
+                videoItems.filterNot { it.parentPath in excludedSet }
             }
 
-            val sort = Sort(by = preferences.sortBy, order = preferences.sortOrder)
+            val sort = Sort(by = sortBy, order = sortOrder)
             nonExcludedVideos.sortedWith(sort.videoComparator())
         }.flowOn(defaultDispatcher)
     }

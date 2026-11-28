@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,7 +48,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 @Composable
-internal fun rememberArtworkBreath(isPlaying: Boolean): Float {
+internal fun rememberArtworkBreath(isPlaying: Boolean): State<Float> {
     val breath = remember { Animatable(0f) }
     LaunchedEffect(isPlaying) {
         if (isPlaying) {
@@ -59,11 +60,11 @@ internal fun rememberArtworkBreath(isPlaying: Boolean): Float {
             breath.animateTo(0f, tween(600))
         }
     }
-    return breath.value
+    return breath.asState()
 }
 
 @Composable
-internal fun PlaybackArtworkBackground(color: Color, image: ImageBitmap?, breath: Float, modifier: Modifier = Modifier) {
+internal fun PlaybackArtworkBackground(color: Color, image: ImageBitmap?, breath: State<Float>, modifier: Modifier = Modifier) {
     val tint by animateColorAsState(color, tween(600), label = "封面背景")
     Box(modifier.clip(androidx.compose.ui.graphics.RectangleShape)) {
         image?.let {
@@ -72,9 +73,10 @@ internal fun PlaybackArtworkBackground(color: Color, image: ImageBitmap?, breath
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize().graphicsLayer {
-                    scaleX = 1.16f + breath * 0.04f
+                    val b = breath.value
+                    scaleX = 1.16f + b * 0.04f
                     scaleY = scaleX
-                    alpha = 0.28f + breath * 0.06f
+                    alpha = 0.28f + b * 0.06f
                 }.blur(48.dp),
             )
         }
@@ -93,7 +95,7 @@ internal fun PlaybackArtworkBackground(color: Color, image: ImageBitmap?, breath
 
 /** 复用封面加载结果提取颜色，避免为了背景重复请求网盘。 */
 @Composable
-internal fun PlaybackAlbumCover(artwork: Any?, title: String, onColor: (Color) -> Unit, onBackdrop: (ImageBitmap?) -> Unit, breath: Float, modifier: Modifier = Modifier) {
+internal fun PlaybackAlbumCover(artwork: Any?, title: String, onColor: (Color) -> Unit, onBackdrop: (ImageBitmap?) -> Unit, breath: State<Float>, modifier: Modifier = Modifier) {
     var image by remember(artwork) { mutableStateOf<Image?>(null) }
     val updateColor by rememberUpdatedState(onColor)
     val updateBackdrop by rememberUpdatedState(onBackdrop)
@@ -106,6 +108,9 @@ internal fun PlaybackAlbumCover(artwork: Any?, title: String, onColor: (Color) -
                 readable?.let {
                     val ratio = min(1f, 256f / maxOf(it.width, it.height))
                     val thumbnail = Bitmap.createScaledBitmap(it, (it.width * ratio).toInt().coerceAtLeast(1), (it.height * ratio).toInt().coerceAtLeast(1), true)
+                    if (it !== bitmap && it !== thumbnail) {
+                        it.recycle()
+                    }
                     val palette = Palette.from(thumbnail).resizeBitmapArea(128 * 128).generate()
                     (palette.mutedSwatch?.rgb ?: palette.dominantSwatch?.rgb) to thumbnail.asImageBitmap()
                 }
@@ -129,9 +134,10 @@ internal fun PlaybackAlbumCover(artwork: Any?, title: String, onColor: (Color) -
         Box(
             Modifier.size(width, height)
                 .graphicsLayer {
-                    scaleX = 1f + breath * 0.018f
+                    val b = breath.value
+                    scaleX = 1f + b * 0.018f
                     scaleY = scaleX
-                    translationY = -breath * 2.dp.toPx()
+                    translationY = -b * 2.dp.toPx()
                 }
                 .shadow(12.dp, RoundedCornerShape(18.dp))
                 .clip(RoundedCornerShape(18.dp))

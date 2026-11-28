@@ -8,14 +8,20 @@ package com.fluxplayer.app.core.common
  * HLS (.m3u8) 没有容器级 seek 问题，作为备用播放路径。
  */
 object Pan123FallbackCache {
-    private val fallbackMap = mutableMapOf<String, String>()
+    private const val MAX_ENTRIES = 500
+    private val fallbackMap = object : LinkedHashMap<String, String>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > MAX_ENTRIES
+    }
 
+    @Synchronized
     fun put(fileId: String, hlsUrl: String) {
         fallbackMap["${CloudAccountIdentity.cacheKey("pan123")}:$fileId"] = hlsUrl
     }
 
+    @Synchronized
     fun get(fileId: String): String? = fallbackMap["${CloudAccountIdentity.cacheKey("pan123")}:$fileId"]
 
+    @Synchronized
     fun remove(fileId: String) {
         fallbackMap.remove("${CloudAccountIdentity.cacheKey("pan123")}:$fileId")
     }

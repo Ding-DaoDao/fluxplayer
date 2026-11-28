@@ -150,10 +150,10 @@ class C189ApiClient(
 
         Log.d(TAG, "signedGet: $path")
 
-        val resp = executeRequestAndGetResponse(request)
-        val body = resp.body?.string() ?: throw IllegalStateException("Empty response")
-        val error = responseError(body, resp.code)
-        resp.close()
+        val (httpCode, body) = executeRequestWithResponse(request) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("Empty response"))
+        }
+        val error = responseError(body, httpCode)
         com.fluxplayer.app.core.data.security.CloudSessionFence.checkCurrent("cloud189", requestRevision)
         if (error != null) {
             if (retry && error.authentication && (refreshSessionAndSync(credentials) || refreshAccessToken(credentials))) {
@@ -202,10 +202,10 @@ class C189ApiClient(
 
         Log.d(TAG, "signedPost: $path")
 
-        val resp = executeRequestAndGetResponse(request)
-        val body = resp.body?.string() ?: throw IllegalStateException("Empty response")
-        val error = responseError(body, resp.code)
-        resp.close()
+        val (httpCode, body) = executeRequestWithResponse(request) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("Empty response"))
+        }
+        val error = responseError(body, httpCode)
         com.fluxplayer.app.core.data.security.CloudSessionFence.checkCurrent("cloud189", requestRevision)
         if (error != null) {
             if (retry && error.authentication && (refreshSessionAndSync(credentials) || refreshAccessToken(credentials))) {
@@ -250,11 +250,11 @@ class C189ApiClient(
 
         Log.d(TAG, "openApiPost: $OPEN_API_BASE/$actionPath, ts=$ts")
 
-        val resp = executeRequestAndGetResponse(request)
-        val respBody = resp.body?.string() ?: throw IllegalStateException("Empty response")
+        val (httpCode, respBody) = executeRequestWithResponse(request) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("Empty response"))
+        }
 
-        val error = responseError(respBody, resp.code)
-        resp.close()
+        val error = responseError(respBody, httpCode)
         com.fluxplayer.app.core.data.security.CloudSessionFence.checkCurrent("cloud189", requestRevision)
         if (error != null) {
             if (retry && error.authentication && (refreshAccessToken(credentials))) {
@@ -297,11 +297,11 @@ class C189ApiClient(
             .header("Accesstoken", at)
             .build()
 
-        val resp = executeRequestAndGetResponse(request)
-        val respBody = resp.body?.string() ?: throw IllegalStateException("Empty response")
+        val (httpCode, respBody) = executeRequestWithResponse(request) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("Empty response"))
+        }
 
-        val error = responseError(respBody, resp.code)
-        resp.close()
+        val error = responseError(respBody, httpCode)
         com.fluxplayer.app.core.data.security.CloudSessionFence.checkCurrent("cloud189", requestRevision)
         if (error != null) {
             if (retry && error.authentication && (refreshAccessToken(credentials))) {
@@ -323,7 +323,7 @@ class C189ApiClient(
             val sigData = "SessionKey=&Operate=GET&RequestURI=$requestUri&Date=$date"
             val signature = hmacSha1(ByteArray(0), sigData)
 
-            val resp = executeRequestAndGetResponse(
+            val body = executeRequestWithResponse(
                 Request.Builder()
                     .url("$API_BASE$requestUri")
                     .get()
@@ -334,8 +334,7 @@ class C189ApiClient(
                     .header("date", date)
                     .header("Cookie", cookies)
                     .build(),
-            )
-            val body = resp.use { it.body?.string() } ?: return false
+            ) { it.body?.string() } ?: return false
             val json = JSONObject(body)
             val token = json.optString("accessToken", "")
             val key = json.optString("sessionKey", "")
@@ -449,7 +448,7 @@ class C189ApiClient(
         }
 
         // ---- 4) 获取 sessionKey / sessionSecret ----
-        val sessionResp = withContext(Dispatchers.IO) {
+        val sessionRespBody = withContext(Dispatchers.IO) {
             client.newCall(
                 Request.Builder()
                     .url(
@@ -463,9 +462,8 @@ class C189ApiClient(
                     .header("accept", "application/json;charset=UTF-8")
                     .post("".toRequestBody(null))
                     .build(),
-            ).execute()
+            ).execute().use { it.body?.string() }
         }
-        val sessionRespBody = sessionResp.body?.string()
 
         if (sessionRespBody.isNullOrBlank()) throw IllegalStateException("[Step4] 空响应")
 
@@ -483,7 +481,7 @@ class C189ApiClient(
         val sigParams = mapOf("sessionKey" to sessionKey, "timestamp" to ts, "AppKey" to "600100422")
         val sig = md5Signature(sigParams)
 
-        val atResp = withContext(Dispatchers.IO) {
+        val atBody = withContext(Dispatchers.IO) {
             client.newCall(
                 Request.Builder()
                     .url("https://cloud.189.cn/api/open/oauth2/getAccessTokenBySsKey.action?sessionKey=$sessionKey")
@@ -494,9 +492,8 @@ class C189ApiClient(
                     .header("Timestamp", ts)
                     .header("AppKey", "600100422")
                     .get().build(),
-            ).execute()
-        }
-        val atBody = atResp.body?.string() ?: "{}"
+            ).execute().use { it.body?.string() }
+        } ?: "{}"
         val atJson = JSONObject(atBody)
         val accessToken = atJson.optString("accessToken", "")
         if (accessToken.isBlank()) throw IllegalStateException("[Step5] 换取 accessToken 失败: ${atBody.take(200)}")
@@ -698,7 +695,7 @@ class C189ApiClient(
             "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}"
         }
 
-        val resp = executeRequestAndGetResponse(
+        val body = executeRequestWithResponse(
             Request.Builder()
                 .url("$API_BASE/login4MergedClient.action?$queryStr")
                 .get()
@@ -706,9 +703,7 @@ class C189ApiClient(
                 .header("accept", "application/json;charset=UTF-8")
                 .header("appkey", "600100885")
                 .build(),
-        )
-
-        val body = resp.body?.string()
+        ) { it.body?.string() }
             ?: throw IllegalStateException("[login4MergedClient] 空响应")
 
         val json = try {
@@ -866,6 +861,12 @@ class C189ApiClient(
     private data class FamilyAccess(val credentials: C189AuthProvider.Credentials, val cookie: String, val token: String)
     private var familyAccess: FamilyAccess? = null
     private val familyAccessMutex = kotlinx.coroutines.sync.Mutex()
+    private val familyClient: OkHttpClient by lazy {
+        client.newBuilder()
+            .cookieJar(okhttp3.CookieJar.NO_COOKIES)
+            .followRedirects(false)
+            .build()
+    }
 
     /** 网页扩展接口沿用网页登录 Cookie，上传和家庭云先取得网页会话。 */
     private suspend fun webFeatureRequest(
@@ -895,9 +896,9 @@ class C189ApiClient(
             }
             request.post(if (jsonBody || jsonPayload != null) payload.toString().toRequestBody(jsonMediaType) else params.entries.joinToString("&") { "${it.key}=${URLEncoder.encode(it.value, "UTF-8")}" }.toRequestBody(formUrlEncoded))
         }
-        val response = executeRequestAndGetResponse(request.build())
-        val code = response.code
-        val text = response.use { it.body?.string().orEmpty() }
+        val (code, text) = executeRequestWithResponse(request.build()) { response ->
+            response.code to response.body?.string().orEmpty()
+        }
         com.fluxplayer.app.core.data.security.CloudSessionFence.checkCurrent("cloud189", revision)
         val error = responseError(text, code)
         if (error != null) {
@@ -959,19 +960,18 @@ class C189ApiClient(
                     .header("Signature", md5Signature(params + mapOf("AccessToken" to token, "Timestamp" to timestamp)))
                     .header("Accept", "application/json;charset=UTF-8").header("User-Agent", C189AuthProvider.userAgent)
                     .header("Referer", "https://cloud.189.cn/web/").header("Origin", "https://cloud.189.cn").build()
-                val response = withContext(Dispatchers.IO) {
-                    client.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).followRedirects(false).build().newCall(request).execute()
-                }
-                response.use {
-                    val body = it.body?.string().orEmpty()
-                    val error = responseError(body, it.code)
-                    if (error != null && error.authentication && attempt == 0) {
-                        familyAccessMutex.withLock { if (familyAccess?.token == token) familyAccess = null }
-                    } else {
-                        if (error != null) throw error
-                        check(it.isSuccessful) { "天翼家庭云请求失败（HTTP ${it.code}）" }
-                        return JSONObject(body)
+                val (httpCode, isSuccessful, body) = withContext(Dispatchers.IO) {
+                    familyClient.newCall(request).execute().use {
+                        Triple(it.code, it.isSuccessful, it.body?.string().orEmpty())
                     }
+                }
+                val error = responseError(body, httpCode)
+                if (error != null && error.authentication && attempt == 0) {
+                    familyAccessMutex.withLock { if (familyAccess?.token == token) familyAccess = null }
+                } else {
+                    if (error != null) throw error
+                    check(isSuccessful) { "天翼家庭云请求失败（HTTP $httpCode）" }
+                    return JSONObject(body)
                 }
             }
             error("天翼家庭云授权已失效，请重新登录")
@@ -1122,7 +1122,7 @@ class C189ApiClient(
     suspend fun getVideoPlayUrl(fileId: String, retry: Boolean = true): Result<String> = runCatching {
         val credentials = C189AuthProvider.snapshot()
         // cloud.189.cn/api/portal/getNewVlcVideoPlayUrl.action — Cookie 认证，无需签名
-        val resp = executeRequestAndGetResponse(
+        val (httpCode, body) = executeRequestWithResponse(
             Request.Builder()
                 .url("https://cloud.189.cn/api/portal/getNewVlcVideoPlayUrl.action?fileId=$fileId&type=2")
                 .header("Cookie", "COOKIE_LOGIN_USER=${credentials.accessToken}")
@@ -1131,10 +1131,10 @@ class C189ApiClient(
                 .header("accept", "application/json;charset=UTF-8")
                 .header("sign-type", "1")
                 .build(),
-        )
-        val body = resp.body?.string() ?: throw IllegalStateException("Empty response")
-        val error = responseError(body, resp.code)
-        resp.close()
+        ) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("Empty response"))
+        }
+        val error = responseError(body, httpCode)
         if (error != null) {
             if (retry && error.authentication && refreshAccessToken(credentials)) {
                 return@runCatching getVideoPlayUrl(fileId, false).getOrThrow()

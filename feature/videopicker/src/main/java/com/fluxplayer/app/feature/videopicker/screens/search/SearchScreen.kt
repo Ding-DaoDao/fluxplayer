@@ -232,6 +232,9 @@ private fun SuggestionsContent(
     onClearHistory: () -> Unit,
     onFolderClick: (String) -> Unit,
 ) {
+    val listPreferences = remember(preferences) {
+        preferences.copy(mediaLayoutMode = MediaLayoutMode.LIST)
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(vertical = 8.dp) + contentPadding,
@@ -285,7 +288,7 @@ private fun SuggestionsContent(
             ) { index, folder ->
                 FolderItem(
                     folder = folder,
-                    preferences = preferences.copy(mediaLayoutMode = MediaLayoutMode.LIST),
+                    preferences = listPreferences,
                     modifier = Modifier.padding(horizontal = 8.dp),
                     isFirstItem = index == 0,
                     isLastItem = index == popularFolders.lastIndex,

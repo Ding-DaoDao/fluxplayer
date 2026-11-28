@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.theme.FluxRadius
@@ -308,7 +309,7 @@ fun CapsuleDockBar(
                     },
                 ) {
                     Box(
-                        Modifier.offset(x = slotWidth * (draggedIndex ?: animatedIndex)).width(slotWidth)
+                        Modifier.offset { IntOffset((slotPx * (draggedIndex ?: animatedIndex)).roundToInt(), 0) }.width(slotWidth)
                             .height(56.dp).mediaGlass(FluxRadius.PillShape, enabled = preferences.useLiquidGlass).clip(FluxRadius.PillShape).background(indicator.copy(alpha = if (mediaGlassEnabled(preferences.useLiquidGlass)) 0.28f else 0.75f)),
                     )
                     Row(Modifier.fillMaxSize().selectableGroup(), verticalAlignment = Alignment.CenterVertically) {

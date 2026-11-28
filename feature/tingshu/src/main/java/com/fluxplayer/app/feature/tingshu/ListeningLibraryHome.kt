@@ -84,6 +84,8 @@ import com.fluxplayer.app.feature.player.model.AudioBook
 import com.fluxplayer.app.feature.player.service.PlayerService
 import com.github.eprendre.tingshu.utils.Episode
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 private val HomeShapeLarge = RoundedCornerShape(28.dp)
@@ -227,22 +229,24 @@ fun ListeningLibraryHome(
     }
     val recentBooks by repository.recentBooks.collectAsStateWithLifecycle()
     val progresses by repository.progresses.collectAsStateWithLifecycle()
-    val playback by ListeningPlayback.state.collectAsStateWithLifecycle()
-    val localPlayback by LocalAudiobookPlayback.state.collectAsStateWithLifecycle()
-    val selectingOnline = playback.book != null && (playback.resolving || playback.loading) && playback.lastPlayedAt >= localPlayback.lastPlayedAt
-    val showLocal = !selectingOnline && localPlayback.bookPath.isNotBlank() && (
-        playback.book == null ||
-            (localPlayback.playing && !playback.playing) ||
-            (localPlayback.playing == playback.playing && localPlayback.lastPlayedAt >= playback.lastPlayedAt)
-        )
-    val service = when {
-        showLocal -> PlayerService::class.java
-        playback.book != null -> TingshuPlaybackService::class.java
-        else -> null
-    }
-    val controller = rememberHomeController(service?.let { ComponentName(context, it) })
-    val localEntries = remember(localBooks, localResume, localChapterProgress, localLastPlayedAt, localPlayback.bookPath, localPlayback.lastPlayedAt) {
-        localBooks.filter { it.folderPath in localResume || it.folderPath in localLastPlayedAt || it.folderPath == localPlayback.bookPath }.map { book ->
+    val localSession by remember {
+        LocalAudiobookPlayback.state.map { it.bookPath to it.lastPlayedAt }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = LocalAudiobookPlayback.state.value.let { it.bookPath to it.lastPlayedAt })
+    val onlineBannerMeta by remember {
+        kotlinx.coroutines.flow.combine(ListeningPlayback.state, LocalAudiobookPlayback.state) { playback, localPlayback ->
+            val selectingOnline = playback.book != null && (playback.resolving || playback.loading) && playback.lastPlayedAt >= localPlayback.lastPlayedAt
+            val showLocal = !selectingOnline && localPlayback.bookPath.isNotBlank() && (
+                playback.book == null ||
+                    (localPlayback.playing && !playback.playing) ||
+                    (localPlayback.playing == playback.playing && localPlayback.lastPlayedAt >= playback.lastPlayedAt)
+                )
+            (playback.book != null) to playback.error?.takeUnless { showLocal }
+        }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = ListeningPlayback.state.value.let { (it.book != null) to it.error })
+    val (localBookPath, localSessionPlayedAt) = localSession
+    val (hasOnlineBook, onlineError) = onlineBannerMeta
+    val localEntries = remember(localBooks, localResume, localChapterProgress, localLastPlayedAt, localBookPath, localSessionPlayedAt) {
+        localBooks.filter { it.folderPath in localResume || it.folderPath in localLastPlayedAt || it.folderPath == localBookPath }.map { book ->
             val resume = localResume[book.folderPath].orEmpty().split('|')
             val index = resume.firstOrNull()?.toIntOrNull() ?: 0
             val position = resume.getOrNull(1)?.toLongOrNull() ?: 0L
@@ -250,36 +254,31 @@ fun ListeningLibraryHome(
             HomeRecentBook(
                 book = ListeningBook("local:${book.folderPath}", "local", book.folderPath, book.title, book.coverUri?.toString().orEmpty(), "", book.chapters.map { Episode(it.title, it.uri.toString()) }),
                 progress = ListeningProgress(book.chapters.getOrNull(index)?.uri?.toString().orEmpty(), position, duration),
-                playedAt = maxOf(localLastPlayedAt[book.folderPath] ?: 0L, if (book.folderPath == localPlayback.bookPath) localPlayback.lastPlayedAt else 0L),
+                playedAt = maxOf(localLastPlayedAt[book.folderPath] ?: 0L, if (book.folderPath == localBookPath) localSessionPlayedAt else 0L),
                 localBook = book,
             )
         }
     }
-    val entries = (localEntries + recentBooks.map { HomeRecentBook(it, progresses[it.key], repository.lastPlayedAt(it.key)) })
-        .filter { historyVisibility.contains(it.book.key, it.playedAt) }
-        .sortedByDescending { it.playedAt }.take(20)
+    val entries = remember(localEntries, recentBooks, progresses, historyVisibility) {
+        (localEntries + recentBooks.map { HomeRecentBook(it, progresses[it.key], repository.lastPlayedAt(it.key)) })
+            .filter { historyVisibility.contains(it.book.key, it.playedAt) }
+            .sortedByDescending { it.playedAt }.take(20)
+    }
     val colors = FluxTheme.colorScheme
 
     // ── 正在播放横幅 ──
     // 内存播放状态（ListeningPlayback / LocalAudiobookPlayback）是纯进程内的，App 被杀后归零；
     // 此时回落到最近收听记录渲染横幅，保证「继续收听」入口常驻。
-    val liveLocal = localPlayback.bookPath.isNotBlank()
-    val liveSource = playback.book != null
     val lastEntry = entries.firstOrNull { it.playedAt > 0L }
-    val bannerMode = when {
-        liveLocal && (showLocal) -> HomeBannerMode.Local
-        liveSource -> HomeBannerMode.Source
-        lastEntry != null -> HomeBannerMode.Resume
-        else -> null
-    }
+    val hasBanner = localBookPath.isNotBlank() || hasOnlineBook || lastEntry != null
 
     // 在组合阶段捕获显示模式，让切换触发网格内容和跨列缓存一同重建。
     // 跨列回调直接读取可变状态会保留旧行索引，导致同一卡片被重复放置。
     val recentGrid = grid
     val gridState = rememberLazyGridState()
-    LaunchedEffect(bannerMode != null) {
+    LaunchedEffect(hasBanner) {
         // 首屏插入播放卡片时取消旧的“本地书库”锚点；已滚动浏览时保持位置。
-        if (bannerMode != null && !gridState.isScrollInProgress &&
+        if (hasBanner && !gridState.isScrollInProgress &&
             gridState.firstVisibleItemIndex <= 1 && gridState.firstVisibleItemScrollOffset == 0
         ) {
             gridState.requestScrollToItem(0)
@@ -293,123 +292,20 @@ fun ListeningLibraryHome(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        (backgroundPlayer.error ?: playback.error?.takeUnless { showLocal })?.let { message ->
+        if (backgroundPlayer.error != null || onlineError != null) {
             item(key = "resume-error", span = { GridItemSpan(maxLineSpan) }) {
-                SourceErrorNotice(message, onDismiss = if (backgroundPlayer.error != null) backgroundPlayer::dismissError else null)
+                HomePlaybackErrorNotice(backgroundPlayer = backgroundPlayer)
             }
         }
-        if (bannerMode != null) {
+        if (hasBanner) {
             item(key = "now-playing", span = { GridItemSpan(maxLineSpan) }) {
-                val entry = lastEntry
-                val isResume = bannerMode == HomeBannerMode.Resume
-                // 恢复态取持久化的章节/进度，直播态取内存实时值
-                val title = when (bannerMode) {
-                    HomeBannerMode.Local -> localPlayback.title
-                    HomeBannerMode.Source -> playback.book?.title.orEmpty()
-                    HomeBannerMode.Resume -> entry?.book?.title.orEmpty()
-                }
-                val episodeTitle = when (bannerMode) {
-                    HomeBannerMode.Local -> localPlayback.chapterTitle
-                    HomeBannerMode.Source -> playback.book?.episodes?.getOrNull(playback.index)?.title.orEmpty()
-                    HomeBannerMode.Resume -> entry?.let { resolveEpisodeTitle(it) }.orEmpty()
-                }
-                val position = when (bannerMode) {
-                    HomeBannerMode.Local -> localPlayback.position
-                    HomeBannerMode.Source -> playback.position
-                    HomeBannerMode.Resume -> entry?.progress?.position ?: 0L
-                }
-                val duration = when (bannerMode) {
-                    HomeBannerMode.Local -> localPlayback.duration
-                    HomeBannerMode.Source -> playback.duration
-                    HomeBannerMode.Resume -> entry?.progress?.duration ?: 0L
-                }
-                val coverModel = when (bannerMode) {
-                    HomeBannerMode.Local -> localPlayback.coverUri
-                    HomeBannerMode.Source -> playback.book?.let { rememberSourceCover(it.sourceId, it.coverUrl, repository) }
-                    HomeBannerMode.Resume -> entry?.let { resumeCover(it, repository) }
-                }
-                val openPlayer = {
-                    when (bannerMode) {
-                        HomeBannerMode.Local -> context.startActivity(
-                            Intent(context, PlayerActivity::class.java).apply {
-                                data = Uri.parse(localPlayback.chapterUri)
-                                putExtra("audio_only", true)
-                                putExtra("cover_uri", localPlayback.coverUri)
-                                putExtra("reopen_audiobook", true)
-                            },
-                        )
-                        HomeBannerMode.Source -> context.startActivity(
-                            Intent(context, TingshuPlayerActivity::class.java).putExtra("reopen", true),
-                        )
-                        HomeBannerMode.Resume -> entry?.let { saved ->
-                            val progress = saved.progress
-                            val savedIndex = saved.book.episodes.indexOfFirst { it.url == progress?.episodeUrl }
-                            val index = savedIndex.coerceAtLeast(0)
-                            val position = resumePosition(savedIndex, progress?.position ?: 0L)
-                            if (saved.localBook != null) {
-                                saved.localBook.chapters.getOrNull(index)?.let { chapter ->
-                                    context.startActivity(
-                                        Intent(context, PlayerActivity::class.java).apply {
-                                            action = Intent.ACTION_VIEW
-                                            data = chapter.uri
-                                            putExtra("audio_only", true)
-                                            putExtra("cover_uri", saved.localBook.coverUri?.toString())
-                                            putExtra("start_position_ms", position)
-                                        },
-                                    )
-                                }
-                            } else {
-                                context.startActivity(
-                                    Intent(context, TingshuPlayerActivity::class.java)
-                                        .putExtra("book", saved.book.key).putExtra("index", index)
-                                        .putExtra("episode_url", saved.book.episodes.getOrNull(index)?.url)
-                                        .putExtra("position", position),
-                                )
-                            }
-                        }
-                    }
-                }
-                NowPlayingBanner(
-                    title = title,
-                    episodeTitle = episodeTitle,
-                    playing = !isResume && (if (showLocal) localPlayback.playing else playback.playing),
-                    playWhenReady = !isResume && (if (showLocal) localPlayback.playWhenReady else playback.playWhenReady),
-                    loading = backgroundPlayer.starting || (!isResume && (if (showLocal) localPlayback.loading else playback.loading)),
-                    position = position,
-                    duration = duration,
-                    coverModel = coverModel,
-                    controlsEnabled = !backgroundPlayer.starting && (if (isResume) entry != null else controller != null && (showLocal || !playback.resolving)),
-                    onTogglePlayback = {
-                        val connected = controller
-                        val action = listeningResumeAction(
-                            hasSession = !isResume && connected != null,
-                            hasMedia = connected?.mediaItemCount?.let { it > 0 } == true,
-                            ended = connected?.playbackState == Player.STATE_ENDED,
-                            idle = connected?.playbackState == Player.STATE_IDLE,
-                            playWhenReady = connected?.playWhenReady == true,
-                        )
-                        when (action) {
-                            ListeningResumeAction.Restore -> {
-                                val book = when (bannerMode) {
-                                    HomeBannerMode.Local -> localEntries.firstOrNull { it.localBook?.folderPath == localPlayback.bookPath }
-                                    HomeBannerMode.Source -> playback.book?.let { HomeRecentBook(it, progresses[it.key], repository.lastPlayedAt(it.key)) }
-                                    HomeBannerMode.Resume -> entry
-                                }
-                                book?.let { resumeBook(it.localBook, it.book) }
-                            }
-                            ListeningResumeAction.Replay -> connected?.let {
-                                it.seekToDefaultPosition()
-                                it.play()
-                            }
-                            ListeningResumeAction.Pause -> connected?.pause()
-                            ListeningResumeAction.PrepareAndPlay -> connected?.let {
-                                it.prepare()
-                                it.play()
-                            }
-                            ListeningResumeAction.Play -> connected?.play()
-                        }
-                    },
-                    onClick = { openPlayer() },
+                HomeNowPlayingBanner(
+                    lastEntry = lastEntry,
+                    localEntries = localEntries,
+                    progresses = progresses,
+                    repository = repository,
+                    backgroundPlayer = backgroundPlayer,
+                    resumeBook = resumeBook,
                 )
             }
         }
@@ -531,6 +427,166 @@ private fun SectionTitle(text: String, trailing: (@Composable () -> Unit)?) {
 // endregion
 
 // region ── 正在播放横幅 ──
+
+@Composable
+private fun HomePlaybackErrorNotice(backgroundPlayer: ListeningBackgroundPlayer) {
+    val playback by ListeningPlayback.state.collectAsStateWithLifecycle()
+    val localPlayback by LocalAudiobookPlayback.state.collectAsStateWithLifecycle()
+    val selectingOnline = playback.book != null && (playback.resolving || playback.loading) && playback.lastPlayedAt >= localPlayback.lastPlayedAt
+    val showLocal = !selectingOnline && localPlayback.bookPath.isNotBlank() && (
+        playback.book == null ||
+            (localPlayback.playing && !playback.playing) ||
+            (localPlayback.playing == playback.playing && localPlayback.lastPlayedAt >= playback.lastPlayedAt)
+        )
+    (backgroundPlayer.error ?: playback.error?.takeUnless { showLocal })?.let { message ->
+        SourceErrorNotice(message, onDismiss = if (backgroundPlayer.error != null) backgroundPlayer::dismissError else null)
+    }
+}
+
+@Composable
+private fun HomeNowPlayingBanner(
+    lastEntry: HomeRecentBook?,
+    localEntries: List<HomeRecentBook>,
+    progresses: Map<String, ListeningProgress>,
+    repository: TingshuRepository,
+    backgroundPlayer: ListeningBackgroundPlayer,
+    resumeBook: (AudioBook?, ListeningBook) -> Unit,
+) {
+    val context = LocalContext.current
+    val playback by ListeningPlayback.state.collectAsStateWithLifecycle()
+    val localPlayback by LocalAudiobookPlayback.state.collectAsStateWithLifecycle()
+    val selectingOnline = playback.book != null && (playback.resolving || playback.loading) && playback.lastPlayedAt >= localPlayback.lastPlayedAt
+    val showLocal = !selectingOnline && localPlayback.bookPath.isNotBlank() && (
+        playback.book == null ||
+            (localPlayback.playing && !playback.playing) ||
+            (localPlayback.playing == playback.playing && localPlayback.lastPlayedAt >= playback.lastPlayedAt)
+        )
+    val service = when {
+        showLocal -> PlayerService::class.java
+        playback.book != null -> TingshuPlaybackService::class.java
+        else -> null
+    }
+    val controller = rememberHomeController(service?.let { ComponentName(context, it) })
+    val liveLocal = localPlayback.bookPath.isNotBlank()
+    val liveSource = playback.book != null
+    val bannerMode = when {
+        liveLocal && showLocal -> HomeBannerMode.Local
+        liveSource -> HomeBannerMode.Source
+        lastEntry != null -> HomeBannerMode.Resume
+        else -> return
+    }
+    val entry = lastEntry
+    val isResume = bannerMode == HomeBannerMode.Resume
+    // 恢复态取持久化的章节/进度，直播态取内存实时值
+    val title = when (bannerMode) {
+        HomeBannerMode.Local -> localPlayback.title
+        HomeBannerMode.Source -> playback.book?.title.orEmpty()
+        HomeBannerMode.Resume -> entry?.book?.title.orEmpty()
+    }
+    val episodeTitle = when (bannerMode) {
+        HomeBannerMode.Local -> localPlayback.chapterTitle
+        HomeBannerMode.Source -> playback.book?.episodes?.getOrNull(playback.index)?.title.orEmpty()
+        HomeBannerMode.Resume -> entry?.let { resolveEpisodeTitle(it) }.orEmpty()
+    }
+    val position = when (bannerMode) {
+        HomeBannerMode.Local -> localPlayback.position
+        HomeBannerMode.Source -> playback.position
+        HomeBannerMode.Resume -> entry?.progress?.position ?: 0L
+    }
+    val duration = when (bannerMode) {
+        HomeBannerMode.Local -> localPlayback.duration
+        HomeBannerMode.Source -> playback.duration
+        HomeBannerMode.Resume -> entry?.progress?.duration ?: 0L
+    }
+    val coverModel = when (bannerMode) {
+        HomeBannerMode.Local -> localPlayback.coverUri
+        HomeBannerMode.Source -> playback.book?.let { rememberSourceCover(it.sourceId, it.coverUrl, repository) }
+        HomeBannerMode.Resume -> entry?.let { resumeCover(it, repository) }
+    }
+    val openPlayer = {
+        when (bannerMode) {
+            HomeBannerMode.Local -> context.startActivity(
+                Intent(context, PlayerActivity::class.java).apply {
+                    data = Uri.parse(localPlayback.chapterUri)
+                    putExtra("audio_only", true)
+                    putExtra("cover_uri", localPlayback.coverUri)
+                    putExtra("reopen_audiobook", true)
+                },
+            )
+            HomeBannerMode.Source -> context.startActivity(
+                Intent(context, TingshuPlayerActivity::class.java).putExtra("reopen", true),
+            )
+            HomeBannerMode.Resume -> entry?.let { saved ->
+                val progress = saved.progress
+                val savedIndex = saved.book.episodes.indexOfFirst { it.url == progress?.episodeUrl }
+                val index = savedIndex.coerceAtLeast(0)
+                val savedPosition = resumePosition(savedIndex, progress?.position ?: 0L)
+                if (saved.localBook != null) {
+                    saved.localBook.chapters.getOrNull(index)?.let { chapter ->
+                        context.startActivity(
+                            Intent(context, PlayerActivity::class.java).apply {
+                                action = Intent.ACTION_VIEW
+                                data = chapter.uri
+                                putExtra("audio_only", true)
+                                putExtra("cover_uri", saved.localBook.coverUri?.toString())
+                                putExtra("start_position_ms", savedPosition)
+                            },
+                        )
+                    }
+                } else {
+                    context.startActivity(
+                        Intent(context, TingshuPlayerActivity::class.java)
+                            .putExtra("book", saved.book.key).putExtra("index", index)
+                            .putExtra("episode_url", saved.book.episodes.getOrNull(index)?.url)
+                            .putExtra("position", savedPosition),
+                    )
+                }
+            }
+        }
+    }
+    NowPlayingBanner(
+        title = title,
+        episodeTitle = episodeTitle,
+        playing = !isResume && (if (showLocal) localPlayback.playing else playback.playing),
+        playWhenReady = !isResume && (if (showLocal) localPlayback.playWhenReady else playback.playWhenReady),
+        loading = backgroundPlayer.starting || (!isResume && (if (showLocal) localPlayback.loading else playback.loading)),
+        position = position,
+        duration = duration,
+        coverModel = coverModel,
+        controlsEnabled = !backgroundPlayer.starting && (if (isResume) entry != null else controller != null && (showLocal || !playback.resolving)),
+        onTogglePlayback = {
+            val connected = controller
+            val action = listeningResumeAction(
+                hasSession = !isResume && connected != null,
+                hasMedia = connected?.mediaItemCount?.let { it > 0 } == true,
+                ended = connected?.playbackState == Player.STATE_ENDED,
+                idle = connected?.playbackState == Player.STATE_IDLE,
+                playWhenReady = connected?.playWhenReady == true,
+            )
+            when (action) {
+                ListeningResumeAction.Restore -> {
+                    val book = when (bannerMode) {
+                        HomeBannerMode.Local -> localEntries.firstOrNull { it.localBook?.folderPath == localPlayback.bookPath }
+                        HomeBannerMode.Source -> playback.book?.let { HomeRecentBook(it, progresses[it.key], repository.lastPlayedAt(it.key)) }
+                        HomeBannerMode.Resume -> entry
+                    }
+                    book?.let { resumeBook(it.localBook, it.book) }
+                }
+                ListeningResumeAction.Replay -> connected?.let {
+                    it.seekToDefaultPosition()
+                    it.play()
+                }
+                ListeningResumeAction.Pause -> connected?.pause()
+                ListeningResumeAction.PrepareAndPlay -> connected?.let {
+                    it.prepare()
+                    it.play()
+                }
+                ListeningResumeAction.Play -> connected?.play()
+            }
+        },
+        onClick = { openPlayer() },
+    )
+}
 
 @Composable
 private fun NowPlayingBanner(

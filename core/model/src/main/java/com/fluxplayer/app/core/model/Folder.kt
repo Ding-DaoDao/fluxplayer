@@ -14,14 +14,30 @@ data class Folder(
 
     val mediaSize: Long = mediaList.sumOf { it.size } + folderList.sumOf { it.mediaSize }
     val mediaDuration: Long = mediaList.sumOf { it.duration } + folderList.sumOf { it.mediaDuration }
-    val allMediaList: List<Video> = mediaList + folderList.flatMap { it.allMediaList }
-    val recentlyPlayedVideo: Video? = allMediaList.recentPlayed()
-    val firstVideo: Video? = allMediaList.firstOrNull()
+    val allMediaList: List<Video> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        mediaList + folderList.flatMap { it.allMediaList }
+    }
+    val recentlyPlayedVideo: Video? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        var latest = mediaList.recentPlayed()
+        var latestTime = latest?.lastPlayedAt?.time ?: Long.MIN_VALUE
+        for (child in folderList) {
+            val candidate = child.recentlyPlayedVideo ?: continue
+            val time = candidate.lastPlayedAt?.time ?: continue
+            if (latest == null || time > latestTime) {
+                latest = candidate
+                latestTime = time
+            }
+        }
+        latest
+    }
+    val firstVideo: Video? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        mediaList.firstOrNull() ?: folderList.firstNotNullOfOrNull { it.firstVideo }
+    }
 
     fun isRecentlyPlayedVideo(video: Video?): Boolean {
-        if (recentlyPlayedVideo == null) return false
+        val recent = recentlyPlayedVideo ?: return false
         if (video == null) return false
-        return video.path == recentlyPlayedVideo.path
+        return video.path == recent.path
     }
 
     companion object {

@@ -7,11 +7,13 @@ import com.fluxplayer.app.core.data.security.putSecret
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetSocketAddress
@@ -32,7 +34,7 @@ import java.util.concurrent.TimeUnit
  */
 class OpenListManager(
     private val context: Context,
-    private val scope: CoroutineScope = CoroutineScope(Dispatchers.IO),
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
     private val apiClient: OpenListApiClient = OpenListApiClient(),
 ) {
 
@@ -41,6 +43,7 @@ class OpenListManager(
         private const val DEFAULT_PORT = 5244
         private const val MAX_RESTART_ATTEMPTS = 3
         private const val HEALTH_CHECK_INTERVAL_MS = 5000L
+        private const val MAX_LOG_LINES = 100
         private const val PREFS_NAME = "openlist_prefs"
         private const val PREF_PASSWORD = "admin_password"
         private const val PREF_AUTO_START = "openlist_auto_start"
@@ -66,7 +69,23 @@ class OpenListManager(
     private var healthJob: Job? = null
     private var restartCount = 0
     private var logReaderJob: Job? = null
-    private val logBuffer = StringBuilder()
+    private val logBufferLock = Any()
+    private val logLines = ArrayDeque<String>(MAX_LOG_LINES)
+
+    private fun clearLogBuffer() = synchronized(logBufferLock) {
+        logLines.clear()
+    }
+
+    private fun appendLogLine(line: String) = synchronized(logBufferLock) {
+        if (logLines.size >= MAX_LOG_LINES) {
+            logLines.removeFirst()
+        }
+        logLines.addLast(line)
+    }
+
+    private fun tailLogBuffer(maxChars: Int): String = synchronized(logBufferLock) {
+        logLines.joinToString("\n").trim().takeLast(maxChars)
+    }
 
     // ====================================================================
     // 启动 / 停止
@@ -165,7 +184,7 @@ class OpenListManager(
                     // 给日志读取器一点时间追上最后的输出
                     delay(200)
                     val exitCode = try { proc.exitValue() } catch (_: Exception) { -1 }
-                    val tail = logBuffer.toString().trim().takeLast(500)
+                    val tail = tailLogBuffer(500)
                     Log.e(TAG, "进程已退出: exitCode=$exitCode, output='$tail'")
                     _state.value = OpenListServerState.Error(
                         "OpenList 进程已退出 (exit=$exitCode)" +
@@ -312,12 +331,12 @@ class OpenListManager(
     // ====================================================================
 
     private suspend fun launchLogReader(proc: Process) {
-        logBuffer.clear()
+        clearLogBuffer()
         try {
             val reader = BufferedReader(InputStreamReader(proc.inputStream))
             while (currentCoroutineContext().isActive) {
                 val text = reader.readLine() ?: break
-                logBuffer.appendLine(text)
+                appendLogLine(text)
                 Log.d(TAG, "[stdout] $text")
 
                 // 解析初始密码: "the initial password is: XXXXXXXX"
@@ -345,9 +364,9 @@ class OpenListManager(
      * 通过 CLI 修改管理员密码。
      * 流程：停止服务 → 执行 admin set → 保存密码 → 重启服务。
      */
-    suspend fun setPasswordViaCli(newPassword: String, currentPassword: String? = null): Result<Unit> {
+    suspend fun setPasswordViaCli(newPassword: String, currentPassword: String? = null): Result<Unit> = withContext(Dispatchers.IO) {
         val binary = binaryPath
-            ?: return Result.failure(IllegalStateException("二进制文件未就绪"))
+            ?: return@withContext Result.failure(IllegalStateException("二进制文件未就绪"))
 
         Log.d(TAG, "setPasswordViaCli: newPwd=${newPassword.take(4)}...")
 
@@ -363,7 +382,7 @@ class OpenListManager(
         } catch (e: Exception) {
             Log.e(TAG, "CLI admin set 启动失败", e)
             start()
-            return Result.failure(RuntimeException("CLI 执行失败: ${e.message}"))
+            return@withContext Result.failure(RuntimeException("CLI 执行失败: ${e.message}"))
         }
 
         // 等待完成
@@ -375,7 +394,7 @@ class OpenListManager(
         if (!exited) {
             proc.destroyForcibly()
             start()
-            return Result.failure(RuntimeException("CLI 执行超时"))
+            return@withContext Result.failure(RuntimeException("CLI 执行超时"))
         }
 
         val exitCode = proc.exitValue()
@@ -394,7 +413,7 @@ class OpenListManager(
         // 重启服务
         start()
 
-        return if (exitCode == 0) {
+        if (exitCode == 0) {
             Result.success(Unit)
         } else {
             Result.failure(RuntimeException("CLI 执行失败(exit=$exitCode): $output"))
@@ -405,9 +424,9 @@ class OpenListManager(
      * 通过 CLI 随机生成密码。
      * 流程：停止服务 → 执行 admin random → 解析输出 → 保存密码 → 重启服务。
      */
-    suspend fun randomPasswordViaCli(currentPassword: String? = null): Result<String> {
+    suspend fun randomPasswordViaCli(currentPassword: String? = null): Result<String> = withContext(Dispatchers.IO) {
         val binary = binaryPath
-            ?: return Result.failure(IllegalStateException("二进制文件未就绪"))
+            ?: return@withContext Result.failure(IllegalStateException("二进制文件未就绪"))
 
         Log.d(TAG, "randomPasswordViaCli")
 
@@ -423,7 +442,7 @@ class OpenListManager(
         } catch (e: Exception) {
             Log.e(TAG, "CLI admin random 启动失败", e)
             start()
-            return Result.failure(RuntimeException("CLI 执行失败: ${e.message}"))
+            return@withContext Result.failure(RuntimeException("CLI 执行失败: ${e.message}"))
         }
 
         val output = try {
@@ -436,7 +455,7 @@ class OpenListManager(
         if (!exited) {
             proc.destroyForcibly()
             start()
-            return Result.failure(RuntimeException("CLI 执行超时"))
+            return@withContext Result.failure(RuntimeException("CLI 执行超时"))
         }
 
         val exitCode = proc.exitValue()
@@ -446,7 +465,7 @@ class OpenListManager(
         start()
 
         if (exitCode != 0) {
-            return Result.failure(RuntimeException("CLI 执行失败(exit=$exitCode): $output"))
+            return@withContext Result.failure(RuntimeException("CLI 执行失败(exit=$exitCode): $output"))
         }
 
         // 解析密码：输出中包含 "password: <value>"
@@ -459,13 +478,13 @@ class OpenListManager(
         }
 
         if (pwd.isBlank()) {
-            return Result.failure(RuntimeException("未能解析出密码，输出: $output"))
+            return@withContext Result.failure(RuntimeException("未能解析出密码，输出: $output"))
         }
 
         savePassword(pwd)
         _adminSetPassword.value = pwd
         Log.i(TAG, "随机密码已通过 CLI 设置: ${pwd.take(4)}...")
-        return Result.success(pwd)
+        Result.success(pwd)
     }
 
     // ====================================================================

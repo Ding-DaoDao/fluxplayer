@@ -273,8 +273,9 @@ fun <T> CloudBrowserPanel(
     val listStateCache = remember { mutableStateMapOf<String, androidx.compose.foundation.lazy.LazyListState>() }
 
     // 当栈缩小时，清理已不在栈中的 listState，避免内存泄漏
-    LaunchedEffect(navigationStack.map { it.key }) {
-        val currentKeys = navigationStack.map { it.key }.toSet()
+    val stackKeys = remember(navigationStack) { navigationStack.map { it.key } }
+    LaunchedEffect(stackKeys) {
+        val currentKeys = stackKeys.toSet()
         listStateCache.keys.filter { it !in currentKeys }.forEach { listStateCache.remove(it) }
     }
 

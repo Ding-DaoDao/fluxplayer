@@ -29,7 +29,8 @@ class VideoQualityCache @Inject constructor(
      * 缓存某个文件的清晰度选项
      */
     fun cacheQualityOptions(provider: String, fileId: String, videoName: String, options: List<QualityOption>) {
-        val key = "${CloudAccountIdentity.cacheKey(provider)}_$fileId"
+        val accountKey = CloudAccountIdentity.cacheKey(provider)
+        val key = "${accountKey}_$fileId"
         val arr = JSONArray()
         options.forEach { opt ->
             arr.put(JSONObject().apply {
@@ -43,17 +44,15 @@ class VideoQualityCache @Inject constructor(
             put("name", videoName)
             put("options", arr)
         }
-        prefs.edit().putString(key, json.toString()).apply()
+        val editor = prefs.edit()
+        editor.putString(key, json.toString())
 
         // 为每个清晰度 URL 建立反向索引，加速播放器端查找
-        if (options.isNotEmpty()) {
-            val editor = prefs.edit()
-            options.forEach { opt ->
-                val urlKey = "url_index_${CloudAccountIdentity.cacheKey(provider)}_${opt.url.hashCode()}"
-                editor.putString(urlKey, key)
-            }
-            editor.apply()
+        options.forEach { opt ->
+            val urlKey = "url_index_${accountKey}_${opt.url.hashCode()}"
+            editor.putString(urlKey, key)
         }
+        editor.apply()
     }
 
     /**

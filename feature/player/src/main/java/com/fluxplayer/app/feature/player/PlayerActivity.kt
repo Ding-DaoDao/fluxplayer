@@ -60,6 +60,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.CopyOnWriteArrayList
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -105,6 +106,7 @@ class PlayerActivity : ComponentActivity() {
      */
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+    private var controllerInitJob: Job? = null
     private lateinit var playerApi: PlayerApi
 
     /**
@@ -169,8 +171,13 @@ class PlayerActivity : ComponentActivity() {
                 val coverArtworkUri = intent.getStringExtra("cover_uri")?.let { Uri.parse(it) }
                 if (isAudioOnly) {
                     val chapterPath = intent.data?.path ?: ""
-                    val bookPath = com.fluxplayer.app.core.common.LocalListeningLibrary.find(this@PlayerActivity, intent.data.toString())?.path ?: chapterPath.substringBeforeLast('/')
-                    val prefs by viewModel.audioSkipSettings(bookPath).collectAsStateWithLifecycle(initialValue = 0 to 0)
+                    val intentUriString = intent.data?.toString().orEmpty()
+                    val bookPath = remember(intentUriString, chapterPath) {
+                        com.fluxplayer.app.core.common.LocalListeningLibrary.find(this@PlayerActivity, intentUriString)?.path
+                            ?: chapterPath.substringBeforeLast('/')
+                    }
+                    val prefs by remember(bookPath) { viewModel.audioSkipSettings(bookPath) }
+                        .collectAsStateWithLifecycle(initialValue = 0 to 0)
                     val chapterProgress by remember(bookPath) { audiobookProgressRepository.chapterProgress(bookPath) }
                         .distinctUntilChanged()
                         .collectAsStateWithLifecycle(initialValue = emptyMap())
@@ -186,7 +193,10 @@ class PlayerActivity : ComponentActivity() {
                     ) {
                         val mp = player
                         // 从路径提取书名，供 loading 界面使用
-                        val bookTitle = com.fluxplayer.app.core.common.LocalListeningLibrary.find(this@PlayerActivity, bookPath)?.title ?: bookPath.substringAfterLast('/').takeIf { it.isNotEmpty() }
+                        val bookTitle = remember(bookPath) {
+                            com.fluxplayer.app.core.common.LocalListeningLibrary.find(this@PlayerActivity, bookPath)?.title
+                                ?: bookPath.substringAfterLast('/').takeIf { it.isNotEmpty() }
+                        }
                         Crossfade(targetState = mp, label = "playerTransition") { currentPlayer ->
                             if (currentPlayer == null) {
                                 // player 未就绪时显示 loading 界面，避免黑屏
@@ -265,7 +275,11 @@ class PlayerActivity : ComponentActivity() {
                                             MimeTypes.BASE_TYPE_TEXT + "/*",
                                         ),
                                     ) ?: return@launch
-                                    contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    try {
+                                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    } catch (e: SecurityException) {
+                                        Log.w("PlayerActivity", "Subtitle URI does not support persistable permission", e)
+                                    }
                                     maybeInitControllerFuture()
                                     controllerFuture?.await()?.addSubtitleTrack(uri)
                                 }
@@ -309,7 +323,8 @@ class PlayerActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        lifecycleScope.launch {
+        controllerInitJob?.cancel()
+        controllerInitJob = lifecycleScope.launch {
             // maybeInitControllerFuture 在首次启动时创建 future，恢复时 no-op
             maybeInitControllerFuture()
             // await 在首次启动时等待连接，恢复时 future 已完成立即返回
@@ -324,6 +339,8 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        controllerInitJob?.cancel()
+        controllerInitJob = null
         mediaController?.run {
             viewModel.playWhenReady = playWhenReady
             removeListener(playbackStateListener)

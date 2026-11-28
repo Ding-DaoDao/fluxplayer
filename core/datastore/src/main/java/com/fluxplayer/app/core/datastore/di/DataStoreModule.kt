@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.datastore.di
 import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.core.DataStoreFactory
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.dataStoreFile
 import dagger.Module
 import dagger.Provides
@@ -45,6 +46,7 @@ object DataStoreModule {
     ): DataStore<ApplicationPreferences> {
         return DataStoreFactory.create(
             serializer = ApplicationPreferencesSerializer,
+            corruptionHandler = ReplaceFileCorruptionHandler { ApplicationPreferences() },
             scope = CoroutineScope(scope.coroutineContext + ioDispatcher),
             produceFile = { context.dataStoreFile(APP_PREFERENCES_DATASTORE_FILE) },
         )
@@ -59,6 +61,7 @@ object DataStoreModule {
     ): DataStore<PlayerPreferences> {
         return DataStoreFactory.create(
             serializer = PlayerPreferencesSerializer,
+            corruptionHandler = ReplaceFileCorruptionHandler { PlayerPreferences() },
             scope = CoroutineScope(scope.coroutineContext + ioDispatcher),
             produceFile = { applicationContext.dataStoreFile(PLAYER_PREFERENCES_DATASTORE_FILE) },
         )
@@ -73,6 +76,7 @@ object DataStoreModule {
     ): DataStore<SearchHistory> {
         return DataStoreFactory.create(
             serializer = SearchHistorySerializer,
+            corruptionHandler = ReplaceFileCorruptionHandler { SearchHistory() },
             scope = CoroutineScope(scope.coroutineContext + ioDispatcher),
             produceFile = { applicationContext.dataStoreFile(SEARCH_HISTORY_DATASTORE_FILE) },
         )
@@ -87,6 +91,7 @@ object DataStoreModule {
     ): DataStore<WebDavServers> {
         return DataStoreFactory.create(
             serializer = WebDavServersSerializer,
+            corruptionHandler = ReplaceFileCorruptionHandler { WebDavServers() },
             scope = CoroutineScope(scope.coroutineContext + ioDispatcher),
             produceFile = { applicationContext.dataStoreFile(WEBDAV_SERVERS_DATASTORE_FILE) },
         )
@@ -101,6 +106,7 @@ object DataStoreModule {
     ): DataStore<BackupWebDavConfig> {
         return DataStoreFactory.create(
             serializer = BackupWebDavSerializer,
+            corruptionHandler = ReplaceFileCorruptionHandler { BackupWebDavConfig() },
             scope = CoroutineScope(scope.coroutineContext + ioDispatcher),
             produceFile = { applicationContext.dataStoreFile(BACKUP_WEBDAV_DATASTORE_FILE) },
         )

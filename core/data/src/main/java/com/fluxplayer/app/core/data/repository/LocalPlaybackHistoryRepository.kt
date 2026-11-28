@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -47,29 +48,29 @@ class LocalPlaybackHistoryRepository @Inject constructor(
         migrationAttempted = true
 
         // Only migrate if history table is empty
-        val existingCount = playbackHistoryDao.getAll().size
-        if (existingCount > 0) return
+        if (playbackHistoryDao.hasAny()) return
 
         val mediaStates = mediumStateDao.getAll().first()
             .filter { it.lastPlayedTime != null }
 
-        for (state in mediaStates) {
+        if (mediaStates.isEmpty()) return
+
+        val entities = mediaStates.map { state ->
             val uriString = state.uriString
             val title = uriString.toUri().lastPathSegment ?: uriString
             val source = VideoSource.fromUri(uriString)
 
-            playbackHistoryDao.upsert(
-                PlaybackHistoryEntity(
-                    uriString = uriString,
-                    title = title,
-                    source = source.name,
-                    lastPlayedTime = state.lastPlayedTime ?: System.currentTimeMillis(),
-                    playbackPosition = state.playbackPosition,
-                    duration = 0L,
-                    originalUriString = if (source == VideoSource.WEBDAV) uriString else null,
-                ),
+            PlaybackHistoryEntity(
+                uriString = uriString,
+                title = title,
+                source = source.name,
+                lastPlayedTime = state.lastPlayedTime ?: System.currentTimeMillis(),
+                playbackPosition = state.playbackPosition,
+                duration = 0L,
+                originalUriString = if (source == VideoSource.WEBDAV) uriString else null,
             )
         }
+        playbackHistoryDao.upsertAll(entities)
     }
 
     override suspend fun isPlayed(uriString: String): Boolean {
@@ -90,10 +91,13 @@ class LocalPlaybackHistoryRepository @Inject constructor(
     }
 
     override fun getHistoryFlow(): Flow<List<PlaybackHistory>> {
-        return combine(playbackHistoryDao.getAllAsFlow(), preferences.data) { entities, prefs ->
+        val historyPrefs = preferences.data
+            .map { it.historyMergeEnabled to it.historyLimit }
+            .distinctUntilChanged()
+        return combine(playbackHistoryDao.getAllAsFlow(), historyPrefs) { entities, (mergeEnabled, limit) ->
             val history = entities.map { it.toPlaybackHistory() }
-            val visible = if (prefs.historyMergeEnabled) history.distinctBy { it.title.trim().lowercase(java.util.Locale.ROOT).ifBlank { it.uriString } } else history
-            visible.take(prefs.historyLimit.coerceIn(50, 1000))
+            val visible = if (mergeEnabled) history.distinctBy { it.title.trim().lowercase(java.util.Locale.ROOT).ifBlank { it.uriString } } else history
+            visible.take(limit.coerceIn(50, 1000))
         }
     }
 

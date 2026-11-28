@@ -15,6 +15,8 @@ import java.io.InputStream
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val TAG = "LocalDanmakuRepository"
 
@@ -68,8 +70,11 @@ class LocalDanmakuRepository @Inject constructor(
         } ?: return null
 
         // 保存到缓存
-        val file = downloadManager.saveFromStream(episodeId, inputStream)
-        inputStream.close()
+        val file = withContext(Dispatchers.IO) {
+            inputStream.use { stream ->
+                downloadManager.saveFromStream(episodeId, stream)
+            }
+        }
 
         return Uri.fromFile(file)
     }
@@ -127,13 +132,14 @@ class LocalDanmakuRepository @Inject constructor(
         return platformRouter.getFetcherBySourceId(sourceId)
     }
 
-    override suspend fun cacheDanmakuStream(inputStream: InputStream, cacheKey: String): Uri {
-        val bytes = inputStream.readBytes()
-        inputStream.close()
-        val episodeId = cacheKey.hashCode()
-        val file = downloadManager.saveToCache(episodeId, bytes)
-        return Uri.fromFile(file)
-    }
+    override suspend fun cacheDanmakuStream(inputStream: InputStream, cacheKey: String): Uri =
+        withContext(Dispatchers.IO) {
+            val episodeId = cacheKey.hashCode()
+            val file = inputStream.use { stream ->
+                downloadManager.saveFromStream(episodeId, stream)
+            }
+            Uri.fromFile(file)
+        }
 
     override fun isCached(episodeId: Int): Boolean {
         return downloadManager.isCached(episodeId)

@@ -64,8 +64,13 @@ class DanmakuDownloadManager(private val context: Context) {
      * 保存来自 API 的 XML 弹幕流。
      */
     fun saveFromStream(episodeId: Int, inputStream: java.io.InputStream): File {
-        val bytes = inputStream.readBytes()
-        return saveToCache(episodeId, bytes)
+        val file = getCacheFile(episodeId)
+        file.parentFile?.mkdirs()
+        val written = file.outputStream().use { output ->
+            inputStream.copyTo(output)
+        }
+        Log.d(TAG, "Cached danmaku to ${file.absolutePath} ($written bytes)")
+        return file
     }
 
     /**

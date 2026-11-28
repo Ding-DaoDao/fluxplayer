@@ -20,9 +20,10 @@ internal class JdrSourcePreferences(context: Context, namespace: String, private
     private val prefs = context.getSharedPreferences("jdr_state", Context.MODE_PRIVATE)
     private val prefix = digest(namespace) + "."
 
-    fun values(): Map<String, String> {
-        val saved = read("settings")?.let { Json.parseToJsonElement(it) as? JsonObject }
-        return fields.filter { it.type != "button" }.associate { field ->
+    fun values(): Map<String, String> = values(read("settings")?.let { Json.parseToJsonElement(it) as? JsonObject })
+
+    private fun values(saved: JsonObject?): Map<String, String> =
+        fields.filter { it.type != "button" }.associate { field ->
             val default = when (field.type) {
                 "switch" -> field.default.ifBlank { "false" }
                 "select" -> field.default.ifBlank { field.options.first() }
@@ -30,7 +31,6 @@ internal class JdrSourcePreferences(context: Context, namespace: String, private
             }
             field.key to ((saved?.get(field.key) as? JsonPrimitive)?.content ?: default)
         }
-    }
 
     fun save(values: Map<String, String>) {
         require(values.keys.all { key -> fields.any { it.key == key } }) { "未知的书源配置项" }
@@ -47,9 +47,10 @@ internal class JdrSourcePreferences(context: Context, namespace: String, private
     }
 
     override fun settings(): String {
-        val values = values()
+        val saved = read("settings")?.let { Json.parseToJsonElement(it) as? JsonObject }
+        val values = values(saved)
         return JsonObject(
-            (read("settings")?.let { Json.parseToJsonElement(it) as? JsonObject } ?: JsonObject(emptyMap())) + fields.filter { it.type != "button" }.associate { field ->
+            (saved ?: JsonObject(emptyMap())) + fields.filter { it.type != "button" }.associate { field ->
                 field.key to if (field.type == "switch") JsonPrimitive(values[field.key] == "true") else JsonPrimitive(values[field.key].orEmpty())
             },
         ).toString()
@@ -116,16 +117,20 @@ internal class JdrSourcePreferences(context: Context, namespace: String, private
         private const val KEY_ALIAS = "fluxplayer.jdr.state"
         private val writeLock = Any()
 
-        @Synchronized
-        private fun secretKey(): SecretKey {
-            val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-            (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-            return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-                init(
-                    KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                        .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build(),
-                )
-            }.generateKey()
+        @Volatile
+        private var cachedKey: SecretKey? = null
+
+        private fun secretKey(): SecretKey = cachedKey ?: synchronized(this) {
+            cachedKey ?: run {
+                val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+                (store.getKey(KEY_ALIAS, null) as? SecretKey)
+                    ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+                        init(
+                            KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build(),
+                        )
+                    }.generateKey()
+            }.also { cachedKey = it }
         }
     }
 }

@@ -21,6 +21,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 import androidx.core.content.ContextCompat.getSystemService
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -107,7 +108,12 @@ class VolumeState(
                 }
             }
 
-            context.registerReceiver(receiver, IntentFilter(VOLUME_CHANGED_ACTION))
+            ContextCompat.registerReceiver(
+                context,
+                receiver,
+                IntentFilter(VOLUME_CHANGED_ACTION),
+                ContextCompat.RECEIVER_EXPORTED,
+            )
 
             onDispose {
                 context.unregisterReceiver(receiver)

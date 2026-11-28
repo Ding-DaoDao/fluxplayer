@@ -240,7 +240,7 @@ class OpenListBrowserViewModel @Inject constructor(
             return
         }
 
-        updateState(CommonStateUpdate(isLoggedIn = true, isLoading = true, error = null))
+        updateState(CommonStateUpdate(isLoggedIn = true, isLoading = true, clearError = true))
         val client = OpenListApiClient()
         apiClient = client
 
@@ -266,7 +266,7 @@ class OpenListBrowserViewModel @Inject constructor(
 
         // 仅在首次尝试时重置 loading 状态，重试时保持 isLoading = true
         if (retryCount == 0) {
-            updateState(CommonStateUpdate(isLoading = true, error = null))
+            updateState(CommonStateUpdate(isLoading = true, clearError = true))
         }
 
         viewModelScope.launch {

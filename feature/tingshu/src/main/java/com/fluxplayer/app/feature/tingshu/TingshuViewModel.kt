@@ -539,12 +539,15 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         val source = state.value.source ?: return
         operation {
             val items = repository.config(source.id)
+            val webLoginAvailable = repository.loginInfo(source.id) != null
+            val configReloadKeys = repository.configReloadKeys(source.id)
+            val loginButtonLabel = repository.loginButtonLabel(source.id)
             mutableState.update {
                 it.copy(
                     configItems = items,
-                    webLoginAvailable = repository.loginInfo(source.id) != null,
-                    configReloadKeys = repository.configReloadKeys(source.id),
-                    loginButtonLabel = repository.loginButtonLabel(source.id),
+                    webLoginAvailable = webLoginAvailable,
+                    configReloadKeys = configReloadKeys,
+                    loginButtonLabel = loginButtonLabel,
                 )
             }
         }
@@ -565,12 +568,14 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
         val source = state.value.source ?: return@operation
         repository.saveConfig(source.id, values)
         val items = repository.config(source.id)
+        val webLoginAvailable = repository.loginInfo(source.id) != null
+        val loginButtonLabel = repository.loginButtonLabel(source.id)
         mutableState.update {
             it.copy(
                 configItems = items,
                 configRevision = it.configRevision + 1,
-                webLoginAvailable = repository.loginInfo(source.id) != null,
-                loginButtonLabel = repository.loginButtonLabel(source.id),
+                webLoginAvailable = webLoginAvailable,
+                loginButtonLabel = loginButtonLabel,
                 configMessage = "登录方式已切换，另一种方式的登录状态已保留",
             )
         }
@@ -615,9 +620,10 @@ class TingshuViewModel(application: Application) : AndroidViewModel(application)
             // 不再无条件显示「登录成功，授权已保存」。
             val feedback = repository.completeWebLogin(sourceId, tokenJson)
             val accepted = repository.isWebLoggedIn(sourceId)
+            val items = repository.config(sourceId)
             mutableState.update {
                 it.copy(
-                    configItems = repository.config(sourceId),
+                    configItems = items,
                     configRevision = it.configRevision + 1,
                     configMessage = feedback ?: if (accepted) "登录成功，授权已保存" else "登录未成功：书源未接受返回的凭证，请重新登录",
                 )

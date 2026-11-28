@@ -265,7 +265,7 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     suspend fun book(key: String): ListeningBook = withContext(dispatcher) {
-        require(key.matches(Regex("[a-f0-9]{64}"))) { "无效的书籍标识" }
+        require(key.matches(BOOK_KEY_REGEX)) { "无效的书籍标识" }
         val data = JSONObject(File(bookDirectory, "$key.json").readText())
         ListeningBook(
             key,
@@ -486,9 +486,11 @@ class TingshuRepository private constructor(private val context: Context) {
     suspend fun markPlayed(book: ListeningBook, playedAt: Long = System.currentTimeMillis()) = withContext(dispatcher) {
         synchronized(progressLock) {
             if (!ListeningHistoryReset.accepts(playedAt, ListeningHistoryReset.cutoff(context, book.key))) return@synchronized
-            prefs.edit().putLong("playedAt.${book.key}", playedAt).apply()
             val books = (listOf(book) + _recentBooks.value.filter { it.key != book.key }).take(20)
-            prefs.edit().putString("recentBooks", JSONArray(books.map { it.key }).toString()).apply()
+            prefs.edit()
+                .putLong("playedAt.${book.key}", playedAt)
+                .putString("recentBooks", JSONArray(books.map { it.key }).toString())
+                .apply()
             _recentBooks.value = books
         }
     }
@@ -645,12 +647,14 @@ class TingshuRepository private constructor(private val context: Context) {
         if (!ListeningHistoryReset.accepts(playedAt, ListeningHistoryReset.cutoff(context, key))) return@synchronized
         val chapters = JSONObject(prefs.getString("chapters.$key", "{}") ?: "{}")
         chapters.put(progress.episodeUrl, JSONObject().put("position", progress.position.coerceAtLeast(0)).put("duration", progress.duration.coerceAtLeast(0)))
-        prefs.edit().putString("chapters.$key", chapters.toString()).apply()
-        prefs.edit().putString(
-            "progress.$key",
-            JSONObject().put("url", progress.episodeUrl).put("position", progress.position.coerceAtLeast(0))
-                .put("duration", progress.duration.coerceAtLeast(0)).toString(),
-        ).apply()
+        prefs.edit()
+            .putString("chapters.$key", chapters.toString())
+            .putString(
+                "progress.$key",
+                JSONObject().put("url", progress.episodeUrl).put("position", progress.position.coerceAtLeast(0))
+                    .put("duration", progress.duration.coerceAtLeast(0)).toString(),
+            )
+            .apply()
         _progresses.value = _progresses.value + (key to progress)
     }
 
@@ -864,6 +868,8 @@ class TingshuRepository private constructor(private val context: Context) {
                 }
                 val metadata = entries.map { it.first }
                 pkg.copy(error = null, name = metadata.singleOrNull()?.name ?: pkg.entry, sources = metadata)
+            } catch (error: CancellationException) {
+                throw error
             } catch (error: LinkageError) {
                 pkg.copy(error = "缺少兼容接口：${error.javaClass.simpleName}")
             } catch (error: Exception) {
@@ -926,6 +932,7 @@ class TingshuRepository private constructor(private val context: Context) {
     }
 
     companion object {
+        private val BOOK_KEY_REGEX = Regex("[a-f0-9]{64}")
         private val NETDISK_COVER_PACKAGES = setOf("sources_by_aliyun", "sources_by_aliyun_open", "sources_by_cloud189", "sources_by_quark", "sources_by_yun139", "sources_by_pan123")
 
         fun validateLibraryBackup(raw: String) {

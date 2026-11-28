@@ -8,6 +8,7 @@ import com.github.eprendre.tingshu.utils.Book
 import com.github.eprendre.tingshu.utils.Episode
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
@@ -27,7 +28,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -68,6 +68,9 @@ internal class JdrSourceBackend(private val context: Context) {
     private var coverRevision = 0L
     private val client get() = SharedHttpClient.base
     private val mutex = Mutex()
+    private val sourceLocks = ConcurrentHashMap<String, Mutex>()
+
+    private fun sourceMutex(id: String): Mutex = sourceLocks.computeIfAbsent(id) { Mutex() }
 
     fun handles(id: String): Boolean = id.startsWith("jdr:")
 
@@ -90,6 +93,7 @@ internal class JdrSourceBackend(private val context: Context) {
         engines.values.forEach { it.close() }
         engines.clear()
         sources.clear()
+        webLogins.clear()
         invalidateCovers()
     }
 
@@ -150,8 +154,8 @@ internal class JdrSourceBackend(private val context: Context) {
         return ListeningResource(audio.url, audio.headers)
     }
 
-    private suspend fun invoke(id: String, stage: String, params: String, timeout: Long): String = mutex.withLock {
-        val source = checkNotNull(sources[id]) { "书源已禁用、已删除或加载失败" }
+    private suspend fun invoke(id: String, stage: String, params: String, timeout: Long): String = sourceMutex(id).withLock {
+        val source = mutex.withLock { requireSource(id) }
         val engine = engine(id, source)
         require(stage in source.metadata.capabilities || stage in engine.features()) { "该书源不支持 $stage" }
         if (source.metadata.id == "pan123") {
@@ -165,22 +169,37 @@ internal class JdrSourceBackend(private val context: Context) {
             engine.invoke(stage, params, timeout)
         } catch (error: Exception) {
             Log.w("JdrSource", "${source.metadata.id} stage=$stage failed: ${ListeningErrors.sanitize(error.message.orEmpty())}")
-            if (error is CancellationException) engines.remove(id)?.close()
+            if (error is CancellationException) {
+                withContext(NonCancellable) {
+                    mutex.withLock { engines.remove(id) }?.close()
+                }
+            }
             throw error
         }
     }
 
-    private suspend fun engine(id: String, source: Source): JsSourceEngine = engines[id] ?: JsSourceEngine.create(
-        source.metadata.id,
-        sourceScript(source),
-        source.metadata.script,
-        OkHttpSandboxHttp(httpClient(source.archive.manifest.allowInsecure)),
-        host = preferences(source),
-        // 源脚本里的 log() 之前被吞掉了，排查封面/登录问题只能靠猜
-        log = { Log.d(SOURCE_LOG_TAG, "${source.metadata.id}: $it") },
-    ).also { engines[id] = it }
-    suspend fun configuration(id: String): JdrConfiguration = mutex.withLock {
-        val source = requireSource(id)
+    private suspend fun engine(id: String, source: Source): JsSourceEngine {
+        mutex.withLock { engines[id] }?.let { return it }
+        val created = JsSourceEngine.create(
+            source.metadata.id,
+            sourceScript(source),
+            source.metadata.script,
+            OkHttpSandboxHttp(httpClient(source.archive.manifest.allowInsecure)),
+            host = preferences(source),
+            // 源脚本里的 log() 之前被吞掉了，排查封面/登录问题只能靠猜
+            log = { Log.d(SOURCE_LOG_TAG, "${source.metadata.id}: $it") },
+        )
+        return mutex.withLock {
+            if (sources[id] !== source) {
+                created.close()
+                error("书源已禁用、已删除或加载失败")
+            }
+            engines[id]?.also { created.close() } ?: created.also { engines[id] = it }
+        }
+    }
+
+    suspend fun configuration(id: String): JdrConfiguration = sourceMutex(id).withLock {
+        val source = mutex.withLock { requireSource(id) }
         val engine = engine(id, source)
         val features = engine.features()
         val fields = if ("config" in features) {
@@ -192,22 +211,27 @@ internal class JdrSourceBackend(private val context: Context) {
             commonSettings.map { if (it.key == "root" && "browse" in features) it.copy(type = "directory", default = source.metadata.initialDirectory) else it }
         }
         SourceFeatures.validateSettings(merged, "browse" in features)
-        if (source.fields != merged) {
-            source.fields = merged
-            engines.remove(id)?.close()
+        mutex.withLock {
+            if (source.fields != merged) {
+                source.fields = merged
+                engines.remove(id)?.close()
+            }
         }
         JdrConfiguration(source.fields, preferences(source).values(), "login" in features, "browse" in features, source.metadata.initialDirectory)
     }
 
-    suspend fun saveConfiguration(id: String, values: Map<String, String>) = mutex.withLock {
-        val source = requireSource(id)
+    suspend fun saveConfiguration(id: String, values: Map<String, String>) = sourceMutex(id).withLock {
+        val source = mutex.withLock {
+            requireSource(id).also { invalidateCovers() }
+        }
         preferences(source).save(values)
-        invalidateCovers()
         val engine = engine(id, source)
         try {
             if ("config" in engine.features()) engine.invoke("config", JsonObject(mapOf("action" to JsonPrimitive("save"), "values" to JsonObject(values.mapValues { JsonPrimitive(it.value) }))).toString(), 30_000)
         } finally {
-            engines.remove(id)?.close()
+            withContext(NonCancellable) {
+                mutex.withLock { engines.remove(id) }?.close()
+            }
         }
     }
 
@@ -232,7 +256,9 @@ internal class JdrSourceBackend(private val context: Context) {
             mapOf("action" to action, "state" to state, "cookies" to cookies, "webToken" to webToken),
         )
         if (action == "logout") {
-            val previous = webLogins[id] ?: netdiskWebLogin(requireSource(id).metadata.id, SourceLogin())
+            val previous = mutex.withLock {
+                webLogins[id] ?: netdiskWebLogin(requireSource(id).metadata.id, SourceLogin())
+            }
             try {
                 invoke(id, "login", params, 30_000)
             } finally {
@@ -252,32 +278,36 @@ internal class JdrSourceBackend(private val context: Context) {
             return login(id, "status").copy(message = "已退出登录，保存的凭证已清除")
         }
         val result = SourceFeatures.parseLogin(invoke(id, "login", params, 30_000))
-        val source = requireSource(id)
-        val remembered = webLogins[id]
-        val retained = if (result.webUrl.isBlank() && remembered != null) {
-            result.copy(webUrl = remembered.webUrl, cookieUrl = result.cookieUrl.ifBlank { remembered.cookieUrl }, desktopUserAgent = remembered.desktopUserAgent)
-        } else {
-            result
+        return mutex.withLock {
+            val source = requireSource(id)
+            val remembered = webLogins[id]
+            val retained = if (result.webUrl.isBlank() && remembered != null) {
+                result.copy(webUrl = remembered.webUrl, cookieUrl = result.cookieUrl.ifBlank { remembered.cookieUrl }, desktopUserAgent = remembered.desktopUserAgent)
+            } else {
+                result
+            }
+            val completed = if (source.archive.manifest.id == "com.timbre.tingshu-netdisk") netdiskWebLogin(source.metadata.id, retained) else retained
+            if (completed.webUrl.isNotBlank()) webLogins[id] = completed
+            completed
         }
-        val completed = if (source.archive.manifest.id == "com.timbre.tingshu-netdisk") netdiskWebLogin(source.metadata.id, retained) else retained
-        if (completed.webUrl.isNotBlank()) webLogins[id] = completed
-        return completed
     }
 
     suspend fun browse(id: String, directory: String?, page: Int): JdrBrowserPage {
-        val root = mutex.withLock {
+        val (root, legacyNetdisk) = mutex.withLock {
             val source = requireSource(id)
-            source.fields.firstOrNull { it.type == "directory" }?.let { preferences(source).values()[it.key] }
-                ?.takeIf { it.isNotBlank() } ?: preferences(source).values()["root"]?.takeIf { it.isNotBlank() } ?: source.metadata.initialDirectory
+            val savedValues = preferences(source).values()
+            val rootDir = source.fields.firstOrNull { it.type == "directory" }?.let { savedValues[it.key] }
+                ?.takeIf { it.isNotBlank() } ?: savedValues["root"]?.takeIf { it.isNotBlank() } ?: source.metadata.initialDirectory
+            rootDir to source.archive.isLegacyNetdisk()
         }
         val selected = directory ?: root
         val result = SourceFeatures.parseDirectory(invoke(id, "browse", params(id, mapOf("directoryId" to selected, "page" to page, "limit" to 100)), 30_000), page)
         val canResolveCover = supportsCover(id)
-        val books = result.items.filterNot { it.directory }.map { item ->
+        val books = result.items.filterNot { it.directory }.mapIndexed { index, item ->
             // 旧包 browse 返回裸目录 ID，chapters/cover 却要求 D_ 前缀。
-            val bookId = if (requireSource(id).archive.isLegacyNetdisk() && !item.id.startsWith("D_")) "D_${item.id}" else item.id
+            val bookId = if (legacyNetdisk && !item.id.startsWith("D_")) "D_${item.id}" else item.id
             val extra = item.extra + mapOf("id" to JsonPrimitive(bookId), "bookTitle" to JsonPrimitive(item.name), "__fluxParentDirectory" to JsonPrimitive(selected), "__fluxBrowsePage" to JsonPrimitive(page))
-            val parsed = SourceContract.parseSearchResults(JsonArray(listOf(JsonObject(extra))).toString()).single()
+            val parsed = SourceContract.parseSearchItem(JsonObject(extra), index)
             Book(coverReference(canResolveCover && (id != "jdr:bilibili" || parsed.cover.isBlank()), parsed.id, parsed.extra, parsed.cover), parsed.id, parsed.title, parsed.author, "").apply {
                 sourceId = id
                 intro = parsed.intro
@@ -292,7 +322,10 @@ internal class JdrSourceBackend(private val context: Context) {
         invalidateCovers()
     }
 
-    private suspend fun supportsCover(id: String): Boolean = mutex.withLock { "cover" in engine(id, requireSource(id)).features() }
+    private suspend fun supportsCover(id: String): Boolean = sourceMutex(id).withLock {
+        val source = mutex.withLock { requireSource(id) }
+        "cover" in engine(id, source).features()
+    }
 
     private fun coverReference(canResolveCover: Boolean, bookId: String, extra: JsonObject, fallback: String): String {
         if (!canResolveCover) return fallback
@@ -337,7 +370,7 @@ internal class JdrSourceBackend(private val context: Context) {
                 val revision = coverRevision
                 val uri = Uri.parse(reference)
                 val bookId = uri.getQueryParameter("bookId") ?: return null
-                val parameters = params(id, mapOf("bookId" to bookId, "refreshCover" to refresh), uri.getQueryParameter("extras") ?: "{}")
+                val parameters = params(source, mapOf("bookId" to bookId, "refreshCover" to refresh), uri.getQueryParameter("extras") ?: "{}")
                 coverScope.async(start = CoroutineStart.LAZY) {
                     try {
                         // 已核对的网盘脚本从持久状态恢复会话，可用独立沙箱并行查询。
@@ -447,7 +480,10 @@ internal class JdrSourceBackend(private val context: Context) {
      * （`params.config.rootDir`、`params.config.passport` 等），
      * 宿主契约里 config 是**总是**存在的对象，没配置时为空对象。
      */
-    private fun params(id: String, base: Map<String, Any>, extras: String = "{}"): String {
+    private suspend fun params(id: String, base: Map<String, Any>, extras: String = "{}"): String =
+        params(mutex.withLock { requireSource(id) }, base, extras)
+
+    private fun params(source: Source, base: Map<String, Any>, extras: String = "{}"): String {
         val merged = Json.parseToJsonElement(extras) as? JsonObject ?: error("无效的 JDR 附加数据")
         val baseWithConfig = JsonObject(
             merged + base.mapValues { (_, value) ->
@@ -457,7 +493,7 @@ internal class JdrSourceBackend(private val context: Context) {
                     is Boolean -> JsonPrimitive(value)
                     else -> JsonPrimitive(value.toString())
                 }
-            } + ("config" to Json.parseToJsonElement(preferences(requireSource(id)).settings())),
+            } + ("config" to Json.parseToJsonElement(preferences(source).settings())),
         )
         return baseWithConfig.toString()
     }

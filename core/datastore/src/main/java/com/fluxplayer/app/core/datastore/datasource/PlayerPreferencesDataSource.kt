@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.datastore.datasource
 import androidx.datastore.core.DataStore
 import com.fluxplayer.app.core.common.Logger
 import com.fluxplayer.app.core.model.PlayerPreferences
+import java.io.IOException
 import javax.inject.Inject
 
 class PlayerPreferencesDataSource @Inject constructor(
@@ -23,8 +24,8 @@ class PlayerPreferencesDataSource @Inject constructor(
     override suspend fun update(transform: suspend (PlayerPreferences) -> PlayerPreferences) {
         try {
             preferencesDataStore.updateData(transform)
-        } catch (ioException: Exception) {
-            Logger.logError(TAG, "Failed to update app preferences: $ioException")
+        } catch (ioException: IOException) {
+            Logger.logError(TAG, "Failed to update player preferences: $ioException")
         }
     }
 }

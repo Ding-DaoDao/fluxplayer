@@ -4,6 +4,7 @@ import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -50,6 +51,8 @@ class TencentDanmakuFetcher(
                 Log.w(TAG, "fetchDanmakuByVid returned null")
             }
             result
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fetchDanmaku failed for $url", e)
             null
@@ -104,15 +107,16 @@ class TencentDanmakuFetcher(
                 .get()
                 .build()
 
-            val response = client.newCall(request).execute()
-            if (!response.isSuccessful) {
-                Log.w(TAG, "fetchSegmentNames HTTP ${response.code} for vid=$vid")
-                return null
-            }
+            val body = client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "fetchSegmentNames HTTP ${response.code} for vid=$vid")
+                    return null
+                }
 
-            val body = response.body?.string() ?: run {
-                Log.w(TAG, "fetchSegmentNames: empty body for vid=$vid")
-                return null
+                response.body?.string() ?: run {
+                    Log.w(TAG, "fetchSegmentNames: empty body for vid=$vid")
+                    return null
+                }
             }
 
             val json = JSONObject(body)
@@ -148,6 +152,8 @@ class TencentDanmakuFetcher(
 
             Log.w(TAG, "fetchSegmentNames: no segment_index found")
             null
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fetchSegmentNames failed for vid=$vid", e)
             null
@@ -166,21 +172,22 @@ class TencentDanmakuFetcher(
                     .get()
                     .build()
 
-                val response = client.newCall(request).execute()
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    if (body != null && body.isNotBlank() && body != "null") {
-                        val json = JSONObject(body)
-                        val barrageList = json.optJSONArray("barrage_list")
-                        if (barrageList != null) {
-                            for (i in 0 until barrageList.length()) {
-                                val item = barrageList.optJSONObject(i) ?: continue
-                                val line = formatBarrageItem(item)
-                                if (line != null) results.add(line)
-                            }
+                val body = client.newCall(request).execute().use { response ->
+                    if (response.isSuccessful) response.body?.string() else null
+                }
+                if (body != null && body.isNotBlank() && body != "null") {
+                    val json = JSONObject(body)
+                    val barrageList = json.optJSONArray("barrage_list")
+                    if (barrageList != null) {
+                        for (i in 0 until barrageList.length()) {
+                            val item = barrageList.optJSONObject(i) ?: continue
+                            val line = formatBarrageItem(item)
+                            if (line != null) results.add(line)
                         }
                     }
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.w(TAG, "fetchSegment $name failed", e)
             }
@@ -292,18 +299,18 @@ class TencentDanmakuFetcher(
                 .post(bodyJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                 .build()
 
-            val response = client.newCall(request).execute()
-            Log.d(TAG, "search: MbSearch HTTP ${response.code}")
+            val (isSuccessful, httpCode, body) = client.newCall(request).execute().use { response ->
+                Log.d(TAG, "search: MbSearch HTTP ${response.code}")
+                Triple(response.isSuccessful, response.code, response.body?.string() ?: "")
+            }
 
-            if (!response.isSuccessful) {
-                val respBody = response.body?.string() ?: ""
-                Log.w(TAG, "search: MbSearch FAILED HTTP=${response.code} body=${respBody.take(200)}")
+            if (!isSuccessful) {
+                Log.w(TAG, "search: MbSearch FAILED HTTP=$httpCode body=${body.take(200)}")
                 val fallback = fallbackSearch(keyword)
                 Log.d(TAG, "search: fallback returned ${fallback.size} results")
                 return fallback
             }
 
-            val body = response.body?.string() ?: ""
             if (body.isBlank()) {
                 Log.w(TAG, "search: MbSearch response body is empty")
                 val fallback = fallbackSearch(keyword)
@@ -331,10 +338,14 @@ class TencentDanmakuFetcher(
             val fallback = fallbackSearch(keyword)
             Log.d(TAG, "search: fallback returned ${fallback.size} results")
             fallback
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "search: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             try {
                 fallbackSearch(keyword)
+            } catch (e2: CancellationException) {
+                throw e2
             } catch (e2: Exception) {
                 Log.e(TAG, "search: fallbackSearch also EXCEPTION ${e2.javaClass.simpleName}: ${e2.message}", e2)
                 emptyList()
@@ -352,8 +363,9 @@ class TencentDanmakuFetcher(
                 .get()
                 .build()
 
-            val htmlResponse = client.newCall(htmlRequest).execute()
-            val html = htmlResponse.body?.string() ?: run {
+            val html = client.newCall(htmlRequest).execute().use { htmlResponse ->
+                htmlResponse.body?.string()
+            } ?: run {
                 Log.w(TAG, "resolveDataVersion: HTML response body is null")
                 return null
             }
@@ -376,8 +388,9 @@ class TencentDanmakuFetcher(
                 .get()
                 .build()
 
-            val jsResponse = client.newCall(jsRequest).execute()
-            val jsText = jsResponse.body?.string() ?: return null
+            val jsText = client.newCall(jsRequest).execute().use { jsResponse ->
+                jsResponse.body?.string()
+            } ?: return null
 
             val versionRegex = Regex("""dataVersion\s*=\s*"(\d+)"""")
             val versionMatch = versionRegex.find(jsText)
@@ -387,6 +400,8 @@ class TencentDanmakuFetcher(
                 Log.w(TAG, "dataVersion not found in JS (len=${jsText.length})")
             }
             version
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "resolveDataVersion failed", e)
             null
@@ -407,14 +422,14 @@ class TencentDanmakuFetcher(
                 .get()
                 .build()
 
-            val response = client.newCall(request).execute()
-            Log.d(TAG, "fallbackSearch: HTTP ${response.code}")
-            if (!response.isSuccessful) {
-                Log.w(TAG, "fallbackSearch: HTTP ${response.code} FAILED")
-                return emptyList()
+            val body = client.newCall(request).execute().use { response ->
+                Log.d(TAG, "fallbackSearch: HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "fallbackSearch: HTTP ${response.code} FAILED")
+                    return emptyList()
+                }
+                response.body?.string() ?: ""
             }
-
-            val body = response.body?.string() ?: ""
             if (body.isBlank()) {
                 Log.w(TAG, "fallbackSearch: empty body")
                 return emptyList()
@@ -424,6 +439,8 @@ class TencentDanmakuFetcher(
             val results = parseSearchResults(json, keyword)
             Log.d(TAG, "fallbackSearch: ${results.size} results")
             results
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "fallbackSearch: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
@@ -542,17 +559,18 @@ class TencentDanmakuFetcher(
                     .post(requestJson.toString().toRequestBody("application/json; charset=UTF-8".toMediaType()))
                     .build()
 
-                val response = client.newCall(request).execute()
-                Log.d(TAG, "getEpisodes: HTTP ${response.code}")
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "getEpisodes: HTTP ${response.code} FAILED, breaking")
-                    break
-                }
-
-                val body = response.body?.string() ?: run {
-                    Log.w(TAG, "getEpisodes: empty body, breaking")
-                    break
-                }
+                val body = client.newCall(request).execute().use { response ->
+                    Log.d(TAG, "getEpisodes: HTTP ${response.code}")
+                    if (!response.isSuccessful) {
+                        Log.w(TAG, "getEpisodes: HTTP ${response.code} FAILED, breaking")
+                        null
+                    } else {
+                        response.body?.string() ?: run {
+                            Log.w(TAG, "getEpisodes: empty body, breaking")
+                            null
+                        }
+                    }
+                } ?: break
 
                 val json = JSONObject(body)
                 val jsonData = json.optJSONObject("data")
@@ -646,6 +664,8 @@ class TencentDanmakuFetcher(
 
             Log.d(TAG, "getEpisodes: total ${allEpisodes.size} episodes for cid=$cid")
             allEpisodes
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "getEpisodes: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()

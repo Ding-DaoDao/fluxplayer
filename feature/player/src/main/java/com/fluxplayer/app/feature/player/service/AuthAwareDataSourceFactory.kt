@@ -351,10 +351,6 @@ private class AuthAwareDataSource(
     override fun close() {
         activeDelegate?.close()
         activeDelegate = null
-        httpDelegate.close()
-        fileDelegate.close()
-        contentDelegate.close()
-        assetDelegate.close()
     }
 
     @UnstableApi

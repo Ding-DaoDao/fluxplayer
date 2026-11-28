@@ -99,9 +99,9 @@ class AliyunApiClient(
         builder.post((body ?: JSONObject()).toString().toRequestBody(jsonMediaType))
         (buildHeaders() + extraHeaders).forEach { (k, v) -> builder.header(k, v) }
 
-        val resp = executeRequestAndGetResponse(builder.build())
-        val httpCode = resp.code
-        val respBody = resp.use { it.body?.string() } ?: throw IllegalStateException("阿里云盘响应为空")
+        val (httpCode, respBody) = executeRequestWithResponse(builder.build()) { resp ->
+            resp.code to (resp.body?.string() ?: throw IllegalStateException("阿里云盘响应为空"))
+        }
         CloudSessionFence.checkCurrent("alipan", revision)
         val json = try {
             JSONObject(respBody)
@@ -111,11 +111,7 @@ class AliyunApiClient(
 
         // 优先检查 token 是否过期（HTTP 401 时 respBody 也包含 AccessTokenInvalid，
         // 必须在 isSuccessful 判断之前捕获，否则会被通用 IllegalStateException 吞掉）
-        val code = try {
-            JSONObject(respBody).optString("code", "")
-        } catch (_: Exception) {
-            ""
-        }
+        val code = json.optString("code", "")
         if (httpCode == 401 || code in setOf("AccessTokenInvalid", "AccessTokenExpired", "InvalidAccessToken")) {
             if (retry && refreshSession(expected)) return apiPost(url, body, extraHeaders, false)
             throw AliyunTokenExpiredException("阿里云盘登录已过期，请重新登录")

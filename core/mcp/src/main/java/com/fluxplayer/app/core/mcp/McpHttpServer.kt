@@ -31,11 +31,11 @@ class McpHttpServer(
         if (version != null && version !in McpProtocol.supportedVersions) {
             return reply(Response.Status.BAD_REQUEST, "不支持的 MCP 协议版本")
         }
-        if (session.headers["content-type"]?.substringBefore(';')?.trim() != "application/json") {
+        if (!session.headers["content-type"]?.substringBefore(';')?.trim().equals("application/json", ignoreCase = true)) {
             return reply(Response.Status.UNSUPPORTED_MEDIA_TYPE, "需要 application/json")
         }
         val accept = session.headers["accept"].orEmpty()
-        if (!accept.contains("application/json") || !accept.contains("text/event-stream")) {
+        if (!accept.contains("application/json", ignoreCase = true) || !accept.contains("text/event-stream", ignoreCase = true)) {
             return reply(Response.Status.NOT_ACCEPTABLE, "Accept 需要包含 application/json 和 text/event-stream")
         }
         // 限制请求体且不落盘，不接收上传、分块编码或任意文件访问。

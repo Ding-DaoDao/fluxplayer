@@ -12,19 +12,18 @@ import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
-import dagger.hilt.android.qualifiers.ApplicationContext
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import com.fluxplayer.app.core.common.extensions.deleteMedia
 import com.fluxplayer.app.core.common.extensions.getPath
 import com.fluxplayer.app.core.common.extensions.updateMedia
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.lang.ref.WeakReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 
@@ -46,8 +45,8 @@ class LocalMediaService @Inject constructor(
     override fun initialize(activity: ComponentActivity) {
         this.activityRef = WeakReference(activity)
         // 每次都重新注册到当前 Activity 的 registry，保证结果回调分发到正确的 Activity；
-        // 旧 launcher 随旧 Activity 一起被回收，不持有强引用
-        mediaRequestLauncher = activity.registerForActivityResult(
+        // Activity 销毁时主动置空 launcher，避免持有已销毁宿主引用
+        val launcher = activity.registerForActivityResult(
             ActivityResultContracts.StartIntentSenderForResult(),
         ) { result ->
             when (result.resultCode) {
@@ -55,6 +54,15 @@ class LocalMediaService @Inject constructor(
                 Activity.RESULT_CANCELED -> resultCancelledCallback()
             }
         }
+        mediaRequestLauncher = launcher
+        activity.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                if (mediaRequestLauncher === launcher) {
+                    mediaRequestLauncher = null
+                }
+                owner.lifecycle.removeObserver(this)
+            }
+        })
     }
 
     override suspend fun deleteMedia(uris: List<Uri>): Boolean = withContext(Dispatchers.IO) {
@@ -112,19 +120,14 @@ class LocalMediaService @Inject constructor(
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private suspend fun deleteMediaR(uris: List<Uri>): Boolean = suspendCancellableCoroutine { continuation ->
-        launchDeleteRequest(
-            uris = uris,
-            onResultOk = { continuation.resume(true) },
-            onResultCanceled = { continuation.resume(false) },
-        )
-        // 协程被取消时避免挂起永不恢复
-        continuation.invokeOnCancellation {
-            try {
-                if (continuation.isActive) continuation.resume(false)
-            } catch (_: IllegalStateException) {
-                // 已恢复，忽略
-            }
+    private suspend fun deleteMediaR(uris: List<Uri>): Boolean {
+        if (mediaRequestLauncher == null) return false
+        return suspendCancellableCoroutine { continuation ->
+            launchDeleteRequest(
+                uris = uris,
+                onResultOk = { if (continuation.isActive) continuation.resume(true) },
+                onResultCanceled = { if (continuation.isActive) continuation.resume(false) },
+            )
         }
     }
 
@@ -135,24 +138,24 @@ class LocalMediaService @Inject constructor(
     }
 
     @RequiresApi(Build.VERSION_CODES.R)
-    private suspend fun renameMediaR(uri: Uri, to: String): Boolean = suspendCancellableCoroutine { continuation ->
-        val scope = CoroutineScope(Dispatchers.Default)
-        launchWriteRequest(
-            uris = listOf(uri),
-            onResultOk = {
-                scope.launch {
-                    val result = contentResolver.updateMedia(
-                        uri = uri,
-                        contentValues = ContentValues().apply {
-                            put(MediaStore.MediaColumns.DISPLAY_NAME, to)
-                        },
-                    )
-                    continuation.resume(result)
-                }
-            },
-            onResultCanceled = { continuation.resume(false) },
-        )
-        continuation.invokeOnCancellation { scope.cancel() }
+    private suspend fun renameMediaR(uri: Uri, to: String): Boolean {
+        if (mediaRequestLauncher == null) return false
+        val granted = suspendCancellableCoroutine { continuation ->
+            launchWriteRequest(
+                uris = listOf(uri),
+                onResultOk = { if (continuation.isActive) continuation.resume(true) },
+                onResultCanceled = { if (continuation.isActive) continuation.resume(false) },
+            )
+        }
+        if (!granted) return false
+        return withContext(Dispatchers.IO) {
+            contentResolver.updateMedia(
+                uri = uri,
+                contentValues = ContentValues().apply {
+                    put(MediaStore.MediaColumns.DISPLAY_NAME, to)
+                },
+            )
+        }
     }
 
     private suspend fun renameMediaBelowR(uri: Uri, to: String): Boolean {

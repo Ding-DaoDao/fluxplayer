@@ -16,15 +16,17 @@ class GetPopularFoldersUseCase @Inject constructor(
 
     operator fun invoke(limit: Int = 5): Flow<List<Folder>> {
         return getSortedFoldersUseCase().map { folders ->
-            folders.sortedWith(
-                compareByDescending<Folder> { folder ->
-                    folder.allMediaList.count { it.lastPlayedAt != null }
-                }.thenByDescending { folder ->
-                    folder.recentlyPlayedVideo?.lastPlayedAt?.time ?: 0L
-                }.thenByDescending { folder ->
-                    folder.mediaList.size
-                },
-            ).take(limit)
+            folders.map { folder ->
+                Triple(
+                    folder,
+                    folder.allMediaList.count { it.lastPlayedAt != null },
+                    folder.recentlyPlayedVideo?.lastPlayedAt?.time ?: 0L,
+                )
+            }.sortedWith(
+                compareByDescending<Triple<Folder, Int, Long>> { it.second }
+                    .thenByDescending { it.third }
+                    .thenByDescending { it.first.mediaList.size },
+            ).take(limit).map { it.first }
         }.flowOn(defaultDispatcher)
     }
 }

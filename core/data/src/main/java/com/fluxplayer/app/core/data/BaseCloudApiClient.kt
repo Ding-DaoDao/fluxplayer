@@ -41,6 +41,13 @@ abstract class BaseCloudApiClient(
         }
     }
 
+    protected suspend fun <T> executeRequestWithResponse(
+        request: Request,
+        block: (Response) -> T,
+    ): T = withContext(Dispatchers.IO) {
+        searchAwareExecute(request, currentCoroutineContext()[Job]).use(block)
+    }
+
     /**
      * 注意：返回的 [Response] 由调用方负责关闭，务必用 `.use { }` 包裹，否则会泄漏连接。
      */
