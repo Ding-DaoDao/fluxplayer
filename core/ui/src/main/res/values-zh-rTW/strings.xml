@@ -37,6 +37,7 @@
     <string name="controller_timeout">控制器逾時</string>
     <string name="browse">瀏覽</string>
     <string name="no_videos_found">沒有找到影片</string>
+    <string name="no_videos_found_hint">裝置上的影片會顯示在這裡。請檢查儲存空間存取權限，或到「瀏覽」分頁開啟雲端硬碟。</string>
     <string name="no">否</string>
     <string name="date">日期</string>
     <string name="force_rescan_storage_desc">警告：啟用完整儲存區掃描可能會導致您的裝置資源使用率增加</string>

@@ -21,6 +21,7 @@
     <string name="history">历史</string>
     <string name="audiobook">听书</string>
     <string name="no_videos_found">未找到视频</string>
+    <string name="no_videos_found_hint">设备上的视频会显示在这里。请检查存储访问权限，或到「浏览」标签页打开云盘。</string>
     <string name="permission_info">Flux Player 应用需要“%1$s”权限以访问和播放媒体。没有它，则无法访问和播放媒体。要使用应用的完整功能，请授予此权限。</string>
     <string name="permission_not_granted">未授予权限</string>
     <string name="permission_request">权限请求</string>

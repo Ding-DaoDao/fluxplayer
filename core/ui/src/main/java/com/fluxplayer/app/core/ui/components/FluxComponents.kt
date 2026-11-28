@@ -22,8 +22,9 @@ fun FluxText(
     modifier: Modifier = Modifier,
     color: Color = Color.Unspecified,
     style: androidx.compose.ui.text.TextStyle = androidx.compose.ui.text.TextStyle.Default,
+    textAlign: androidx.compose.ui.text.style.TextAlign? = null,
 ) {
-    M3Text(text = text, modifier = modifier, color = color, style = style)
+    M3Text(text = text, modifier = modifier, color = color, style = style, textAlign = textAlign)
 }
 
 @Composable

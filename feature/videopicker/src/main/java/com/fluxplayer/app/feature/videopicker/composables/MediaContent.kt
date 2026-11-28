@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.components.FluxText
+import com.fluxplayer.app.core.ui.components.MediaIconBadge
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 
@@ -56,24 +57,19 @@ fun NoVideosFound(contentPadding: PaddingValues) {
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .clip(MaterialTheme.shapes.large)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                .padding(24.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            FluxIcon(
-                imageVector = NextIcons.Video,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(40.dp),
-            )
-        }
-        Spacer(modifier = Modifier.size(16.dp))
+        MediaIconBadge(NextIcons.Video, modifier = Modifier.size(80.dp))
+        Spacer(modifier = Modifier.size(20.dp))
         FluxText(
             text = stringResource(id = R.string.no_videos_found),
             style = MaterialTheme.typography.titleLargeEmphasized,
+        )
+        Spacer(modifier = Modifier.size(8.dp))
+        FluxText(
+            text = stringResource(id = R.string.no_videos_found_hint),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 16.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         )
     }
 }

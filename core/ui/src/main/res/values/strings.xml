@@ -28,6 +28,7 @@
     <string name="history">History</string>
     <string name="audiobook">Audiobook</string>
     <string name="no_videos_found">No videos found</string>
+    <string name="no_videos_found_hint">Videos on this device will appear here. Check storage access, or browse cloud drives from the Browse tab.</string>
     <string name="open_settings">Open Settings</string>
     <string name="permission_info">The Flux Player app needs \"%1$s\" permission to access and play media. Without it, media access and playback won\'t work. To use the app fully, grant the permission.</string>
     <string name="permission_not_granted">Permission Not Granted</string>

@@ -559,7 +559,7 @@ internal fun MediaPickerScreen(
                     label = "TabTransition",
                 ) { tab ->
                     // 正文控件采样独立页面底层，外层导航仍采样完整页面。
-                    MediaControlsBackdrop(MaterialTheme.colorScheme.background) {
+                    MediaControlsBackdrop(MaterialTheme.colorScheme.background, glow = true) {
                         tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
                             when (tab) {
                                 0 -> {
