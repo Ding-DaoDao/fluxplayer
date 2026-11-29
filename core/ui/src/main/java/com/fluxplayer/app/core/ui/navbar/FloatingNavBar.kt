@@ -5,6 +5,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -639,6 +642,96 @@ private fun NavTabItem(
                 text = tab.label,
                 style = MaterialTheme.typography.labelSmall,
                 color = textColor,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/**
+ * 收缩态单胶囊：与 [FloatingNavBar] 共享同一套液态玻璃/连续胶囊材质，
+ * 无生硬阴影，点击后平滑展开回完整底栏。
+ */
+@Composable
+fun CollapsedGlassNavCapsule(
+    tab: GlassTabItem,
+    backdrop: Backdrop?,
+    config: NavGlassConfig,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val glassOn = backdrop != null &&
+        config.navbarEnabled &&
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val containerColor = if (glassOn) {
+        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.42f * config.containerAlphaScale)
+    } else {
+        MaterialTheme.colorScheme.surfaceBright
+    }
+    val innerPillColor = if (glassOn) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+    }
+    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+    val outlineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+
+    val shellModifier = if (glassOn) {
+        modifier
+            .drawBackdrop(
+                backdrop = backdrop,
+                shape = { ContinuousCapsule },
+                effects = {
+                    blur(config.blurDp.coerceIn(0f, 40f).dp.toPx())
+                    colorControls(
+                        brightness = config.contentBrightness,
+                        contrast = config.contentContrast,
+                    )
+                    if (config.distortionDp > 0f) {
+                        val r = config.distortionDp.coerceIn(0f, 30f).dp.toPx()
+                        lens(
+                            refractionHeight = r * 0.45f,
+                            refractionAmount = r * 0.55f,
+                            chromaticAberration = config.dispersion,
+                        )
+                    }
+                },
+                highlight = { Highlight.Ambient },
+                onDrawSurface = { drawRect(containerColor) },
+            )
+            .clip(ContinuousCapsule)
+    } else {
+        modifier
+            .clip(ContinuousCapsule)
+            .background(containerColor)
+            .border(BorderStroke(0.75.dp, outlineColor), ContinuousCapsule)
+    }
+
+    Box(
+        modifier = shellModifier
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(4.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .fillMaxHeight()
+                .clip(ContinuousCapsule)
+                .background(innerPillColor),
+            verticalArrangement = Arrangement.spacedBy(1.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(
+                imageVector = tab.selectedIcon,
+                contentDescription = tab.label,
+                tint = contentColor,
+                modifier = Modifier.size(22.dp),
+            )
+            Text(
+                text = tab.label,
+                style = MaterialTheme.typography.labelSmall,
+                color = contentColor,
                 maxLines = 1,
             )
         }

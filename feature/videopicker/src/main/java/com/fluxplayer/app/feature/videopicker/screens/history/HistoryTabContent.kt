@@ -1,6 +1,14 @@
 package com.fluxplayer.app.feature.videopicker.screens.history
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -29,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -136,6 +145,21 @@ fun HistoryTabContent(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var itemToDelete by remember { mutableStateOf<PlaybackHistory?>(null) }
     var showClearDialog by remember { mutableStateOf(false) }
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    var selectedUris by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    val isSelectionMode = selectedUris.isNotEmpty()
+    val allUris = remember(uiState.historyList) { uiState.historyList.map { it.uriString }.toSet() }
+
+    LaunchedEffect(allUris) {
+        if (selectedUris.isNotEmpty()) {
+            selectedUris = selectedUris.intersect(allUris)
+        }
+    }
+
+    BackHandler(enabled = isSelectionMode) {
+        selectedUris = emptySet()
+    }
 
     if (uiState.isLoading) {
         Box(
@@ -163,34 +187,105 @@ fun HistoryTabContent(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp + LocalMediaScrollBottomPadding.current),
             ) {
-                // 顶部计数与清空操作栏
+                // 顶部栏：普通态展示记录数与清空，多选态切换为批量操作栏
                 item(key = "history_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "共 ${uiState.historyList.size} 条播放记录",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        TextButton(
-                            onClick = { showClearDialog = true },
-                            colors = ButtonDefaults.textButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error,
-                            ),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Icon(
-                                imageVector = NextIcons.DeleteSweep,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(text = "清空全部", style = MaterialTheme.typography.labelLarge)
+                    AnimatedContent(
+                        targetState = isSelectionMode,
+                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
+                        label = "history-header-mode",
+                    ) { selecting ->
+                        if (selecting) {
+                            val allSelected = selectedUris.size == allUris.size && allUris.isNotEmpty()
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    IconButton(
+                                        onClick = { selectedUris = emptySet() },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = NextIcons.Close,
+                                            contentDescription = "取消多选",
+                                            modifier = Modifier.size(20.dp),
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        )
+                                    }
+                                    Text(
+                                        text = "已选 ${selectedUris.size} 项",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    TextButton(
+                                        onClick = {
+                                            selectedUris = if (allSelected) emptySet() else allUris
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (allSelected) "取消全选" else "全选",
+                                            style = MaterialTheme.typography.labelLarge,
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { showBatchDeleteDialog = true },
+                                        colors = ButtonDefaults.textButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = NextIcons.Delete,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "删除",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = FontWeight.SemiBold,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "共 ${uiState.historyList.size} 条播放记录",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                TextButton(
+                                    onClick = { showClearDialog = true },
+                                    colors = ButtonDefaults.textButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.error,
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = NextIcons.DeleteSweep,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(text = "清空全部", style = MaterialTheme.typography.labelLarge)
+                                }
+                            }
                         }
                     }
                 }
@@ -209,9 +304,20 @@ fun HistoryTabContent(
                         items = bucketItems,
                         key = { item -> item.uriString },
                     ) { historyItem ->
+                        val isSelected = historyItem.uriString in selectedUris
                         HistoryCard(
                             history = historyItem,
+                            isSelectionMode = isSelectionMode,
+                            isSelected = isSelected,
                             onClick = historyClick@ {
+                                if (isSelectionMode) {
+                                    selectedUris = if (isSelected) {
+                                        selectedUris - historyItem.uriString
+                                    } else {
+                                        selectedUris + historyItem.uriString
+                                    }
+                                    return@historyClick
+                                }
                                 val hasParentFileId = historyItem.parentPath?.contains("|") == true
                                 val parentFileId: String?
                                 val displayLabel: String?
@@ -248,6 +354,13 @@ fun HistoryTabContent(
                                     onPlayVideo(uri, null)
                                 }
                             },
+                            onLongClick = {
+                                selectedUris = if (isSelected) {
+                                    selectedUris - historyItem.uriString
+                                } else {
+                                    selectedUris + historyItem.uriString
+                                }
+                            },
                             onDeleteClick = { itemToDelete = historyItem },
                         )
                     }
@@ -265,6 +378,7 @@ fun HistoryTabContent(
                 TextButton(
                     onClick = {
                         viewModel.clearAll()
+                        selectedUris = emptySet()
                         showClearDialog = false
                     },
                     colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -274,6 +388,32 @@ fun HistoryTabContent(
             },
             dismissButton = {
                 TextButton(onClick = { showClearDialog = false }) {
+                    FluxText("取消")
+                }
+            },
+        )
+    }
+
+    if (showBatchDeleteDialog && selectedUris.isNotEmpty()) {
+        val deleteCount = selectedUris.size
+        NextDialog(
+            onDismissRequest = { showBatchDeleteDialog = false },
+            title = { FluxText("批量删除历史记录") },
+            content = { FluxText("确定删除选中的 $deleteCount 条播放记录吗？") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteItems(selectedUris)
+                        selectedUris = emptySet()
+                        showBatchDeleteDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
+                    FluxText("删除")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteDialog = false }) {
                     FluxText("取消")
                 }
             },
@@ -305,15 +445,27 @@ fun HistoryTabContent(
     }
 }
 
-/** 紧凑横向历史卡片：缩略图集成进度条与时长角标，右侧聚焦标题、目录与时间。 */
+/** 紧凑横向历史卡片：缩略图集成进度条与时长角标，支持长按进入批量选择删除。 */
 @Composable
 private fun HistoryCard(
     history: PlaybackHistory,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit,
+    onLongClick: () -> Unit,
     onDeleteClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val cardShape = ContinuousCard
+    val containerColor by animateColorAsState(
+        targetValue = if (isSelected) {
+            colors.primaryContainer.copy(alpha = 0.55f)
+        } else {
+            colors.surfaceBright
+        },
+        animationSpec = tween(180),
+        label = "history-card-bg",
+    )
     val folderLabel = remember(history.parentPath) {
         history.parentPath
             ?.substringAfter('|', history.parentPath.orEmpty())
@@ -332,9 +484,10 @@ private fun HistoryCard(
         modifier = Modifier
             .fillMaxWidth()
             .clip(cardShape)
-            .combinedClickable(onClick = onClick, onLongClick = onDeleteClick),
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = cardShape,
-        color = colors.surfaceBright,
+        color = containerColor,
+        border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else null,
     ) {
         Row(
             modifier = Modifier
@@ -388,16 +541,25 @@ private fun HistoryCard(
                         color = colors.primary,
                         fontWeight = FontWeight.Medium,
                     )
-                    IconButton(
-                        onClick = onDeleteClick,
-                        modifier = Modifier.size(28.dp),
-                    ) {
+                    if (isSelectionMode) {
                         Icon(
-                            imageVector = NextIcons.Delete,
-                            contentDescription = "删除",
-                            modifier = Modifier.size(16.dp),
-                            tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                            imageVector = if (isSelected) NextIcons.CheckBox else NextIcons.CheckBoxOutline,
+                            contentDescription = if (isSelected) "已选中" else "未选中",
+                            modifier = Modifier.size(20.dp),
+                            tint = if (isSelected) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.6f),
                         )
+                    } else {
+                        IconButton(
+                            onClick = onDeleteClick,
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = NextIcons.Delete,
+                                contentDescription = "删除",
+                                modifier = Modifier.size(16.dp),
+                                tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                            )
+                        }
                     }
                 }
             }

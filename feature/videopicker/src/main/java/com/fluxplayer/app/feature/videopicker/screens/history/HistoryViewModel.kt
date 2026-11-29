@@ -48,6 +48,16 @@ class HistoryViewModel @Inject constructor(
         }
     }
 
+    fun deleteItems(uriStrings: Collection<String>) {
+        if (uriStrings.isEmpty()) return
+        val targets = uriStrings.toList()
+        viewModelScope.launch {
+            targets.forEach { uri ->
+                playbackHistoryRepository.deleteItem(uri)
+            }
+        }
+    }
+
     fun clearAll() {
         viewModelScope.launch {
             playbackHistoryRepository.clearAll()

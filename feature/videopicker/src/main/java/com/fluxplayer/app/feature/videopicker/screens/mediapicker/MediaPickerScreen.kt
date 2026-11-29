@@ -7,6 +7,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -35,6 +38,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -68,7 +72,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -78,6 +89,7 @@ import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.tooling.preview.PreviewParameter
 import androidx.compose.ui.tooling.preview.PreviewScreenSizes
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.lerp
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -275,13 +287,41 @@ internal fun MediaPickerScreen(
         uiState.preferences.useLiquidGlass &&
         android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
     val backdrop = rememberLayerBackdrop()
+    var isNavBarCollapsed by rememberSaveable { mutableStateOf(false) }
+    val density = LocalDensity.current
+    val collapseThresholdPx = remember(density) { with(density) { 24.dp.toPx() } }
+    val navBarNestedScroll = remember(collapseThresholdPx, useFloatingBottomBar, navStyle) {
+        var accumulatedDy = 0f
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!useFloatingBottomBar || navStyle != NavStyle.DOCK) return Offset.Zero
+                val dy = available.y
+                if (dy == 0f) return Offset.Zero
+                if ((dy < 0f && accumulatedDy > 0f) || (dy > 0f && accumulatedDy < 0f)) {
+                    accumulatedDy = 0f
+                }
+                accumulatedDy += dy
+                if (accumulatedDy <= -collapseThresholdPx) {
+                    isNavBarCollapsed = true
+                    accumulatedDy = 0f
+                } else if (accumulatedDy >= collapseThresholdPx) {
+                    isNavBarCollapsed = false
+                    accumulatedDy = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(selectedTab) {
+        isNavBarCollapsed = false
+    }
 
     CompositionLocalProvider(
         LocalHazeState provides hazeState,
         LocalMediaBackdrop provides backdrop,
         LocalMediaScrollBottomPadding provides if (useFloatingBottomBar) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
     ) {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().nestedScroll(navBarNestedScroll)) {
             Scaffold(
                 topBar = {
                     if (selectedProvider != null && selectedTab == 1 && !selectionManager.isInSelectionMode) {
@@ -687,6 +727,8 @@ internal fun MediaPickerScreen(
                     navStyle = navStyle,
                     surfaceStyle = surfaceStyle,
                     visibleTabs = visibleTabs,
+                    isCollapsed = isNavBarCollapsed,
+                    onExpand = { isNavBarCollapsed = false },
                 )
             }
         }
@@ -1071,6 +1113,8 @@ private fun FloatingBottomBar(
     navStyle: NavStyle,
     surfaceStyle: SurfaceStyle,
     visibleTabs: List<Int> = listOf(0, 1, 2),
+    isCollapsed: Boolean = false,
+    onExpand: () -> Unit = {},
 ) {
     val tabs = buildList {
         if (0 in visibleTabs) {
@@ -1127,40 +1171,99 @@ private fun FloatingBottomBar(
         return
     }
 
-    // 悬浮舱：图标与标签常驻，保持入口位置稳定
-    val flat = surfaceStyle == SurfaceStyle.FLAT
-    Box(
+    // 悬浮舱：上滑时优雅缓动收缩为底部同高度最左侧单个胶囊，点击单胶囊流畅弹回完整 4 项底栏
+    val collapseProgress by animateFloatAsState(
+        targetValue = if (isCollapsed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.88f, stiffness = 170f),
+        label = "floating-nav-collapse",
+    )
+    val activeTab = tabs.firstOrNull { it.key == selectedTab } ?: tabs.first()
+    val expandedAlpha = (1f - collapseProgress * 1.35f).coerceIn(0f, 1f)
+    val collapsedAlpha = ((collapseProgress - 0.25f) / 0.75f).coerceIn(0f, 1f)
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
             .padding(horizontal = 12.dp, vertical = 12.dp),
-        contentAlignment = Alignment.Center,
+        contentAlignment = Alignment.CenterStart,
     ) {
+        val expandedWidth = maxWidth
+        val collapsedWidth = 78.dp
+        val animatedWidth = lerp(expandedWidth, collapsedWidth, collapseProgress)
         val glassBackdrop = LocalMediaBackdrop.current
-        if (glassBackdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-            com.fluxplayer.app.core.ui.navbar.FloatingNavBar(
-                modifier = Modifier.fillMaxWidth(),
-                backdrop = glassBackdrop,
-                axis = com.fluxplayer.app.core.ui.navbar.NavAxis.Horizontal,
-                selectedTabIndex = { tabs.indexOfFirst { it.key == selectedTab }.coerceAtLeast(0) },
-                onTabSelected = { index -> tabs.getOrNull(index)?.let { onTabSelected(it.key) } },
-                tabs = tabs.map { com.fluxplayer.app.core.ui.navbar.GlassTabItem(it.icon, it.selectedIcon, it.label) },
-                config = com.fluxplayer.app.core.ui.navbar.NavGlassConfig(
-                    navbarEnabled = backdrop != null,
-                    blurDp = preferences.glassBlurDp,
-                    distortionDp = preferences.glassDistortionDp,
-                    translucency = preferences.glassTranslucency,
-                    dispersion = preferences.glassDispersion,
-                ),
-            )
-        } else {
-            CapsuleDockBar(
-                items = tabs,
-                selectedKey = selectedTab,
-                onSelect = onTabSelected,
-                containerColor = FluxTheme.colorScheme.surfaceContainerHigh,
-                shadowElevation = 6.dp,
-            )
+        val useGlassDock = glassBackdrop != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU
+        val navGlassConfig = com.fluxplayer.app.core.ui.navbar.NavGlassConfig(
+            navbarEnabled = backdrop != null,
+            blurDp = preferences.glassBlurDp,
+            distortionDp = preferences.glassDistortionDp,
+            translucency = preferences.glassTranslucency,
+            dispersion = preferences.glassDispersion,
+        )
+
+        Box(
+            modifier = Modifier
+                .width(animatedWidth)
+                .height(64.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (expandedAlpha > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            alpha = expandedAlpha
+                            scaleX = 0.94f + 0.06f * expandedAlpha
+                            scaleY = 0.97f + 0.03f * expandedAlpha
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (useGlassDock) {
+                        com.fluxplayer.app.core.ui.navbar.FloatingNavBar(
+                            modifier = Modifier.fillMaxWidth(),
+                            backdrop = glassBackdrop,
+                            axis = com.fluxplayer.app.core.ui.navbar.NavAxis.Horizontal,
+                            selectedTabIndex = { tabs.indexOfFirst { it.key == selectedTab }.coerceAtLeast(0) },
+                            onTabSelected = { index -> tabs.getOrNull(index)?.let { onTabSelected(it.key) } },
+                            tabs = tabs.map { com.fluxplayer.app.core.ui.navbar.GlassTabItem(it.icon, it.selectedIcon, it.label) },
+                            config = navGlassConfig,
+                        )
+                    } else {
+                        CapsuleDockBar(
+                            items = tabs,
+                            selectedKey = selectedTab,
+                            onSelect = onTabSelected,
+                            containerColor = FluxTheme.colorScheme.surfaceContainerHigh,
+                            shadowElevation = 0.dp,
+                        )
+                    }
+                }
+            }
+
+            if (collapsedAlpha > 0.01f) {
+                com.fluxplayer.app.core.ui.navbar.CollapsedGlassNavCapsule(
+                    tab = com.fluxplayer.app.core.ui.navbar.GlassTabItem(
+                        icon = activeTab.icon,
+                        selectedIcon = activeTab.selectedIcon,
+                        label = activeTab.label,
+                    ),
+                    backdrop = glassBackdrop.takeIf { useGlassDock },
+                    config = navGlassConfig,
+                    onClick = onExpand,
+                    modifier = Modifier
+                        .width(collapsedWidth)
+                        .height(60.dp)
+                        .graphicsLayer {
+                            alpha = collapsedAlpha
+                            val s = 0.88f + 0.12f * collapsedAlpha
+                            scaleX = s
+                            scaleY = s
+                            translationX = (1f - collapsedAlpha) * 12.dp.toPx()
+                            transformOrigin = TransformOrigin(0f, 0.5f)
+                        },
+                )
+            }
         }
     }
 }
