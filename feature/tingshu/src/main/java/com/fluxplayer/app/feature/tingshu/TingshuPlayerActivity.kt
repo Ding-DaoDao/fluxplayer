@@ -24,6 +24,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
+import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerCloseTransition
+import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerOpenTransition
 
 class TingshuPlayerActivity : ComponentActivity() {
     private var selectionSent = false
@@ -34,6 +36,7 @@ class TingshuPlayerActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        applyAudioPlayerOpenTransition()
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
@@ -153,6 +156,11 @@ class TingshuPlayerActivity : ComponentActivity() {
         outState.putString("episode_url", state.book?.episodes?.getOrNull(state.index)?.url ?: requestedEpisodeUrl)
         outState.putLong("position", if (state.book != null) state.position else requestedPosition)
         super.onSaveInstanceState(outState)
+    }
+
+    override fun finish() {
+        super.finish()
+        applyAudioPlayerCloseTransition()
     }
 
     override fun onNewIntent(intent: android.content.Intent) {

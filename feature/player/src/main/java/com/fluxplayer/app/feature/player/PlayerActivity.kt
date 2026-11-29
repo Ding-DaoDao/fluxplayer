@@ -46,6 +46,8 @@ import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.core.model.AccentPreset
 import com.fluxplayer.app.core.model.ThemeConfig
+import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerCloseTransition
+import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerOpenTransition
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
 import com.fluxplayer.app.feature.player.extensions.registerForSuspendActivityResult
 import com.fluxplayer.app.feature.player.extensions.setExtras
@@ -133,8 +135,13 @@ class PlayerActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        // 淡入过渡：加载画面渐显，比默认滑动动画更自然
-        overridePendingTransition(android.R.anim.fade_in, 0)
+        // 听书播放页使用底部上滑展开 / 下滑收起转场，视频播放页保持柔和淡入
+        if (intent.getBooleanExtra("audio_only", false)) {
+            applyAudioPlayerOpenTransition()
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(android.R.anim.fade_in, 0)
+        }
 
         setContent {
             val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -573,6 +580,9 @@ class PlayerActivity : ComponentActivity() {
             setResult(RESULT_OK, result)
         }
         super.finish()
+        if (intent.getBooleanExtra("audio_only", false)) {
+            applyAudioPlayerCloseTransition()
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
