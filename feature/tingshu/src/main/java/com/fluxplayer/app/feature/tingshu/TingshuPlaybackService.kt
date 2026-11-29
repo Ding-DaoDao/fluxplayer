@@ -150,7 +150,7 @@ class TingshuPlaybackService : MediaSessionService() {
         )
         val audioFocusPreferences = (application as? ListeningAudioPreferencesProvider)?.listeningRequireAudioFocus ?: flowOf(true)
         val headsetPreferences = (application as? ListeningAudioPreferencesProvider)?.listeningPauseOnHeadsetDisconnect ?: flowOf(true)
-        player = ExoPlayer.Builder(this).build().apply {
+        player = ExoPlayer.Builder(this).setWakeMode(C.WAKE_MODE_NETWORK).build().apply {
             setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_SPEECH).build(),
                 requireAudioFocus,

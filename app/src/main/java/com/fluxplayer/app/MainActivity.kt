@@ -75,7 +75,10 @@ import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -90,7 +93,7 @@ class MainActivity : ComponentActivity() {
     lateinit var autoBackupHelper: Lazy<AutoBackupHelper>
 
     @Inject
-    lateinit var backupManager: BackupManager
+    lateinit var backupManager: Lazy<BackupManager>
 
     @Inject
     @ApplicationScope
@@ -109,6 +112,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalPermissionsApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
+        val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         mediaService.initialize(this@MainActivity)
 
@@ -122,7 +126,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        installSplashScreen().setKeepOnScreenCondition {
+        splashScreen.setKeepOnScreenCondition {
             when (uiState) {
                 MainActivityUiState.Loading -> true
                 is MainActivityUiState.Success -> false
@@ -302,7 +306,12 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // 启动时如果检测到 WebDAV 上有新备份，在应用内直接提示，而不是等用户进入设置页。
-                    val backupConfig by backupManager.backupConfig.collectAsStateWithLifecycle(initialValue = BackupWebDavConfig())
+                    val backupConfigFlow = remember {
+                        flow {
+                            emitAll(withContext(Dispatchers.IO) { backupManager.get() }.backupConfig)
+                        }
+                    }
+                    val backupConfig by backupConfigFlow.collectAsStateWithLifecycle(initialValue = BackupWebDavConfig())
                     var showNewBackupDialog by rememberSaveable { mutableStateOf(false) }
                     var showRemoteRestore by rememberSaveable { mutableStateOf(false) }
                     val backupDialogScope = rememberCoroutineScope()
@@ -329,14 +338,14 @@ class MainActivity : ComponentActivity() {
                         AlertDialog(
                             onDismissRequest = {
                                 showNewBackupDialog = false
-                                backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                                backupDialogScope.launch(Dispatchers.IO) { backupManager.get().dismissPendingNewBackup() }
                             },
                             title = { Text(stringResource(R.string.backup_new_available_title)) },
                             text = { Text(newBackupText) },
                             confirmButton = {
                                 TextButton(onClick = {
                                     showNewBackupDialog = false
-                                    backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                                    backupDialogScope.launch(Dispatchers.IO) { backupManager.get().dismissPendingNewBackup() }
                                     // 就地弹出远端备份列表，不跳转任何页面。
                                     showRemoteRestore = true
                                 }) { Text(stringResource(R.string.backup_remote_files)) }
@@ -344,7 +353,7 @@ class MainActivity : ComponentActivity() {
                             dismissButton = {
                                 TextButton(onClick = {
                                     showNewBackupDialog = false
-                                    backupDialogScope.launch { backupManager.dismissPendingNewBackup() }
+                                    backupDialogScope.launch(Dispatchers.IO) { backupManager.get().dismissPendingNewBackup() }
                                 }) { Text(stringResource(R.string.cancel)) }
                             },
                         )

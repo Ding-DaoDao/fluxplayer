@@ -4,6 +4,7 @@ import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -86,6 +87,7 @@ class BilibiliDanmakuFetcher(
                 fetchDanmakuProtobuf(cid)
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "fetchDanmaku failed for $url", e)
             null
         }
@@ -525,12 +527,14 @@ class BilibiliDanmakuFetcher(
                     Log.d(TAG, "search: type=$searchType returned ${items.size} items")
                     results.addAll(items)
                 } catch (e: Exception) {
+                    if (e is CancellationException) throw e
                     Log.w(TAG, "search: type $searchType EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
                 }
             }
             Log.d(TAG, "search: combined ${results.size} results")
             results
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "search: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
         }.also {
@@ -625,6 +629,7 @@ class BilibiliDanmakuFetcher(
                 list
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.w(TAG, "searchBiliSearchType $searchType failed", e)
             emptyList()
         }
@@ -699,15 +704,15 @@ class BilibiliDanmakuFetcher(
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
-    override suspend fun getEpisodes(anime: AnimeMatch): List<EpisodeInfo> {
+    override suspend fun getEpisodes(anime: AnimeMatch): List<EpisodeInfo> = withContext(Dispatchers.IO) {
         val seasonId = anime.animeId
         Log.d(TAG, "========== getEpisodes START: seasonId=$seasonId animeTitle=${anime.title} ==========")
         if (seasonId <= 0) {
             Log.w(TAG, "getEpisodes: seasonId <= 0")
-            return emptyList()
+            return@withContext emptyList()
         }
 
-        return try {
+        try {
             val url = "https://api.bilibili.com/pgc/view/web/season?season_id=$seasonId"
             Log.d(TAG, "getEpisodes: GET $url")
             val request = Request.Builder()
@@ -721,13 +726,13 @@ class BilibiliDanmakuFetcher(
                 Log.d(TAG, "getEpisodes: HTTP ${response.code}")
                 if (!response.isSuccessful) {
                     Log.w(TAG, "getEpisodes: HTTP ${response.code} FAILED")
-                    return emptyList()
+                    return@withContext emptyList()
                 }
 
                 val body = response.body?.string() ?: ""
                 if (body.isBlank()) {
                     Log.w(TAG, "getEpisodes: empty body")
-                    return emptyList()
+                    return@withContext emptyList()
                 }
                 Log.d(TAG, "getEpisodes: body len=${body.length}, sample=${body.take(200)}")
 
@@ -739,7 +744,7 @@ class BilibiliDanmakuFetcher(
                 val episodes = json.optJSONObject("result")?.optJSONArray("episodes")
                 if (episodes == null) {
                     Log.w(TAG, "getEpisodes: no result.episodes, body keys=${json.keys().asSequence().toList()}")
-                    return emptyList()
+                    return@withContext emptyList()
                 }
                 Log.d(TAG, "getEpisodes: episodes array length=${episodes.length()}")
 
@@ -774,6 +779,7 @@ class BilibiliDanmakuFetcher(
                 list
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "getEpisodes: EXCEPTION ${e.javaClass.simpleName}: ${e.message}", e)
             emptyList()
         }.also {

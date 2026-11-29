@@ -5,9 +5,9 @@ import android.view.View
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -38,7 +38,10 @@ fun DanmakuOverlay(
 
     // 获取 density（remember 内初始化，避免每次重组都写入 state）
     val context = LocalContext.current
-    var density by remember { mutableFloatStateOf(context.resources.displayMetrics.density) }
+    val density = remember(context) { context.resources.displayMetrics.density }
+    val latestPlayer by rememberUpdatedState(player)
+    val latestDanmakuList by rememberUpdatedState(danmakuList)
+    val latestEnabled by rememberUpdatedState(enabled)
 
     // disabled 时也保持 View 实例（用 visibility 控制），避免反复重建
     AndroidView(
@@ -67,18 +70,17 @@ fun DanmakuOverlay(
             onController?.invoke(ctrl)
 
             view.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
-                private var loaded = false
                 override fun onViewAttachedToWindow(v: View) {
-                    if (loaded) return
-                    loaded = true
                     view.post {
-                        if (!enabled) return@post
-                        Log.d(TAG, "View attached, loading ${danmakuList?.size ?: 0} danmaku items")
+                        if (!latestEnabled) return@post
+                        val currentPlayer = latestPlayer ?: return@post
+                        val currentList = latestDanmakuList ?: return@post
+                        Log.d(TAG, "View attached, loading ${currentList.size} danmaku items")
                         // 从 tag 取最新数据
                         val latestCtl = view.getTag() as? DanmakuController ?: ctrl
                         latestCtl.loadDanmaku(
-                            player = player ?: return@post,
-                            list = danmakuList ?: return@post,
+                            player = currentPlayer,
+                            list = currentList,
                         )
                     }
                 }

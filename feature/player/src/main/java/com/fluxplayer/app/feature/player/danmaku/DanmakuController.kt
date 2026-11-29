@@ -70,6 +70,7 @@ class DanmakuController(
      * 可被 `update` 块重复调用 —— 列表变化时自动重载。
      */
     fun loadDanmaku(player: Player, list: List<Danmaku>) {
+        released = false
         suppressTransitions = false
         Log.d(
             TAG,

@@ -4,6 +4,7 @@ import android.content.Context
 import android.util.Log
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +50,7 @@ class OpenListManager(
         private const val PREF_AUTO_START = "openlist_auto_start"
     }
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val binaryExtractor = OpenListBinaryExtractor(context)
 
     // ---- 服务器状态 ----
@@ -60,8 +61,17 @@ class OpenListManager(
     private val _initialPassword = MutableStateFlow<String?>(null)
     val initialPassword: StateFlow<String?> = _initialPassword.asStateFlow()
 
-    private val _adminSetPassword = MutableStateFlow<String?>(getSavedPassword())
+    private val _adminSetPassword = MutableStateFlow<String?>(null)
     val adminSetPassword: StateFlow<String?> = _adminSetPassword.asStateFlow()
+
+    init {
+        scope.launch(Dispatchers.IO) {
+            val saved = getSavedPassword()
+            if (_adminSetPassword.value == null && saved != null) {
+                _adminSetPassword.value = saved
+            }
+        }
+    }
 
     // ---- 内部状态 ----
     private var process: Process? = null
@@ -196,6 +206,7 @@ class OpenListManager(
                 }
 
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 Log.e(TAG, "start failed", e)
                 _state.value = OpenListServerState.Error("启动失败: ${e.message}", e)
             }
@@ -320,7 +331,8 @@ class OpenListManager(
                         pid = pid,
                     )
                 }
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 // 端口还没就绪，继续等
             }
         }
@@ -350,6 +362,7 @@ class OpenListManager(
                 }
             }
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             if (e !is java.io.IOException || process?.isAlive == true) {
                 Log.e(TAG, "log reader error", e)
             }

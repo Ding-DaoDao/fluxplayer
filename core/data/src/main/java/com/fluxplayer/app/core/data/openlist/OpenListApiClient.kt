@@ -2,6 +2,7 @@ package com.fluxplayer.app.core.data.openlist
 
 import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -118,6 +119,7 @@ class OpenListApiClient(
         try {
             return listFilesImpl(path, adminPassword, orderBy, orderDirection)
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             Log.e(TAG, "listFiles crashed: ${e.javaClass.simpleName}: ${e.message}", e)
             return Result.failure(e)
         }

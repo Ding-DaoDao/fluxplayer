@@ -585,11 +585,16 @@ class PlayerService : MediaSessionService() {
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
             val connectionResult = super.onConnect(session, controller)
-            return MediaSession.ConnectionResult.accept(
+            val sessionCommands = if (controller.packageName == packageName) {
                 connectionResult.availableSessionCommands
                     .buildUpon()
                     .addSessionCommands(customCommands)
-                    .build(),
+                    .build()
+            } else {
+                connectionResult.availableSessionCommands
+            }
+            return MediaSession.ConnectionResult.accept(
+                sessionCommands,
                 connectionResult.availablePlayerCommands,
             )
         }
@@ -646,12 +651,14 @@ class PlayerService : MediaSessionService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> = serviceScope.future {
+            if (controller.packageName != packageName) {
+                return@future SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED)
+            }
             val command = CustomCommands.fromSessionCommand(customCommand)
                 ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
 
             when (command) {
                 CustomCommands.SAVE_AUDIOBOOK_PROGRESS -> {
-                    if (controller.packageName != packageName) return@future SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED)
                     mediaSession?.player?.let(::publishLocalAudiobook)
                     saveLocalAudiobookProgress()
                     localProgressSaveJob?.join()
@@ -659,7 +666,6 @@ class PlayerService : MediaSessionService() {
                 }
 
                 CustomCommands.START_AUDIOBOOK -> {
-                    if (controller.packageName != packageName) return@future SessionResult(SessionResult.RESULT_ERROR_PERMISSION_DENIED)
                     val chapterUri = args.getString("chapter_uri")?.let(Uri::parse)
                         ?: return@future SessionResult(SessionError.ERROR_BAD_VALUE)
                     val cover = args.getString("cover_uri")?.let(Uri::parse)
@@ -1195,6 +1201,7 @@ class PlayerService : MediaSessionService() {
                 playerPreferences.requireAudioFocus,
             )
             .setHandleAudioBecomingNoisy(playerPreferences.pauseOnHeadsetDisconnect)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
     }
 

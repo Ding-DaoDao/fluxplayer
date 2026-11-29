@@ -61,16 +61,16 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
         super.onCreate()
         com.fluxplayer.app.core.mcp.McpServerManager.configure({ mcpExecutor.get() }, this)
 
-        C189AuthProvider.initialize(this)
-        registerActivityLifecycleCallbacks(C189SessionKeeper(applicationScope))
-
-        // OpenList 管理器初始化
+        // OpenList 管理器初始化（延迟加载配置与自动启动到后台线程，避免阻塞冷启动主线程）
         openListManager = OpenListManager(this, applicationScope)
         OpenListManagerProvider.init(openListManager)
 
-        // 自动启动 OpenList
-        if (openListManager.getAutoStart()) {
-            OpenListService.start(this)
+        registerActivityLifecycleCallbacks(C189SessionKeeper(applicationScope))
+        applicationScope.launch(Dispatchers.IO) {
+            C189AuthProvider.initialize(this@NextPlayerApplication)
+            if (openListManager.getAutoStart()) {
+                OpenListService.start(this@NextPlayerApplication)
+            }
         }
 
         Thread.setDefaultUncaughtExceptionHandler(GlobalExceptionHandler(applicationContext, CrashActivity::class.java))

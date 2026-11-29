@@ -15,6 +15,7 @@ import java.io.FileOutputStream
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -95,6 +96,7 @@ class ThumbnailExtractor @Inject constructor(
                     if (saveBitmap(bitmap, outputFile)) outputFile.absolutePath else null
                 }
             } catch (e: Exception) {
+                if (e is CancellationException) throw e
                 // 静默失败 — 缩略图不是关键功能
                 null
             } finally {
