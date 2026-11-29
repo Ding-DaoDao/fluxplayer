@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -21,21 +20,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.components.NextSwitch
+import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
 
 val ColorScheme.cardContainer: Color get() = surfaceBright
 
 enum class SettingsCardPosition { SINGLE, FIRST, MIDDLE, LAST }
 
-/** 分组外圆角和内圆角采用 AVBox 的 32／4 dp，组内间距为 2 dp。 */
+/** 分组外圆角和内圆角采用 AVBox 的 32／4 dp 连续曲率，组内间距为 2 dp。 */
 @Composable
 fun SettingsCard(position: SettingsCardPosition, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     val shape = when (position) {
-        SettingsCardPosition.SINGLE -> RoundedCornerShape(32.dp)
-        SettingsCardPosition.FIRST -> RoundedCornerShape(32.dp, 32.dp, 4.dp, 4.dp)
-        SettingsCardPosition.MIDDLE -> RoundedCornerShape(4.dp)
-        SettingsCardPosition.LAST -> RoundedCornerShape(4.dp, 4.dp, 32.dp, 32.dp)
+        SettingsCardPosition.SINGLE -> continuousSegmentedShape(isFirst = true, isLast = true)
+        SettingsCardPosition.FIRST -> continuousSegmentedShape(isFirst = true, isLast = false)
+        SettingsCardPosition.MIDDLE -> continuousSegmentedShape(isFirst = false, isLast = false)
+        SettingsCardPosition.LAST -> continuousSegmentedShape(isFirst = false, isLast = true)
     }
     Surface(modifier.fillMaxWidth(), shape = shape, color = MaterialTheme.colorScheme.cardContainer) { Column(content = content) }
 }
@@ -43,7 +44,15 @@ fun SettingsCard(position: SettingsCardPosition, modifier: Modifier = Modifier, 
 @Composable
 fun SettingsGroup(title: String?, content: @Composable ColumnScope.() -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        title?.let { Text(it, Modifier.padding(start = 16.dp, bottom = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        title?.let {
+            Text(
+                text = it,
+                modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+            )
+        }
         content()
     }
 }

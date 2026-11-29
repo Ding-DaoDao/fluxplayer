@@ -15,6 +15,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -100,6 +101,7 @@ private fun PlayerPreferencesContent(
                     onClick = { onEvent(PlayerPreferencesUiEvent.ShowDialog(PlayerPreferenceDialog.DecoderPriorityDialog)) },
                     isFirstItem = true,
                 )
+                HorizontalDivider()
                 PreferenceSwitch(
                     title = "隧道播放",
                     description = "交给设备硬件协调音视频同步；需设备和媒体支持",
@@ -107,6 +109,7 @@ private fun PlayerPreferencesContent(
                     isChecked = uiState.preferences.tunneledPlayback,
                     onClick = { onEvent(PlayerPreferencesUiEvent.UpdatePreferences { it.copy(tunneledPlayback = !it.tunneledPlayback) }) },
                 )
+                HorizontalDivider()
                 PreferenceSwitch(
                     title = "优先 AAC 音轨",
                     description = "自动选轨时优先 AAC；手动指定的音轨优先",
@@ -114,6 +117,7 @@ private fun PlayerPreferencesContent(
                     isChecked = uiState.preferences.preferAacAudio,
                     onClick = { onEvent(PlayerPreferencesUiEvent.UpdatePreferences { it.copy(preferAacAudio = !it.preferAacAudio) }) },
                 )
+                HorizontalDivider()
                 PreferenceSlider(
                     title = "缓冲时长", description = "最多预缓冲 ${uiState.preferences.bufferDurationSeconds} 秒；受原有 64 MB 内存上限约束，重启应用后生效", icon = NextIcons.Timer,
                     value = uiState.preferences.bufferDurationSeconds.toFloat(), valueRange = 10f..120f, steps = 21, saveOnRelease = true,
@@ -566,7 +570,7 @@ fun SpeedPresetsDialog(
                             text = formatSpeed(speed),
                             style = MaterialTheme.typography.bodyLarge,
                         )
-                        TextButton(
+                        IconButton(
                             onClick = {
                                 if (presets.size > 1) {
                                     presets = presets.filter { abs(it - speed) > 0.001f }
@@ -574,9 +578,14 @@ fun SpeedPresetsDialog(
                             },
                             enabled = presets.size > 1,
                         ) {
-                            Text(
-                                text = stringResource(R.string.delete),
-                                color = if (presets.size > 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f),
+                            Icon(
+                                imageVector = NextIcons.Delete,
+                                contentDescription = stringResource(R.string.delete),
+                                tint = if (presets.size > 1) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                                },
                             )
                         }
                     }

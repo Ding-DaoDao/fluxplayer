@@ -47,7 +47,7 @@ import com.fluxplayer.app.core.ui.theme.FluxTheme
 
 @Composable
 fun ListeningSettingsCard(title: String, subtitle: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(shape = RoundedCornerShape(32.dp), color = FluxTheme.colorScheme.surfaceContainerLow, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = com.fluxplayer.app.core.ui.theme.ContinuousDialog, color = FluxTheme.colorScheme.surfaceBright, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(title, style = FluxTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
             Text(subtitle, style = FluxTheme.typography.bodySmall, color = FluxTheme.colorScheme.onSurfaceVariant)
@@ -86,7 +86,7 @@ internal fun SourceSettingsSheet(
             ) {
                 Surface(
                     shape = RoundedCornerShape(28.dp),
-                    color = FluxTheme.colorScheme.surfaceContainerLow,
+                    color = FluxTheme.colorScheme.surfaceBright,
                     modifier = Modifier.widthIn(max = 600.dp).fillMaxWidth().fillMaxHeight(0.9f),
                 ) {
                     Column {

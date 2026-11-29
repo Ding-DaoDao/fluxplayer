@@ -7,9 +7,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -20,11 +21,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.fluxplayer.app.core.ui.R
+import com.fluxplayer.app.core.ui.avbox.AppInfoHeaderCard
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
+import com.fluxplayer.app.core.ui.components.MediaIconBadge
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
 
 @Composable
 fun SettingsScreen(
@@ -42,19 +47,29 @@ fun SettingsScreen(
                 R.string.settings_group_interface to listOf(SettingRow.APPEARANCE, SettingRow.MEDIA_LIBRARY),
                 R.string.settings_group_playback to listOf(SettingRow.PLAYER, SettingRow.GESTURES, SettingRow.AUDIO, SettingRow.SUBTITLE),
                 R.string.settings_group_content to listOf(SettingRow.AUDIOBOOK, SettingRow.WEBDAV, SettingRow.OPENLIST),
-                R.string.settings_group_data to listOf(SettingRow.GENERAL, SettingRow.ABOUT),
+                R.string.settings_group_data to listOf(SettingRow.STORAGE, SettingRow.BACKUP, SettingRow.GENERAL, SettingRow.ABOUT),
             )
         }
         Column(
-            Modifier.fillMaxSize().padding(innerPadding).verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp).padding(top = 12.dp, bottom = 32.dp),
-            verticalArrangement = Arrangement.spacedBy(28.dp),
+            Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(top = 12.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            com.fluxplayer.app.core.ui.avbox.AppInfoHeaderCard(version)
+            AppInfoHeaderCard(version)
             SettingsDestination(SettingRow.MCP, first = true, last = true) { onItemClick(Setting.MCP) }
             groups.forEach { (label, rows) ->
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(label), Modifier.padding(start = 16.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(label),
+                        modifier = Modifier.padding(start = 12.dp),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         rows.forEachIndexed { index, row ->
                             SettingsDestination(row, index == 0, index == rows.lastIndex) { onItemClick(row.setting) }
@@ -72,24 +87,38 @@ private fun SettingsDestination(row: SettingRow, first: Boolean, last: Boolean, 
     Surface(
         onClick = onClick,
         color = MaterialTheme.colorScheme.surfaceBright,
-        shape = RoundedCornerShape(
-            topStart = if (first) 32.dp else 4.dp,
-            topEnd = if (first) 32.dp else 4.dp,
-            bottomStart = if (last) 32.dp else 4.dp,
-            bottomEnd = if (last) 32.dp else 4.dp,
-        ),
+        shape = continuousSegmentedShape(isFirst = first, isLast = last),
     ) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp),
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 64.dp)
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            com.fluxplayer.app.core.ui.components.MediaIconBadge(row.icon)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                Text(stringResource(row.titleResId), style = MaterialTheme.typography.titleMedium)
-                Text(stringResource(row.descriptionResId), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            MediaIconBadge(row.icon)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = stringResource(row.titleResId),
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = stringResource(row.descriptionResId),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
-            Text("›", fontSize = 28.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(
+                imageVector = NextIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+            )
         }
     }
 }
@@ -105,6 +134,8 @@ enum class Setting {
     SUBTITLE,
     WEBDAV,
     OPENLIST,
+    STORAGE,
+    BACKUP,
     GENERAL,
     ABOUT,
 }
@@ -154,7 +185,7 @@ private enum class SettingRow(
     AUDIOBOOK(
         titleResId = R.string.audiobook_settings,
         descriptionResId = R.string.audiobook_settings_description,
-        icon = NextIcons.Audio,
+        icon = NextIcons.Headset,
         setting = Setting.AUDIOBOOK,
     ),
     SUBTITLE(
@@ -166,7 +197,7 @@ private enum class SettingRow(
     WEBDAV(
         titleResId = R.string.webdav_settings,
         descriptionResId = R.string.webdav_settings_description,
-        icon = NextIcons.Link,
+        icon = NextIcons.Dns,
         setting = Setting.WEBDAV,
     ),
     OPENLIST(
@@ -174,6 +205,18 @@ private enum class SettingRow(
         descriptionResId = R.string.openlist_settings_description,
         icon = NextIcons.Settings,
         setting = Setting.OPENLIST,
+    ),
+    STORAGE(
+        titleResId = R.string.storage_management,
+        descriptionResId = R.string.storage_management_description,
+        icon = NextIcons.Storage,
+        setting = Setting.STORAGE,
+    ),
+    BACKUP(
+        titleResId = R.string.backup_and_restore,
+        descriptionResId = R.string.backup_and_restore_description,
+        icon = NextIcons.Backup,
+        setting = Setting.BACKUP,
     ),
     GENERAL(
         titleResId = R.string.general_name,

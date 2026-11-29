@@ -96,6 +96,7 @@ private fun GeneralPreferencesContent(
                     },
                     isFirstItem = true,
                 )
+                HorizontalDivider()
                 PreferenceSwitch(
                     title = stringResource(R.string.general_merge_history),
                     description = stringResource(R.string.general_merge_history_hint),
@@ -103,6 +104,7 @@ private fun GeneralPreferencesContent(
                     isChecked = p.historyMergeEnabled,
                     onClick = { onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(historyMergeEnabled = !it.historyMergeEnabled) }) },
                 )
+                HorizontalDivider()
                 PreferenceSwitch(
                     title = stringResource(R.string.general_incognito),
                     description = stringResource(R.string.general_incognito_hint),
@@ -110,6 +112,7 @@ private fun GeneralPreferencesContent(
                     isChecked = p.videoIncognito,
                     onClick = { onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(videoIncognito = !it.videoIncognito) }) },
                 )
+                HorizontalDivider()
                 PreferenceSlider(
                     title = stringResource(R.string.general_history_limit),
                     description = stringResource(R.string.general_history_limit_hint, p.historyLimit),
@@ -120,6 +123,7 @@ private fun GeneralPreferencesContent(
                     saveOnRelease = true,
                     onValueChange = { value -> onEvent(GeneralPreferencesUiEvent.UpdatePreferences { it.copy(historyLimit = value.roundToInt().coerceIn(50, 1000)) }) },
                 )
+                HorizontalDivider()
                 PreferenceSlider(
                     title = stringResource(R.string.general_grid_columns), description = if (p.mediaGridColumns == 0) stringResource(R.string.general_grid_auto) else stringResource(R.string.general_grid_columns_hint, p.mediaGridColumns), icon = NextIcons.Folder,
                     value = p.mediaGridColumns.toFloat(), valueRange = 0f..6f, steps = 5, saveOnRelease = true,
@@ -129,18 +133,11 @@ private fun GeneralPreferencesContent(
             ListSectionTitle(text = stringResource(id = R.string.user_data))
             Column {
                 ClickablePreferenceItem(
-                    title = stringResource(R.string.backup_and_restore),
-                    description = stringResource(R.string.backup_and_restore_description),
-                    icon = NextIcons.Update,
-                    onClick = onBackupClick,
-                    isFirstItem = true,
-                )
-                HorizontalDivider()
-                ClickablePreferenceItem(
                     title = stringResource(R.string.delete_thumbnail_cache),
                     description = stringResource(R.string.delete_thumbnail_cache_description),
                     icon = NextIcons.DeleteSweep,
                     onClick = { onEvent(GeneralPreferencesUiEvent.ShowDialog(GeneralPreferencesDialog.ClearThumbnailCacheDialog)) },
+                    isFirstItem = true,
                 )
                 HorizontalDivider()
                 ClickablePreferenceItem(

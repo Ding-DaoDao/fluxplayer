@@ -17,6 +17,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -75,7 +76,7 @@ fun TingshuConfigContent(modifier: Modifier = Modifier, viewModel: TingshuViewMo
         }
         packages.forEach { pkg ->
             val entries = pkg.sources
-            Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(32.dp), colors = CardDefaults.cardColors(containerColor = FluxTheme.colorScheme.surfaceContainerLow)) {
+            Card(Modifier.fillMaxWidth(), shape = com.fluxplayer.app.core.ui.theme.ContinuousDialog, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright)) {
                 Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Surface(shape = RoundedCornerShape(14.dp), color = FluxTheme.colorScheme.primaryContainer) {
                         Icon(NextIcons.Headset, null, Modifier.padding(12.dp).size(24.dp), tint = FluxTheme.colorScheme.onPrimaryContainer)
@@ -93,7 +94,7 @@ fun TingshuConfigContent(modifier: Modifier = Modifier, viewModel: TingshuViewMo
                         headlineContent = { Text(source.name, style = FluxTheme.typography.bodyLarge) },
                         supportingContent = { Text(if (pkg.enabled) "账号、目录与偏好" else "已停用，启用源包后可配置", style = FluxTheme.typography.bodySmall) },
                         trailingContent = { if (pkg.enabled) Icon(NextIcons.Settings, "配置", tint = FluxTheme.colorScheme.onSurfaceVariant) },
-                        colors = ListItemDefaults.colors(containerColor = FluxTheme.colorScheme.surfaceContainerLow),
+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceBright),
                         modifier = Modifier.clickable(enabled = pkg.enabled && pkg.error == null && !state.loading) { configuringSource = source }.padding(horizontal = 4.dp),
                     )
                 }

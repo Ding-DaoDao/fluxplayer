@@ -11,13 +11,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -33,14 +29,16 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.kyant.capsule.ContinuousRoundedRectangle
 
-private val HeaderCardShape = RoundedCornerShape(32.dp)
+private val HeaderCardShape = ContinuousRoundedRectangle(32.dp)
 
-private val VersionPillShape = RoundedCornerShape(24.dp)
+private val VersionPillShape = ContinuousRoundedRectangle(24.dp)
 
-private val AppBadgeSize = 76.dp
+private val AppBadgeSize = 72.dp
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+private val AppBadgeShape = ContinuousRoundedRectangle(20.dp)
+
 @Composable
 fun AppInfoHeaderCard(versionName: String) {
     val scheme = MaterialTheme.colorScheme
@@ -64,7 +62,7 @@ fun AppInfoHeaderCard(versionName: String) {
             Box(
                 modifier = Modifier
                     .size(AppBadgeSize)
-                    .clip(MaterialShapes.Cookie12Sided.toShape())
+                    .clip(AppBadgeShape)
                     .background(scheme.surfaceBright),
                 contentAlignment = Alignment.Center,
             ) {

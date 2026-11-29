@@ -4,7 +4,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CornerBasedShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.ListItemColors
 import androidx.compose.material3.ListItemDefaults
@@ -17,8 +16,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
+import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -28,7 +29,7 @@ fun NextSegmentedListItem(
     enabled: Boolean = true,
     isFirstItem: Boolean = false,
     isLastItem: Boolean = false,
-    contentPadding: PaddingValues = PaddingValues(16.dp),
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     colors: ListItemColors = ListItemDefaults.segmentedColors(
         containerColor = if (LocalMediaShell.current) MaterialTheme.colorScheme.surfaceBright else MaterialTheme.colorScheme.surfaceContainerLow,
         selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
@@ -56,12 +57,7 @@ fun NextSegmentedListItem(
             val defaultBaseShape = shapes.shape
             if (mediaShell) {
                 shapes.copy(
-                    shape = RoundedCornerShape(
-                        topStart = if (isFirstItem) 32.dp else 4.dp,
-                        topEnd = if (isFirstItem) 32.dp else 4.dp,
-                        bottomStart = if (isLastItem) 32.dp else 4.dp,
-                        bottomEnd = if (isLastItem) 32.dp else 4.dp,
-                    ),
+                    shape = continuousSegmentedShape(isFirst = isFirstItem, isLast = isLastItem),
                 )
             } else if (defaultBaseShape is CornerBasedShape) {
                 shapes.copy(
@@ -92,16 +88,17 @@ fun ListSectionTitle(
     modifier: Modifier = Modifier,
     text: String,
     contentPadding: PaddingValues = PaddingValues(
-        start = 16.dp,
-        top = 28.dp,
+        start = 12.dp,
+        top = 20.dp,
         bottom = 8.dp,
     ),
-    color: Color = if (LocalMediaShell.current) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+    color: Color = MaterialTheme.colorScheme.primary,
 ) {
     Text(
         text = text,
         modifier = modifier.padding(contentPadding),
         color = color,
-        style = if (LocalMediaShell.current) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+        style = MaterialTheme.typography.labelLarge,
+        fontWeight = FontWeight.SemiBold,
     )
 }

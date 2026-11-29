@@ -1,6 +1,6 @@
 package com.fluxplayer.app.settings.screens.webdav
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,23 +12,31 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -37,14 +45,17 @@ import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.CancelButton
 import com.fluxplayer.app.core.ui.components.ClickablePreferenceItem
-import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.components.ListSectionTitle
-import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
-import com.fluxplayer.app.core.ui.components.NextDialog
-import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.components.MediaGroupSpacer as HorizontalDivider
+import com.fluxplayer.app.core.ui.components.MediaIconBadge
+import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
+import com.fluxplayer.app.core.ui.components.NextDialog
+import com.fluxplayer.app.core.ui.components.NextSwitch
+import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.ContinuousDialog
+import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
 
 @Composable
 fun WebDavSettingsScreen(
@@ -107,7 +118,10 @@ fun WebDavSettingsScreen(
                 )
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.deleteServer(server) }) {
+                TextButton(
+                    onClick = { viewModel.deleteServer(server) },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
                     Text(text = stringResource(R.string.delete))
                 }
             },
@@ -115,7 +129,7 @@ fun WebDavSettingsScreen(
             content = {
                 Text(
                     text = stringResource(R.string.delete_server_named, server.name),
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.bodyMedium,
                 )
             },
         )
@@ -146,12 +160,26 @@ private fun WebDavSettingsContent(
             ListSectionTitle(text = stringResource(R.string.server_list))
 
             if (uiState.servers.isEmpty()) {
-                Text(
-                    text = stringResource(R.string.no_servers_hint),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 16.dp),
-                )
+                Surface(
+                    shape = ContinuousDialog,
+                    color = MaterialTheme.colorScheme.surfaceBright,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 24.dp, vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        MediaIconBadge(NextIcons.Dns, modifier = Modifier.size(48.dp))
+                        Text(
+                            text = stringResource(R.string.no_servers_hint),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             } else {
                 Column {
                     uiState.servers.forEachIndexed { index, server ->
@@ -175,7 +203,8 @@ private fun WebDavSettingsContent(
 
             ClickablePreferenceItem(
                 title = stringResource(R.string.add_server),
-                icon = NextIcons.FileOpen,
+                description = stringResource(R.string.add_webdav_server),
+                icon = NextIcons.Add,
                 onClick = onAddClick,
                 isFirstItem = true,
                 isLastItem = true,
@@ -196,22 +225,28 @@ private fun ServerCard(
     isFirstItem: Boolean,
     isLastItem: Boolean,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onEdit),
+    Surface(
+        onClick = onEdit,
+        color = MaterialTheme.colorScheme.surfaceBright,
+        shape = continuousSegmentedShape(isFirst = isFirstItem, isLast = isLastItem),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            MediaIconBadge(NextIcons.Dns, enabled = isActive)
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
                 Text(
                     text = server.name,
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -223,25 +258,40 @@ private fun ServerCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Switch(
-                checked = isActive,
-                onCheckedChange = { onActivate() },
-            )
-            if (!isActive) {
-                IconButton(onClick = onDelete) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                IconButton(
+                    onClick = onEdit,
+                    modifier = Modifier.size(36.dp),
+                ) {
                     Icon(
-                        imageVector = NextIcons.Delete,
-                        contentDescription = stringResource(R.string.delete),
-                        tint = MaterialTheme.colorScheme.error,
+                        imageVector = NextIcons.Edit,
+                        contentDescription = stringResource(R.string.edit),
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                if (!isActive) {
+                    IconButton(
+                        onClick = onDelete,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = NextIcons.Delete,
+                            contentDescription = stringResource(R.string.delete),
+                            modifier = Modifier.size(20.dp),
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+                NextSwitch(
+                    checked = isActive,
+                    onCheckedChange = { onActivate() },
+                )
             }
-        }
-        if (!isLastItem) {
-            HorizontalDivider(
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
         }
     }
 }
@@ -261,13 +311,24 @@ internal fun ServerEditDialog(
     testResult: String?,
 ) {
     val maximumFormHeight = LocalConfiguration.current.screenHeightDp.dp * 0.6f
+    var passwordVisible by remember { mutableStateOf(false) }
+
     NextDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text(text = title, modifier = Modifier.fillMaxWidth())
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                modifier = Modifier.fillMaxWidth(),
+            )
         },
         content = {
-            Column(Modifier.heightIn(max = maximumFormHeight).verticalScroll(rememberScrollState())) {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = maximumFormHeight)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 OutlinedTextField(
                     value = server.name,
                     onValueChange = onNameChange,
@@ -276,7 +337,6 @@ internal fun ServerEditDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = server.url,
                     onValueChange = onUrlChange,
@@ -285,7 +345,6 @@ internal fun ServerEditDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = server.username,
                     onValueChange = onUsernameChange,
@@ -293,24 +352,32 @@ internal fun ServerEditDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = server.password,
                     onValueChange = onPasswordChange,
                     label = { Text(stringResource(R.string.webdav_field_password)) },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                imageVector = if (passwordVisible) NextIcons.VisibilityOff else NextIcons.Visibility,
+                                contentDescription = stringResource(
+                                    if (passwordVisible) R.string.webdav_hide_password else R.string.webdav_show_password,
+                                ),
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Spacer(modifier = Modifier.height(12.dp))
 
-                // 测试连接按钮
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(
+                // 测试连接按钮与状态反馈
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(
                         onClick = onTest,
                         enabled = !isTesting && server.url.isNotBlank(),
+                        shape = RoundedCornerShape(14.dp),
                     ) {
                         if (isTesting) {
                             MediaLoadingIndicator(
@@ -322,25 +389,43 @@ internal fun ServerEditDialog(
                         Text(stringResource(R.string.test_connection))
                     }
                     testResult?.let { result ->
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (result == "ok") stringResource(R.string.webdav_connection_ok) else stringResource(R.string.webdav_connection_failed, result),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (result == "ok") {
-                                MaterialTheme.colorScheme.primary
+                        val isOk = result == "ok"
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isOk) {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
                             } else {
-                                MaterialTheme.colorScheme.error
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
                             },
-                        )
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                text = if (isOk) {
+                                    stringResource(R.string.webdav_connection_ok)
+                                } else {
+                                    stringResource(R.string.webdav_connection_failed, result)
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isOk) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onErrorContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                 }
             }
         },
         confirmButton = {
-            DoneButton(
+            Button(
                 enabled = server.name.isNotBlank() && server.url.isNotBlank(),
                 onClick = onSave,
-            )
+                shape = RoundedCornerShape(14.dp),
+            ) {
+                Text(text = stringResource(R.string.save))
+            }
         },
         dismissButton = { CancelButton(onClick = onDismiss) },
     )

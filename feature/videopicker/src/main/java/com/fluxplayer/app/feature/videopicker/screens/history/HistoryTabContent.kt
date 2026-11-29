@@ -17,9 +17,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,13 +36,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.min
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -47,12 +53,13 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.fluxplayer.app.core.model.PlaybackHistory
 import com.fluxplayer.app.core.model.VideoSource
-import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.components.FluxText
 import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.ContinuousCard
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
 /** 云盘 Source → BrowseTabs provider ID 映射 */
@@ -84,19 +91,38 @@ private fun extractParentDirFromUri(uriString: String, providerId: String): Stri
     return "/" + segments.dropLast(1).joinToString("/")
 }
 
-private val cloudSources = setOf(
-    VideoSource.ALIYUN,
-    VideoSource.PAN123,
-    VideoSource.QUARK,
-    VideoSource.UC,
-    VideoSource.CLOUD189,
-    VideoSource.YUN139,
-    VideoSource.GUANGYA,
-    VideoSource.PAN115,
-    VideoSource.XUNLEI,
-    VideoSource.WEBDAV,
-    VideoSource.OPENLIST,
-)
+private enum class HistoryTimeBucket(val label: String) {
+    TODAY("今天"),
+    YESTERDAY("昨天"),
+    THIS_WEEK("近 7 天"),
+    EARLIER("更早"),
+}
+
+private fun groupHistoryByTime(items: List<PlaybackHistory>): List<Pair<HistoryTimeBucket, List<PlaybackHistory>>> {
+    val cal = Calendar.getInstance().apply {
+        set(Calendar.HOUR_OF_DAY, 0)
+        set(Calendar.MINUTE, 0)
+        set(Calendar.SECOND, 0)
+        set(Calendar.MILLISECOND, 0)
+    }
+    val todayStart = cal.timeInMillis
+    val yesterdayStart = todayStart - TimeUnit.DAYS.toMillis(1)
+    val weekStart = todayStart - TimeUnit.DAYS.toMillis(6)
+
+    val grouped = linkedMapOf<HistoryTimeBucket, MutableList<PlaybackHistory>>()
+    items.forEach { item ->
+        val bucket = when {
+            item.lastPlayedTime >= todayStart -> HistoryTimeBucket.TODAY
+            item.lastPlayedTime >= yesterdayStart -> HistoryTimeBucket.YESTERDAY
+            item.lastPlayedTime >= weekStart -> HistoryTimeBucket.THIS_WEEK
+            else -> HistoryTimeBucket.EARLIER
+        }
+        grouped.getOrPut(bucket) { mutableListOf() }.add(item)
+    }
+    return HistoryTimeBucket.entries.mapNotNull { bucket ->
+        grouped[bucket]?.let { bucket to it }
+    }
+}
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -129,88 +155,102 @@ fun HistoryTabContent(
                 description = "播放过的视频会显示在这里，方便继续观看。",
             )
         } else {
+            val sections = remember(uiState.historyList) { groupHistoryByTime(uiState.historyList) }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp + LocalMediaScrollBottomPadding.current),
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp + LocalMediaScrollBottomPadding.current),
             ) {
-                // 一键清除按钮
-                item {
+                // 顶部计数与清空操作栏
+                item(key = "history_header") {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.End,
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
+                        Text(
+                            text = "共 ${uiState.historyList.size} 条播放记录",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                         TextButton(
                             onClick = { showClearDialog = true },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         ) {
-                            FluxIcon(
-                                imageVector = NextIcons.Delete,
+                            Icon(
+                                imageVector = NextIcons.DeleteSweep,
                                 contentDescription = null,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
-                            FluxText("清除全部")
+                            Text(text = "清空全部", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
-                itemsIndexed(
-                    items = uiState.historyList,
-                    key = { _, item -> item.uriString },
-                ) { _, historyItem ->
-                    HistoryCard(
-                        history = historyItem,
-                        onClick = historyClick@ {
-                            // 解析 parentPath：新格式 "fileId|label"，旧格式为纯 label（无 "|"）
-                            val hasParentFileId = historyItem.parentPath?.contains("|") == true
-                            val parentFileId: String?
-                            val displayLabel: String?
-                            if (hasParentFileId) {
-                                val parts = historyItem.parentPath!!.split("|", limit = 2)
-                                parentFileId = parts[0].takeIf { it.isNotBlank() }
-                                displayLabel = parts.getOrNull(1)
-                            } else {
-                                parentFileId = null
-                                displayLabel = historyItem.parentPath
-                            }
 
-                            val providerId = cloudSourceToProvider(historyItem.source)
-                            if (providerId in setOf("guangya", "pan115", "xunlei") && !com.fluxplayer.app.core.common.CloudAccountIdentity.isCurrentCloudUri(historyItem.uriString)) {
-                                // 其他账号的历史直接按原 URI 播放，不能把目录 ID 交给当前账号。
-                                onPlayVideo(Uri.parse(historyItem.uriString), null)
-                                return@historyClick
-                            }
-                            if (providerId != null) {
-                                if (parentFileId != null) {
-                                    // 云盘播放记录（新格式）→ 跳转到所在目录
-                                    onNavigateToCloudDir(providerId, parentFileId, displayLabel ?: "目录")
+                sections.forEach { (bucket, bucketItems) ->
+                    item(key = "section_${bucket.name}") {
+                        Text(
+                            text = bucket.label,
+                            modifier = Modifier.padding(start = 6.dp, top = 6.dp, bottom = 2.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                    items(
+                        items = bucketItems,
+                        key = { item -> item.uriString },
+                    ) { historyItem ->
+                        HistoryCard(
+                            history = historyItem,
+                            onClick = historyClick@ {
+                                val hasParentFileId = historyItem.parentPath?.contains("|") == true
+                                val parentFileId: String?
+                                val displayLabel: String?
+                                if (hasParentFileId) {
+                                    val parts = historyItem.parentPath!!.split("|", limit = 2)
+                                    parentFileId = parts[0].takeIf { it.isNotBlank() }
+                                    displayLabel = parts.getOrNull(1)
                                 } else {
-                                    // 旧格式/无缓存记录 → 从 URI 提取父目录路径再跳转
-                                    val dirPath = extractParentDirFromUri(historyItem.uriString, providerId)
-                                    if (dirPath != null) {
-                                        onNavigateToCloudDir(providerId, dirPath, displayLabel ?: "目录")
-                                    } else {
-                                        // 无法提取路径，fallback 直接播放
-                                        val uri = historyItem.originalUriString?.let { Uri.parse(it) }
-                                            ?: Uri.parse(historyItem.uriString)
-                                        onPlayVideo(uri, null)
-                                    }
+                                    parentFileId = null
+                                    displayLabel = historyItem.parentPath
                                 }
-                            } else {
-                                // 本地/其他 → 直接播放
-                                val uri = historyItem.originalUriString?.let { Uri.parse(it) }
-                                    ?: Uri.parse(historyItem.uriString)
-                                onPlayVideo(uri, null)
-                            }
-                        },
-                        onLongClick = {
-                            itemToDelete = historyItem
-                        },
 
-                    )
+                                val providerId = cloudSourceToProvider(historyItem.source)
+                                if (providerId in setOf("guangya", "pan115", "xunlei") && !com.fluxplayer.app.core.common.CloudAccountIdentity.isCurrentCloudUri(historyItem.uriString)) {
+                                    onPlayVideo(Uri.parse(historyItem.uriString), null)
+                                    return@historyClick
+                                }
+                                if (providerId != null) {
+                                    if (parentFileId != null) {
+                                        onNavigateToCloudDir(providerId, parentFileId, displayLabel ?: "目录")
+                                    } else {
+                                        val dirPath = extractParentDirFromUri(historyItem.uriString, providerId)
+                                        if (dirPath != null) {
+                                            onNavigateToCloudDir(providerId, dirPath, displayLabel ?: "目录")
+                                        } else {
+                                            val uri = historyItem.originalUriString?.let { Uri.parse(it) }
+                                                ?: Uri.parse(historyItem.uriString)
+                                            onPlayVideo(uri, null)
+                                        }
+                                    }
+                                } else {
+                                    val uri = historyItem.originalUriString?.let { Uri.parse(it) }
+                                        ?: Uri.parse(historyItem.uriString)
+                                    onPlayVideo(uri, null)
+                                }
+                            },
+                            onDeleteClick = { itemToDelete = historyItem },
+                        )
+                    }
                 }
             }
         }
@@ -222,10 +262,13 @@ fun HistoryTabContent(
             title = { FluxText("清除全部历史") },
             content = { FluxText("确定清除所有播放记录吗？此操作不可恢复。") },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.clearAll()
-                    showClearDialog = false
-                }) {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAll()
+                        showClearDialog = false
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
                     FluxText("清除")
                 }
             },
@@ -243,10 +286,13 @@ fun HistoryTabContent(
             title = { FluxText("删除历史记录") },
             content = { FluxText("确定删除「${item.title}」的播放记录吗？") },
             confirmButton = {
-                TextButton(onClick = {
-                    viewModel.deleteItem(item.uriString)
-                    itemToDelete = null
-                }) {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteItem(item.uriString)
+                        itemToDelete = null
+                    },
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                ) {
                     FluxText("删除")
                 }
             },
@@ -259,67 +305,103 @@ fun HistoryTabContent(
     }
 }
 
-/** 历史记录采用完整卡片布局，进度跨整张卡片，避免挤在缩略图旁边。 */
+/** 紧凑横向历史卡片：缩略图集成进度条与时长角标，右侧聚焦标题、目录与时间。 */
 @Composable
-private fun HistoryCard(history: PlaybackHistory, onClick: () -> Unit, onLongClick: () -> Unit) {
+private fun HistoryCard(
+    history: PlaybackHistory,
+    onClick: () -> Unit,
+    onDeleteClick: () -> Unit,
+) {
     val colors = MaterialTheme.colorScheme
+    val cardShape = ContinuousCard
+    val folderLabel = remember(history.parentPath) {
+        history.parentPath
+            ?.substringAfter('|', history.parentPath.orEmpty())
+            ?.substringAfterLast('/')
+            ?.substringBefore('|')
+            .orEmpty()
+    }
+    val metaLine = remember(folderLabel, history.lastPlayedTime) {
+        listOfNotNull(
+            folderLabel.takeIf { it.isNotBlank() },
+            formatRelativeTime(history.lastPlayedTime),
+        ).joinToString(" · ")
+    }
+
     Surface(
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(28.dp))
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick),
-        shape = RoundedCornerShape(28.dp),
-        color = colors.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .combinedClickable(onClick = onClick, onLongClick = onDeleteClick),
+        shape = cardShape,
+        color = colors.surfaceBright,
     ) {
-        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                HistoryThumbnail(history.thumbnailPath, history.source)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(sourceLabel(history.source), style = MaterialTheme.typography.labelMedium, color = colors.primary)
-                    Text(history.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            HistoryThumbnail(
+                thumbnailPath = history.thumbnailPath,
+                source = history.source,
+                playbackPosition = history.playbackPosition,
+                duration = history.duration,
+                playedPercentage = history.playedPercentage,
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = history.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    color = colors.onSurface,
+                )
+
+                Text(
+                    text = metaLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    val progressText = if (history.duration > 0) {
+                        "已看 ${(history.playedPercentage * 100).toInt().coerceIn(0, 100)}%"
+                    } else {
+                        "已看 ${formatPlaybackPosition(history.playbackPosition)}"
+                    }
                     Text(
-                        stringResource(R.string.last_playback_position, formatPlaybackPosition(history.playbackPosition)),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-            }
-            if (history.duration > 0) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    PlaybackProgressBar(history.playedPercentage, Modifier.weight(1f))
-                    Text(
-                        stringResource(R.string.playback_progress_percent, (history.playedPercentage * 100).toInt()),
-                        style = MaterialTheme.typography.labelMedium,
+                        text = progressText,
+                        style = MaterialTheme.typography.labelSmall,
                         color = colors.primary,
+                        fontWeight = FontWeight.Medium,
                     )
+                    IconButton(
+                        onClick = onDeleteClick,
+                        modifier = Modifier.size(28.dp),
+                    ) {
+                        Icon(
+                            imageVector = NextIcons.Delete,
+                            contentDescription = "删除",
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                        )
+                    }
                 }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                val path = history.parentPath?.substringAfter('|', history.parentPath.orEmpty())
-                    ?.substringAfterLast('/')?.substringBefore('|').orEmpty()
-                Text(path, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                Text(formatRelativeTime(history.lastPlayedTime), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
             }
         }
-    }
-}
-
-@Composable
-private fun PlaybackProgressBar(
-    percentage: Float,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(3.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(percentage.coerceIn(0f, 1f))
-                .height(6.dp)
-                .background(MaterialTheme.colorScheme.primary),
-        )
     }
 }
 
@@ -341,24 +423,6 @@ private fun sourceIcon(source: VideoSource) = when (source) {
     VideoSource.OTHER -> NextIcons.Play
 }
 
-@Composable
-private fun sourceColor(source: VideoSource) = when (source) {
-    VideoSource.LOCAL -> MaterialTheme.colorScheme.primary
-    VideoSource.WEBDAV -> MaterialTheme.colorScheme.tertiary
-    VideoSource.OPENLIST -> MaterialTheme.colorScheme.secondary
-    VideoSource.ALIYUN,
-    VideoSource.PAN123,
-    VideoSource.QUARK,
-    VideoSource.UC,
-    VideoSource.CLOUD189,
-    VideoSource.YUN139,
-    VideoSource.GUANGYA,
-    VideoSource.PAN115,
-    VideoSource.XUNLEI,
-    -> MaterialTheme.colorScheme.primaryContainer
-    VideoSource.OTHER -> MaterialTheme.colorScheme.onSurfaceVariant
-}
-
 private fun sourceLabel(source: VideoSource) = when (source) {
     VideoSource.LOCAL -> "本地"
     VideoSource.WEBDAV -> "WebDAV"
@@ -370,7 +434,7 @@ private fun sourceLabel(source: VideoSource) = when (source) {
     VideoSource.CLOUD189 -> "天翼云盘"
     VideoSource.YUN139 -> "移动云盘"
     VideoSource.GUANGYA -> "光鸭云盘"
-    VideoSource.PAN115 -> "115 网盘"
+    VideoSource.PAN115 -> "115网盘"
     VideoSource.XUNLEI -> "迅雷网盘"
     VideoSource.OTHER -> "其他"
 }
@@ -385,26 +449,13 @@ private fun formatPlaybackPosition(position: Long): String {
 
 private fun formatRelativeTime(timestamp: Long): String {
     val now = System.currentTimeMillis()
-    val diff = now - timestamp
+    val diff = (now - timestamp).coerceAtLeast(0L)
 
     return when {
         diff < TimeUnit.MINUTES.toMillis(1) -> "刚刚"
-        diff < TimeUnit.HOURS.toMillis(1) -> {
-            val minutes = TimeUnit.MILLISECONDS.toMinutes(diff)
-            "${minutes}分钟前"
-        }
-        diff < TimeUnit.DAYS.toMillis(1) -> {
-            val hours = TimeUnit.MILLISECONDS.toHours(diff)
-            "${hours}小时前"
-        }
-        diff < TimeUnit.DAYS.toMillis(7) -> {
-            val days = TimeUnit.MILLISECONDS.toDays(diff)
-            "${days}天前"
-        }
-        else -> {
-            val days = TimeUnit.MILLISECONDS.toDays(diff)
-            "${days}天前"
-        }
+        diff < TimeUnit.HOURS.toMillis(1) -> "${TimeUnit.MILLISECONDS.toMinutes(diff)}分钟前"
+        diff < TimeUnit.DAYS.toMillis(1) -> "${TimeUnit.MILLISECONDS.toHours(diff)}小时前"
+        else -> "${TimeUnit.MILLISECONDS.toDays(diff)}天前"
     }
 }
 
@@ -412,23 +463,27 @@ private fun formatRelativeTime(timestamp: Long): String {
 private fun HistoryThumbnail(
     thumbnailPath: String?,
     source: VideoSource,
+    playbackPosition: Long,
+    duration: Long,
+    playedPercentage: Float,
 ) {
     val context = LocalContext.current
+    val thumbShape = remember { RoundedCornerShape(12.dp) }
     Box(
         modifier = Modifier
-            .width(min(112.dp, LocalConfiguration.current.screenWidthDp.dp * 0.28f))
-            .clip(MaterialTheme.shapes.small)
-            .background(MaterialTheme.colorScheme.surfaceColorAtElevation(1.dp))
-            .aspectRatio(16f / 10f),
+            .width(min(132.dp, LocalConfiguration.current.screenWidthDp.dp * 0.34f))
+            .aspectRatio(16f / 9f)
+            .clip(thumbShape)
+            .background(MaterialTheme.colorScheme.surfaceColorAtElevation(2.dp)),
     ) {
         // 图标常驻底层，缩略图加载成功时覆盖
         FluxIcon(
             imageVector = sourceIcon(source),
             contentDescription = source.name,
-            tint = MaterialTheme.colorScheme.surfaceColorAtElevation(100.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxSize(0.5f),
+                .size(28.dp),
         )
         if (thumbnailPath != null) {
             val request = remember(context, thumbnailPath) {
@@ -443,6 +498,77 @@ private fun HistoryThumbnail(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
             )
+        }
+
+        // 底部暗角渐变，保证时长角标与进度条在亮色画面下也清晰可读
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.62f)),
+                    ),
+                ),
+        )
+
+        // 左上角来源标签
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(5.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.56f))
+                .padding(horizontal = 5.dp, vertical = 2.dp),
+        ) {
+            Text(
+                text = sourceLabel(source),
+                color = Color.White,
+                fontSize = 9.sp,
+                lineHeight = 11.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
+
+        // 右下角时间进度角标
+        val timeBadge = if (duration > 0) {
+            "${formatPlaybackPosition(playbackPosition)} / ${formatPlaybackPosition(duration)}"
+        } else {
+            formatPlaybackPosition(playbackPosition)
+        }
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(start = 6.dp, end = 6.dp, bottom = if (duration > 0) 6.dp else 4.dp)
+                .clip(RoundedCornerShape(5.dp))
+                .background(Color.Black.copy(alpha = 0.62f))
+                .padding(horizontal = 5.dp, vertical = 1.dp),
+        ) {
+            Text(
+                text = timeBadge,
+                color = Color.White,
+                fontSize = 9.sp,
+                lineHeight = 11.sp,
+            )
+        }
+
+        // 贴底集成进度条
+        if (duration > 0) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(Color.White.copy(alpha = 0.28f)),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(playedPercentage.coerceIn(0f, 1f))
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+            }
         }
     }
 }

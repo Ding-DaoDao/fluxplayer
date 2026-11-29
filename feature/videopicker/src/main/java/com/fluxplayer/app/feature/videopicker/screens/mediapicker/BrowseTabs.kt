@@ -194,7 +194,7 @@ fun BrowseTabs(
                                 .fillMaxWidth()
                                 .longPressDraggableHandle(),
                             shape = RoundedCornerShape(28.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright),
                             elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                         ) {
                             Row(

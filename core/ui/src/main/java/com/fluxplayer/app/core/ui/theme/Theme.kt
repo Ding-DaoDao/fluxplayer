@@ -1,10 +1,13 @@
 package com.fluxplayer.app.core.ui.theme
 
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.MaterialExpressiveTheme
 import androidx.compose.material3.MotionScheme
+import androidx.compose.material3.RippleConfiguration
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.runtime.Composable
@@ -93,6 +96,7 @@ private fun resolveColorScheme(
     }
 }
 
+@Suppress("DEPRECATION")
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MaterialThemeWrapper(
@@ -103,10 +107,21 @@ private fun MaterialThemeWrapper(
 ) {
     val fluxColorScheme = colorScheme.toFluxColorScheme()
     val fluxTypography = typography.toFluxTypography()
+    val rippleConfiguration = remember {
+        RippleConfiguration(
+            rippleAlpha = RippleAlpha(
+                hoveredAlpha = 2f * 0.08f,
+                focusedAlpha = 2f * 0.10f,
+                pressedAlpha = 2f * 0.10f,
+                draggedAlpha = 2f * 0.16f,
+            ),
+        )
+    }
 
     CompositionLocalProvider(
         LocalFluxColorScheme provides fluxColorScheme,
         LocalFluxTypography provides fluxTypography,
+        LocalRippleConfiguration provides rippleConfiguration,
     ) {
         MaterialExpressiveTheme(
             colorScheme = colorScheme,

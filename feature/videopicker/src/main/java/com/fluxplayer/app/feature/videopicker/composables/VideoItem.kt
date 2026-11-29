@@ -103,7 +103,7 @@ private fun VideoListItem(
         selected = selected,
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceBright,
             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         ),
         isFirstItem = isFirstItem,
@@ -178,7 +178,7 @@ private fun VideoGridItem(
         selected = selected,
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceBright,
             selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
         ),
         isFirstItem = isFirstItem,

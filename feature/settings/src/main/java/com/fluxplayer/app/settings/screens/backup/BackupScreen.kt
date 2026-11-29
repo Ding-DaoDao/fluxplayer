@@ -218,6 +218,7 @@ fun BackupScreen(
                         retentionLabel(config.effectiveAutoBackupRetentionCount),
                     ),
                     enabled = config.autoBackupEnabled && !state.isLoading,
+                    isLastItem = true,
                     onClick = { showRetention = true },
                 )
                 Spacer(Modifier.height(24.dp))

@@ -37,6 +37,7 @@ dependencies {
 
     implementation(project(":core:ui"))
     implementation(libs.backdrop)
+    implementation(project(":core:tingshu"))
     implementation(project(":feature:tingshu"))
     implementation(libs.androidx.activity.compose)
     implementation(project(":core:data"))

@@ -18,7 +18,7 @@ import java.util.TreeSet
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-internal object ListeningStreamCache {
+object ListeningStreamCache {
     private const val GB = 1024L * 1024 * 1024
     val capacities = listOf(GB / 2, GB, 2 * GB, 5 * GB, 10 * GB, 20 * GB, 50 * GB, Long.MAX_VALUE)
     private val enabledState = MutableStateFlow(true)

@@ -382,7 +382,7 @@ private fun CloudLibraryCard(source: ListeningSource, onClick: () -> Unit, onLon
     val colors = FluxTheme.colorScheme
     Surface(
         shape = HomeShapeMedium,
-        color = colors.surfaceContainerLow,
+        color = colors.surfaceBright,
         border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
         modifier = Modifier
             .clip(HomeShapeMedium)

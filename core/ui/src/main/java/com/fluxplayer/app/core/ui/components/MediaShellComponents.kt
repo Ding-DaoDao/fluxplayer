@@ -9,6 +9,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -39,7 +40,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.LocalContentColor
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -51,7 +51,6 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.Composable
@@ -81,9 +80,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.PopupProperties
 import com.fluxplayer.app.core.ui.R
+import com.fluxplayer.app.core.ui.theme.ContinuousDialog
+import com.fluxplayer.app.core.ui.theme.ContinuousMenuContainer
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 import com.fluxplayer.app.core.ui.theme.mediaGlass
 import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
+import com.kyant.capsule.ContinuousRoundedRectangle
 
 /** 所有内容页面共用形状变换加载动画，小尺寸按钮使用无底版本。 */
 @Composable
@@ -160,16 +162,16 @@ fun MediaPullToRefreshBox(
     )
 }
 
-/** 花形图标底座与设置、来源入口共用，保持大小和内边距一致。 */
+/** 圆角图标底座与设置、来源入口共用，保持大小和内边距一致。 */
 @Composable
 fun MediaIconBadge(icon: ImageVector, enabled: Boolean = true, modifier: Modifier = Modifier) {
-    val badgeShape = MaterialShapes.Cookie7Sided.toShape()
+    val badgeShape = RoundedCornerShape(14.dp)
     Box(
-        modifier = modifier.size(44.dp).mediaGlass(badgeShape).clip(badgeShape)
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (mediaGlassEnabled()) 0.35f else 1f).applyAlpha(enabled)),
+        modifier = modifier.size(40.dp).mediaGlass(badgeShape).clip(badgeShape)
+            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (mediaGlassEnabled()) 0.35f else 0.72f).applyAlpha(enabled)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.applyAlpha(enabled))
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.applyAlpha(enabled))
     }
 }
 
@@ -203,12 +205,12 @@ fun MediaTextField(
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
     interactionSource: MutableInteractionSource? = null,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = ContinuousRoundedRectangle(22.dp),
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-        unfocusedBorderColor = Color.Transparent,
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
     ),
 ) {
     OutlinedTextField(
@@ -245,12 +247,12 @@ fun MediaTextField(
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     minLines: Int = 1,
     interactionSource: MutableInteractionSource? = null,
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = ContinuousRoundedRectangle(22.dp),
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-        focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.4f),
-        unfocusedBorderColor = Color.Transparent,
+        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
     ),
 ) {
     OutlinedTextField(
@@ -271,7 +273,7 @@ fun MediaDropdownMenu(
     offset: DpOffset = DpOffset(0.dp, 0.dp),
     scrollState: ScrollState = rememberScrollState(),
     properties: PopupProperties = PopupProperties(focusable = true),
-    shape: Shape = RoundedCornerShape(22.dp),
+    shape: Shape = ContinuousMenuContainer,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     tonalElevation: Dp = 0.dp,
     shadowElevation: Dp = 4.dp,
@@ -296,7 +298,7 @@ fun MediaEmptyState(
     onAction: (() -> Unit)? = null,
 ) {
     Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Surface(shape = RoundedCornerShape(32.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Surface(shape = ContinuousDialog, color = MaterialTheme.colorScheme.surfaceBright) {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 MediaIconBadge(icon, modifier = Modifier.size(64.dp))
                 Text(title, style = MaterialTheme.typography.titleLarge)
@@ -317,7 +319,7 @@ fun MediaAlertDialog(
     icon: (@Composable () -> Unit)? = null,
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(32.dp),
+    shape: Shape = ContinuousDialog,
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
     iconContentColor: Color = MaterialTheme.colorScheme.primary,
     titleContentColor: Color = MaterialTheme.colorScheme.onSurface,
@@ -340,8 +342,9 @@ fun MediaAlertDialog(
             shape = shape,
             color = containerColor,
             tonalElevation = tonalElevation,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
         ) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
+            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 icon?.let { content ->
                     CompositionLocalProvider(LocalContentColor provides iconContentColor) {
                         Box(Modifier.align(Alignment.CenterHorizontally)) { content() }
@@ -403,7 +406,7 @@ fun MediaListSkeleton(modifier: Modifier = Modifier, contentPadding: PaddingValu
             }
         }
         items(5) {
-            Surface(shape = RoundedCornerShape(28.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+            Surface(shape = ContinuousRoundedRectangle(28.dp), color = MaterialTheme.colorScheme.surfaceBright) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     SkeletonBlock(Modifier.width(88.dp).height(64.dp), phaseProvider = phase::value)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import com.fluxplayer.app.core.ui.theme.ContinuousSheetStart
+import com.fluxplayer.app.core.ui.theme.ContinuousSheetTop
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
 
 @Composable
@@ -58,7 +60,8 @@ fun BoxScope.OverlayView(
         exit = if (configuration.isPortrait) slideOutVertically { it } else slideOutHorizontally { it },
     ) {
         Surface(
-            shape = MaterialTheme.shapes.medium,
+            shape = if (configuration.isPortrait) ContinuousSheetTop else ContinuousSheetStart,
+            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
             modifier = modifier
                 .then(
                     if (configuration.isPortrait) {

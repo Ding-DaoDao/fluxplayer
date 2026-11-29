@@ -161,16 +161,15 @@ internal fun SearchScreen(
                     )
                 },
                 navigationIcon = {
-                    FilledTonalIconButton(onClick = onNavigateUp) {
-                        FluxIcon(
-                            imageVector = NextIcons.ArrowBack,
-                            contentDescription = stringResource(id = R.string.navigate_up),
-                        )
-                    }
+                    com.fluxplayer.app.core.ui.components.GlassTopBarIconButton(
+                        icon = NextIcons.ArrowBack,
+                        contentDescription = stringResource(id = R.string.navigate_up),
+                        onClick = onNavigateUp,
+                    )
                 },
             )
         },
-        containerColor = MaterialTheme.colorScheme.background,
+        containerColor = MaterialTheme.colorScheme.surfaceContainer,
     ) { scaffoldPadding ->
         Column(
             modifier = Modifier
@@ -182,7 +181,7 @@ internal fun SearchScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(MaterialTheme.colorScheme.background),
+                    .background(MaterialTheme.colorScheme.surfaceContainer),
             ) {
                 val updatedScaffoldPadding = scaffoldPadding.copy(top = 0.dp, start = 0.dp)
                 val crossfadeTween = tween<Float>(200)

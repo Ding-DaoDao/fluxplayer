@@ -27,6 +27,7 @@ import com.fluxplayer.app.settings.navigation.navigateToLibraries
 import com.fluxplayer.app.settings.navigation.navigateToMediaLibraryPreferencesScreen
 import com.fluxplayer.app.settings.navigation.navigateToOpenListSettings
 import com.fluxplayer.app.settings.navigation.navigateToPlayerPreferences
+import com.fluxplayer.app.settings.navigation.navigateToStorageManagement
 import com.fluxplayer.app.settings.navigation.navigateToSubtitlePreferences
 import com.fluxplayer.app.settings.navigation.navigateToThumbnailPreferencesScreen
 import com.fluxplayer.app.settings.navigation.navigateToWebDavSettings
@@ -34,6 +35,7 @@ import com.fluxplayer.app.settings.navigation.openListSettingsScreen
 import com.fluxplayer.app.settings.navigation.playerPreferencesScreen
 import com.fluxplayer.app.settings.navigation.settingsNavigationRoute
 import com.fluxplayer.app.settings.navigation.settingsScreen
+import com.fluxplayer.app.settings.navigation.storageManagementScreen
 import com.fluxplayer.app.settings.navigation.subtitlePreferencesScreen
 import com.fluxplayer.app.settings.navigation.thumbnailPreferencesScreen
 import com.fluxplayer.app.settings.navigation.webDavSettingsScreen
@@ -62,6 +64,8 @@ fun NavGraphBuilder.settingsNavGraph(
                     Setting.SUBTITLE -> navController.navigateToSubtitlePreferences()
                     Setting.WEBDAV -> navController.navigateToWebDavSettings()
                     Setting.OPENLIST -> navController.navigateToOpenListSettings()
+                    Setting.STORAGE -> navController.navigateToStorageManagement()
+                    Setting.BACKUP -> navController.navigateToBackupSettings()
                     Setting.GENERAL -> navController.navigateToGeneralPreferences()
                     Setting.ABOUT -> navController.navigateToAboutPreferences()
                 }
@@ -92,6 +96,7 @@ fun NavGraphBuilder.settingsNavGraph(
             onBackupClick = { navController.navigateToBackupSettings() },
         )
         backupSettingsScreen(onNavigateUp = navController::navigateUp)
+        storageManagementScreen(onNavigateUp = navController::navigateUp)
         aboutPreferencesScreen(
             onNavigateUp = navController::navigateUp,
             onLibrariesClick = navController::navigateToLibraries,

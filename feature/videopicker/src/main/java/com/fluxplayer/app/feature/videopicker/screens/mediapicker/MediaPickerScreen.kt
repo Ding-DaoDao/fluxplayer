@@ -102,6 +102,7 @@ import com.fluxplayer.app.core.ui.components.MediaPullToRefreshBox as PullToRefr
 import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 import com.fluxplayer.app.core.ui.components.NavBarItem
 import com.fluxplayer.app.core.ui.components.NextDialog
+import com.fluxplayer.app.core.ui.components.GlassTopBarIconButton
 import com.fluxplayer.app.core.ui.components.NextTopAppBar
 import com.fluxplayer.app.core.ui.composables.PermissionMissingView
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
@@ -298,22 +299,22 @@ internal fun MediaPickerScreen(
                             navigationIcon = {
                                 if (selectedTab == 3) {
                                     audiobookNavigation?.let { navigation ->
-                                        IconButton(onClick = navigation.onBack) {
-                                            Icon(
-                                                imageVector = NextIcons.ArrowBack,
+                                        Box(modifier = Modifier.padding(end = 8.dp)) {
+                                            GlassTopBarIconButton(
+                                                icon = NextIcons.ArrowBack,
                                                 contentDescription = stringResource(R.string.navigate_up),
+                                                onClick = navigation.onBack,
                                             )
                                         }
                                     }
                                 }
                             },
                             actions = {
-                                IconButton(onClick = onSettingsClick) {
-                                    Icon(
-                                        imageVector = NextIcons.Settings,
-                                        contentDescription = stringResource(id = R.string.settings),
-                                    )
-                                }
+                                GlassTopBarIconButton(
+                                    icon = NextIcons.Settings,
+                                    contentDescription = stringResource(id = R.string.settings),
+                                    onClick = onSettingsClick,
+                                )
                             },
                         )
                     } else {
@@ -342,17 +343,28 @@ internal fun MediaPickerScreen(
                                         )
                                     }
                                 } else if (uiState.folderName != null) {
-                                    FilledTonalIconButton(onClick = onNavigateUp) {
-                                        Icon(
-                                            imageVector = NextIcons.ArrowBack,
+                                    Box(modifier = Modifier.padding(end = 8.dp)) {
+                                        GlassTopBarIconButton(
+                                            icon = NextIcons.ArrowBack,
                                             contentDescription = stringResource(id = R.string.navigate_up),
+                                            onClick = onNavigateUp,
                                         )
                                     }
                                 }
                             },
                             actions = {
                                 if (selectionManager.isInSelectionMode) {
-                                    FilledTonalIconButton(
+                                    GlassTopBarIconButton(
+                                        icon = if (selectedItemsSize != totalItemsSize) {
+                                            NextIcons.SelectAll
+                                        } else {
+                                            NextIcons.DeselectAll
+                                        },
+                                        contentDescription = if (selectedItemsSize != totalItemsSize) {
+                                            stringResource(R.string.select_all)
+                                        } else {
+                                            stringResource(R.string.deselect_all)
+                                        },
                                         onClick = {
                                             if (selectedItemsSize != totalItemsSize) {
                                                 (uiState.mediaDataState as? DataState.Success)?.value?.let { folder ->
@@ -363,37 +375,23 @@ internal fun MediaPickerScreen(
                                                 selectionManager.clearSelection()
                                             }
                                         },
-                                    ) {
-                                        Icon(
-                                            imageVector = if (selectedItemsSize != totalItemsSize) {
-                                                NextIcons.SelectAll
-                                            } else {
-                                                NextIcons.DeselectAll
-                                            },
-                                            contentDescription = if (selectedItemsSize != totalItemsSize) {
-                                                stringResource(R.string.select_all)
-                                            } else {
-                                                stringResource(R.string.deselect_all)
-                                            },
-                                        )
-                                    }
+                                    )
                                 } else {
-                                    IconButton(onClick = onSearchClick) {
-                                        Icon(
-                                            imageVector = NextIcons.Search,
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        GlassTopBarIconButton(
+                                            icon = NextIcons.Search,
                                             contentDescription = stringResource(id = R.string.search),
+                                            onClick = onSearchClick,
                                         )
-                                    }
-                                    IconButton(onClick = { showQuickSettingsDialog = true }) {
-                                        Icon(
-                                            imageVector = NextIcons.DashBoard,
+                                        GlassTopBarIconButton(
+                                            icon = NextIcons.DashBoard,
                                             contentDescription = stringResource(id = R.string.menu),
+                                            onClick = { showQuickSettingsDialog = true },
                                         )
-                                    }
-                                    IconButton(onClick = onSettingsClick) {
-                                        Icon(
-                                            imageVector = NextIcons.Settings,
+                                        GlassTopBarIconButton(
+                                            icon = NextIcons.Settings,
                                             contentDescription = stringResource(id = R.string.settings),
+                                            onClick = onSettingsClick,
                                         )
                                     }
                                 }
@@ -534,7 +532,7 @@ internal fun MediaPickerScreen(
                         )
                     }
                 },
-                containerColor = MaterialTheme.colorScheme.background,
+                containerColor = MaterialTheme.colorScheme.surfaceContainer,
             ) { scaffoldPadding ->
                 val contentPadding = if (useFloatingBottomBar) {
                     PaddingValues(
@@ -559,7 +557,7 @@ internal fun MediaPickerScreen(
                     label = "TabTransition",
                 ) { tab ->
                     // 正文控件采样独立页面底层，外层导航仍采样完整页面。
-                    MediaControlsBackdrop(MaterialTheme.colorScheme.background, glow = true) {
+                    MediaControlsBackdrop(MaterialTheme.colorScheme.surfaceContainer, glow = false) {
                         tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
                             when (tab) {
                                 0 -> {
@@ -577,8 +575,7 @@ internal fun MediaPickerScreen(
                                                     .fillMaxSize()
                                                     .padding(top = contentPadding.calculateTopPadding())
                                                     .padding(start = contentPadding.calculateStartPadding(LocalLayoutDirection.current))
-                                                    .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                                                    .background(MaterialTheme.colorScheme.background),
+                                                    .background(MaterialTheme.colorScheme.surfaceContainer),
                                                 isRefreshing = uiState.refreshing,
                                                 onRefresh = { onEvent(MediaPickerUiEvent.Refresh) },
                                             ) {

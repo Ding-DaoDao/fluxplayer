@@ -264,7 +264,7 @@ internal fun CloudSelectionActionCard(
     val containerColor = when {
         glass -> colors.surfaceContainer.copy(alpha = 0.78f - translucency * 0.48f)
         flat -> colors.surfaceContainer
-        else -> colors.surfaceContainerLow
+        else -> colors.surfaceBright
     }
     var lastStatus by remember { mutableStateOf("") }
     if (status != null) lastStatus = status
