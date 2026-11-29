@@ -49,7 +49,6 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtimeCompose)
     implementation(libs.androidx.compose.material.iconsExtended)
 
-    implementation(libs.haze)
     implementation(libs.materialkolor)
     implementation(libs.backdrop)
     implementation(libs.capsule)

@@ -2,13 +2,10 @@ package com.fluxplayer.app.core.ui.theme
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.ReadOnlyComposable
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
-import dev.chrisbanes.haze.HazeState
 
 val LocalFluxColorScheme = staticCompositionLocalOf { lightFluxColorScheme() }
 val LocalFluxTypography = staticCompositionLocalOf { defaultFluxTypography() }
-val LocalHazeState = compositionLocalOf<HazeState?> { null }
 
 object FluxTheme {
     val colorScheme: FluxColorScheme

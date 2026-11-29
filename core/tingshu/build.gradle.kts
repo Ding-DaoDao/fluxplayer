@@ -31,15 +31,15 @@ dependencies {
     implementation(project(":core:common"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
-    api(libs.fuel.core)
-    api(libs.fuel.json) {
+    implementation(libs.fuel.core)
+    implementation(libs.fuel.json) {
         // Android 已提供 org.json，排除桌面实现，避免混淆改变外置书源的方法签名。
         exclude(group = "org.json", module = "json")
     }
-    api(libs.jsoup)
-    api(libs.gson)
-    api(libs.rxjava)
-    api(libs.rxkotlin)
+    implementation(libs.jsoup)
+    implementation(libs.gson)
+    implementation(libs.rxjava)
+    implementation(libs.rxkotlin)
     implementation(libs.okhttp.core)
     implementation(libs.coil.core)
     api(project(":core:jdr-engine"))

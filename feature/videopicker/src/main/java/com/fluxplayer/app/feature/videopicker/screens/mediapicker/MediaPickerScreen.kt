@@ -122,7 +122,6 @@ import com.fluxplayer.app.core.ui.extensions.copy
 import com.fluxplayer.app.core.ui.preview.DayNightPreview
 import com.fluxplayer.app.core.ui.preview.VideoPickerPreviewParameterProvider
 import com.fluxplayer.app.core.ui.theme.FluxTheme
-import com.fluxplayer.app.core.ui.theme.LocalHazeState
 import com.fluxplayer.app.core.ui.theme.MediaControlsBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
@@ -147,8 +146,6 @@ import com.google.accompanist.permissions.shouldShowRationale
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 
 @Composable
 fun MediaPickerRoute(
@@ -279,7 +276,6 @@ internal fun MediaPickerScreen(
 
     val selectedItemsSize = selectionManager.selectedFolders.size + selectionManager.selectedVideos.size
     val totalItemsSize = (uiState.mediaDataState as? DataState.Success)?.value?.run { folderList.size + mediaList.size } ?: 0
-    val hazeState = remember { HazeState() }
     val useFloatingBottomBar = uiState.preferences.useFloatingBottomBar
     val navStyle = uiState.preferences.navStyle
     val surfaceStyle = uiState.preferences.surfaceStyle
@@ -317,7 +313,6 @@ internal fun MediaPickerScreen(
     }
 
     CompositionLocalProvider(
-        LocalHazeState provides hazeState,
         LocalMediaBackdrop provides backdrop,
         LocalMediaScrollBottomPadding provides if (useFloatingBottomBar) 88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() else 0.dp,
     ) {
@@ -489,7 +484,6 @@ internal fun MediaPickerScreen(
                                 selectedTab = selectedTab,
                                 onTabSelected = onTabSelected,
                                 backdrop = null,
-                                hazeState = hazeState,
                                 navStyle = NavStyle.FULL_BAR,
                                 surfaceStyle = surfaceStyle,
                                 visibleTabs = visibleTabs,
@@ -591,7 +585,6 @@ internal fun MediaPickerScreen(
                 Crossfade(
                     targetState = selectedTab,
                     modifier = Modifier.fillMaxSize()
-                        .hazeSource(hazeState)
                         .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
                     animationSpec = tween(if (uiState.preferences.navAnimationsEnabled) 280 else 0, easing = EaseOutCubic),
                     label = "TabTransition",
@@ -723,7 +716,6 @@ internal fun MediaPickerScreen(
                     selectedTab = selectedTab,
                     onTabSelected = onTabSelected,
                     backdrop = backdrop.takeIf { useLiquidGlass },
-                    hazeState = hazeState,
                     navStyle = navStyle,
                     surfaceStyle = surfaceStyle,
                     visibleTabs = visibleTabs,
@@ -1109,7 +1101,6 @@ private fun FloatingBottomBar(
     selectedTab: Int,
     onTabSelected: (Int) -> Unit,
     backdrop: LayerBackdrop?,
-    hazeState: HazeState,
     navStyle: NavStyle,
     surfaceStyle: SurfaceStyle,
     visibleTabs: List<Int> = listOf(0, 1, 2),

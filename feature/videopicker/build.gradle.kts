@@ -66,7 +66,6 @@ dependencies {
     implementation(libs.androidx.palette)
     implementation(libs.accompanist.permissions)
     implementation(libs.reorderable)
-    implementation(libs.haze)
     implementation(libs.backdrop)
 
     // Hilt

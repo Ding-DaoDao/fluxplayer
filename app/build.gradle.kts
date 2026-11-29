@@ -133,18 +133,30 @@ android {
 }
 
 // 显式声明二进制输入与打包输出，内容变化时即使大小相同也会重新复制。
-val openlistBinarySrc = layout.projectDirectory.file("../openlist-binary/libopenlist.so")
-if (openlistBinarySrc.asFile.exists()) {
-    val openlistTargets = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").map { abi ->
-        layout.projectDirectory.file("src/main/jniLibs/$abi/libopenlist.so").asFile
+// 优先按 ABI 子目录匹配（openlist-binary/<abi>/libopenlist.so）；根目录单文件仅复制到 arm64-v8a，
+// 避免将同一架构的二进制错误复制到其他 ABI 目录导致包体膨胀或非 arm64 设备崩溃。
+val openlistAbiPairs = listOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64").mapNotNull { abi ->
+    val abiSrc = layout.projectDirectory.file("../openlist-binary/$abi/libopenlist.so").asFile
+    val fallbackSrc = if (abi == "arm64-v8a") {
+        layout.projectDirectory.file("../openlist-binary/libopenlist.so").asFile
+    } else {
+        null
     }
+    val resolvedSrc = when {
+        abiSrc.exists() -> abiSrc
+        fallbackSrc?.exists() == true -> fallbackSrc
+        else -> null
+    }
+    resolvedSrc?.let { it to layout.projectDirectory.file("src/main/jniLibs/$abi/libopenlist.so").asFile }
+}
+if (openlistAbiPairs.isNotEmpty()) {
     val syncOpenlistBinary by tasks.registering {
-        inputs.file(openlistBinarySrc)
-        outputs.files(openlistTargets)
+        inputs.files(openlistAbiPairs.map { it.first })
+        outputs.files(openlistAbiPairs.map { it.second })
         doLast {
-            openlistTargets.forEach { target ->
+            openlistAbiPairs.forEach { (src, target) ->
                 target.parentFile.mkdirs()
-                openlistBinarySrc.asFile.copyTo(target, overwrite = true)
+                src.copyTo(target, overwrite = true)
             }
         }
     }

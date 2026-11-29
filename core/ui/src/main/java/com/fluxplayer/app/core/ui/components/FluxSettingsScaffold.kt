@@ -13,7 +13,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -22,16 +21,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
-import com.fluxplayer.app.core.ui.theme.LocalHazeState
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.MediaControlsBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
-import dev.chrisbanes.haze.HazeState
 
 /**
  * AVBox 风格设置页骨架：`surfaceContainer` 柔和底画布 + 透明顶栏与悬浮玻璃返回键，
- * 并向内部 provide [LocalHazeState] 与 [LocalMediaBackdrop]。
+ * 并向内部 provide [LocalMediaBackdrop]。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -43,12 +40,10 @@ fun FluxSettingsScaffold(
     enableBlur: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
-    val hazeState = remember { HazeState() }
     val backdrop = rememberLayerBackdrop()
 
     CompositionLocalProvider(
-        LocalHazeState provides if (enableBlur) hazeState else null,
-        LocalMediaBackdrop provides backdrop,
+        LocalMediaBackdrop provides if (enableBlur) backdrop else null,
     ) {
         Scaffold(
             modifier = modifier,
