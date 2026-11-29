@@ -120,7 +120,7 @@ fun DanmakuSourceManageSheet(
                 )
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                    items(sources) { source ->
+                    items(sources, key = { it.id }) { source ->
                         SourceItem(
                             source = source,
                             onToggleEnabled = {

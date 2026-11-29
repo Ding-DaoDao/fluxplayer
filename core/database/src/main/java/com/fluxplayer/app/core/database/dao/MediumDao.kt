@@ -75,11 +75,11 @@ interface MediumDao {
     }
 
     @Upsert
-    fun upsertVideoStreamInfo(videoStreamInfoEntity: VideoStreamInfoEntity)
+    suspend fun upsertVideoStreamInfo(videoStreamInfoEntity: VideoStreamInfoEntity)
 
     @Upsert
-    fun upsertAudioStreamInfo(audioStreamInfoEntity: AudioStreamInfoEntity)
+    suspend fun upsertAudioStreamInfo(audioStreamInfoEntity: AudioStreamInfoEntity)
 
     @Upsert
-    fun upsertSubtitleStreamInfo(subtitleStreamInfoEntity: SubtitleStreamInfoEntity)
+    suspend fun upsertSubtitleStreamInfo(subtitleStreamInfoEntity: SubtitleStreamInfoEntity)
 }

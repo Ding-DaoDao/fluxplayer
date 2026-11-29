@@ -314,7 +314,7 @@ fun DanmakuSearchSheet(
                             contentPadding = PaddingValues(horizontal = 12.dp),
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            items(sources) { source ->
+                            items(sources, key = { it.id }) { source ->
                                 SourceTab(
                                     source = source,
                                     active = source.id == activeSourceId,
