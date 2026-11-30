@@ -2,7 +2,6 @@ package com.fluxplayer.app.core.ui.components
 
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -10,7 +9,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
-import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 
 @Composable
 fun NextDialog(
@@ -24,19 +22,7 @@ fun NextDialog(
 ) {
     val configuration = LocalConfiguration.current
 
-    if (LocalMediaShell.current) {
-        MediaAlertDialog(
-            title = title,
-            text = { Column { content() } },
-            modifier = modifier.widthIn(max = configuration.screenWidthDp.dp - NextDialogDefaults.dialogMargin * 2),
-            onDismissRequest = onDismissRequest,
-            confirmButton = confirmButton,
-            dismissButton = dismissButton,
-            properties = dialogProperties,
-        )
-        return
-    }
-    AlertDialog(
+    MediaAlertDialog(
         title = title,
         text = { Column { content() } },
         modifier = modifier

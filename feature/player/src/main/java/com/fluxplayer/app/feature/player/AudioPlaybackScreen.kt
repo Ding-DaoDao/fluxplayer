@@ -42,7 +42,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -90,6 +89,7 @@ import com.fluxplayer.app.core.ui.cache.rememberBookCoverImageLoader
 import com.fluxplayer.app.core.ui.components.ChapterDragScrollbar
 import com.fluxplayer.app.core.ui.components.FluxNotificationBanner
 import com.fluxplayer.app.core.ui.components.FluxNotificationState
+import com.fluxplayer.app.core.ui.components.MediaBottomSheet
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.feature.player.service.AudioSleepTimer
@@ -125,7 +125,7 @@ internal fun playerSurface() = FluxTheme.colorScheme.surface
 
 /** 弹窗表面容器如 */
 @Composable
-internal fun playerSurfaceContainer() = FluxTheme.colorScheme.surfaceContainer
+internal fun playerSurfaceContainer() = FluxTheme.colorScheme.surfaceBright
 
 /** 输入�?/次要表面如 */
 @Composable
@@ -624,11 +624,10 @@ fun AudioPlaybackScreen(
             }
         }
 
-        ModalBottomSheet(
+        MediaBottomSheet(
             onDismissRequest = { showPlaylistSheet = false },
             // 直接全屏展开，跳过半屏停靠
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = playerSurfaceContainer(),
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 // 统一标题栏（含总集数）

@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -41,6 +40,7 @@ import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 import com.fluxplayer.app.core.ui.components.NextSwitch
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.mediaFloatingContent
 import java.util.UUID
 
 private sealed interface DanmakuEditorMode {
@@ -99,7 +99,7 @@ fun DanmakuSourceManagerDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (currentMode == null) {
-                    FilledTonalButton(
+                    Button(
                         onClick = ::openAddForm,
                         shape = RoundedCornerShape(14.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -126,7 +126,7 @@ fun DanmakuSourceManagerDialog(
             } else if (sources.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    color = MaterialTheme.colorScheme.mediaFloatingContent,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
@@ -264,7 +264,7 @@ private fun SourceRow(
     Surface(
         onClick = { if (isCustom) onEdit() else onToggleEnabled() },
         shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = MaterialTheme.colorScheme.mediaFloatingContent,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -294,27 +294,13 @@ private fun SourceRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = if (isCustom) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHighest
-                            },
-                        ) {
-                            Text(
-                                text = stringResource(
-                                    if (isCustom) R.string.danmaku_source_custom else R.string.danmaku_source_builtin,
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isCustom) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                            )
-                        }
+                        Text(
+                            text = stringResource(
+                                if (isCustom) R.string.danmaku_source_custom else R.string.danmaku_source_builtin,
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                     Text(
                         text = source.baseUrl,

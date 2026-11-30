@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.tingshu.ListeningErrors
 import com.fluxplayer.app.core.ui.cache.BookCoverCache
+import com.fluxplayer.app.core.ui.components.MediaAlertDialog
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -138,7 +139,7 @@ fun AppListeningCacheSettings() {
         Text("空间统计包含等待下载的文件。降低上限不会删除已下载音频。", style = FluxTheme.typography.bodySmall)
     }
     if (confirmClearStream) {
-        androidx.compose.material3.AlertDialog(
+        MediaAlertDialog(
             onDismissRequest = { confirmClearStream = false },
             title = { Text("清除在线播放缓存？") },
             text = { Text("封面、手动下载和收听进度会保留。若正在播放，后续读取的音频会继续缓存。") },
@@ -155,7 +156,7 @@ fun AppListeningCacheSettings() {
         )
     }
     if (confirmClear) {
-        androidx.compose.material3.AlertDialog(
+        MediaAlertDialog(
             onDismissRequest = { confirmClear = false },
             title = { Text("清除离线音频？") },
             text = { Text("已下载的音频和等待中的下载任务将被移除，收听进度会保留。") },

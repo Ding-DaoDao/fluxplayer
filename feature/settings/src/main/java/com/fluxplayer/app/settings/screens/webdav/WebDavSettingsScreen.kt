@@ -393,7 +393,7 @@ internal fun ServerEditDialog(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isOk) {
-                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                                MaterialTheme.colorScheme.surfaceContainerHigh
                             } else {
                                 MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
                             },
@@ -407,7 +407,7 @@ internal fun ServerEditDialog(
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = if (isOk) {
-                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                    MaterialTheme.colorScheme.primary
                                 } else {
                                     MaterialTheme.colorScheme.onErrorContainer
                                 },

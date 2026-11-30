@@ -1,7 +1,6 @@
 package com.fluxplayer.app.core.ui.composables
 
 import android.Manifest
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -9,6 +8,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.fluxplayer.app.core.ui.R
+import com.fluxplayer.app.core.ui.components.MediaAlertDialog
 import com.fluxplayer.app.core.ui.preview.DayNightPreview
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
 
@@ -18,7 +18,7 @@ fun PermissionRationaleDialog(
     modifier: Modifier = Modifier,
     onConfirmButtonClick: () -> Unit,
 ) {
-    AlertDialog(
+    MediaAlertDialog(
         onDismissRequest = {},
         modifier = modifier,
         title = {

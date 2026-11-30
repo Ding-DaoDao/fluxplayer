@@ -17,6 +17,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.fluxplayer.app.core.model.AccentPreset
 import com.fluxplayer.app.core.model.ApplicationPreferences
 import com.fluxplayer.app.core.model.SurfaceStyle
+import com.fluxplayer.app.core.model.ThemePaletteStyle
 
 /** 主应用页面采用统一媒体外观，播放器独立窗口保留原有控件布局。 */
 val LocalMediaShell = staticCompositionLocalOf { false }
@@ -24,8 +25,7 @@ val LocalMediaShell = staticCompositionLocalOf { false }
 /**
  * 应用主题入口。
  *
- * 主应用界面使用系统壁纸或用户种子色生成 Material 配色。
- * 播放器独立窗口保留原有中性配色，不改变其控件布局。
+ * 主应用和独立播放器使用相同的配色体系，控件布局和玻璃能力仍由各窗口决定。
  */
 @Composable
 fun NextPlayerTheme(
@@ -37,8 +37,8 @@ fun NextPlayerTheme(
     preferences: ApplicationPreferences? = null,
     content: @Composable () -> Unit,
 ) {
-    val colorScheme = if (mediaShell && preferences != null) {
-        rememberMediaColorScheme(preferences, darkTheme)
+    val colorScheme = if (preferences != null || mediaShell) {
+        rememberMediaColorScheme(preferences ?: ApplicationPreferences(), darkTheme)
     } else {
         resolveColorScheme(
             darkTheme = darkTheme,
@@ -57,42 +57,27 @@ fun NextPlayerTheme(
         MaterialThemeWrapper(
             colorScheme = colorScheme,
             typography = if (mediaShell) AVBoxTypography else FluxM3Typography,
-            shapes = if (mediaShell) Shapes() else FluxShapes,
+            shapes = FluxShapes,
             content = content,
         )
     }
 }
 
-/**
- * 解析当前配色。
- *
- * [highContrastDarkTheme] 是 AMOLED 偏好：夜间把 surface 家族压到纯黑省电，
- * 但**不降级强调色** —— 纯黑底 + 强调色正是这套方案对比度最高的组合。
- */
+/** 未加载偏好或独立启动时，仍使用统一的背景层次。 */
 @Composable
 private fun resolveColorScheme(
     darkTheme: Boolean,
     highContrastDarkTheme: Boolean,
     accentPreset: AccentPreset,
 ): ColorScheme {
-    val scheme = neutralColorScheme(
-        accent = accentPreset.colorFor(darkTheme),
-        dark = darkTheme,
-    )
-    return if (darkTheme && highContrastDarkTheme) {
-        scheme.copy(
-            background = backgroundPureBlack,
-            surface = surfacePureBlack,
-            surfaceDim = surfaceDimPureBlack,
-            surfaceBright = surfaceBrightPureBlack,
-            surfaceContainerLowest = surfaceContainerLowestPureBlack,
-            surfaceContainerLow = surfaceContainerLowPureBlack,
-            surfaceContainer = surfaceContainerPureBlack,
-            surfaceContainerHigh = surfaceContainerHighPureBlack,
-            surfaceContainerHighest = surfaceContainerHighestPureBlack,
+    val accent = accentPreset.colorFor(darkTheme)
+    return remember(accent, darkTheme, highContrastDarkTheme) {
+        neutralColorScheme(accent, darkTheme).withMediaSurfaces(
+            seed = accent,
+            style = ThemePaletteStyle.TONAL_SPOT,
+            dark = darkTheme,
+            pureBlack = highContrastDarkTheme,
         )
-    } else {
-        scheme
     }
 }
 
@@ -105,8 +90,8 @@ private fun MaterialThemeWrapper(
     shapes: Shapes,
     content: @Composable () -> Unit,
 ) {
-    val fluxColorScheme = colorScheme.toFluxColorScheme()
-    val fluxTypography = typography.toFluxTypography()
+    val fluxColorScheme = remember(colorScheme) { colorScheme.toFluxColorScheme() }
+    val fluxTypography = remember(typography) { typography.toFluxTypography() }
     val rippleConfiguration = remember {
         RippleConfiguration(
             rippleAlpha = RippleAlpha(

@@ -49,7 +49,7 @@ fun AudioPlayerTheme(content: @Composable () -> Unit) {
     CompositionLocalProvider(LocalUseMaterialYouControls provides materialControls) {
         NextPlayerTheme(
             darkTheme = dark,
-            accentPreset = preferences.accentPreset,
+            preferences = preferences,
             surfaceStyle = preferences.surfaceStyle,
             content = content,
         )

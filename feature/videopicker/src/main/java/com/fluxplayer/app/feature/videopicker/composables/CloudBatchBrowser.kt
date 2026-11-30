@@ -9,7 +9,6 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -24,14 +23,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -54,10 +51,13 @@ import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.manageBatch
 import com.fluxplayer.app.core.model.WebDavResource
+import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
+import com.fluxplayer.app.core.ui.components.MediaBottomSheet
 import com.fluxplayer.app.core.ui.components.MediaLoadingRow
+import com.fluxplayer.app.core.ui.theme.ContinuousCard
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
-import com.fluxplayer.app.core.ui.theme.isFlatSurface
+import com.fluxplayer.app.core.ui.theme.mediaFloating
 import com.fluxplayer.app.core.ui.theme.mediaGlass
 import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 import com.fluxplayer.app.feature.videopicker.R
@@ -256,28 +256,22 @@ internal fun CloudSelectionActionCard(
     onDetails: (() -> Unit)?,
     status: String? = null,
 ) {
-    val shape = RoundedCornerShape(24.dp)
-    val colors = FluxTheme.colorScheme
+    val shape = ContinuousCard
+    val colors = MaterialTheme.colorScheme
     val glass = mediaGlassEnabled()
-    val flat = isFlatSurface()
     val translucency = LocalMediaPreferences.current.glassTranslucency.coerceIn(0f, 1f)
-    val containerColor = when {
-        glass -> colors.surfaceContainer.copy(alpha = 0.78f - translucency * 0.48f)
-        flat -> colors.surfaceContainer
-        else -> colors.surfaceBright
-    }
+    val containerColor = colors.mediaFloating.copy(alpha = if (glass) 0.78f - translucency * 0.48f else 1f)
     var lastStatus by remember { mutableStateOf("") }
     if (status != null) lastStatus = status
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 12.dp, vertical = 8.dp)
-            .mediaGlass(shape)
-            .border(1.dp, colors.outlineVariant.copy(alpha = if (glass) 0.24f else 0.6f), shape),
+            .mediaGlass(shape),
         shape = shape,
         color = containerColor,
         contentColor = colors.onSurface,
-        shadowElevation = if (glass || flat) 0.dp else 8.dp,
+        shadowElevation = if (glass) 0.dp else 6.dp,
     ) {
         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
             Row(Modifier.fillMaxWidth()) {
@@ -479,7 +473,7 @@ internal fun CloudSelectionDeleteDialog(names: List<String>, onDismiss: () -> Un
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CloudSelectionDetails(file: WebDavResource, location: String, onDismiss: () -> Unit) {
-    ModalBottomSheet(
+    MediaBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {

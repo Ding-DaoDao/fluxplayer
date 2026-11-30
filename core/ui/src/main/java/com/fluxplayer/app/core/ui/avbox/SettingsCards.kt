@@ -18,14 +18,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.components.NextSwitch
 import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
-
-val ColorScheme.cardContainer: Color get() = surfaceBright
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaCard
 
 enum class SettingsCardPosition { SINGLE, FIRST, MIDDLE, LAST }
 
@@ -38,7 +37,7 @@ fun SettingsCard(position: SettingsCardPosition, modifier: Modifier = Modifier, 
         SettingsCardPosition.MIDDLE -> continuousSegmentedShape(isFirst = false, isLast = false)
         SettingsCardPosition.LAST -> continuousSegmentedShape(isFirst = false, isLast = true)
     }
-    Surface(modifier.fillMaxWidth(), shape = shape, color = MaterialTheme.colorScheme.cardContainer) { Column(content = content) }
+    Surface(modifier.fillMaxWidth(), shape = shape, color = MaterialTheme.colorScheme.mediaCard) { Column(content = content) }
 }
 
 @Composable
@@ -50,7 +49,7 @@ fun SettingsGroup(title: String?, content: @Composable ColumnScope.() -> Unit) {
                 modifier = Modifier.padding(start = 12.dp, bottom = 6.dp),
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         content()
@@ -73,13 +72,14 @@ fun SettingsSwitchRow(title: String, checked: Boolean, enabled: Boolean = true, 
 
 @Composable
 fun RowLeadingIcon(id: Int, enabled: Boolean) {
-    Icon(painterResource(id), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else 0.38f))
+    Icon(painterResource(id), null, Modifier.size(24.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (enabled) 1f else 0.38f))
     Spacer(Modifier.width(16.dp))
 }
 
 @Composable
 fun ColorScheme.filterChipColors(): androidx.compose.material3.SelectableChipColors = androidx.compose.material3.FilterChipDefaults.filterChipColors(
-    containerColor = Color.Transparent,
-    selectedContainerColor = primaryContainer,
-    selectedLabelColor = onPrimaryContainer,
+    containerColor = mediaBlock,
+    labelColor = onSurfaceVariant,
+    selectedContainerColor = primary,
+    selectedLabelColor = onPrimary,
 )

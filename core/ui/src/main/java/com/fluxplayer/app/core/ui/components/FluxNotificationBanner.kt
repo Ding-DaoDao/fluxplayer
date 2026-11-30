@@ -1,10 +1,11 @@
 package com.fluxplayer.app.core.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.EaseOutCubic
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
@@ -12,12 +13,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -37,27 +37,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.model.FluxMessageEvent
+import com.fluxplayer.app.core.ui.theme.ContinuousCard
+import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 import kotlinx.coroutines.delay
 
-// ──────────────────────────────────────────────
-// 状态持有者
-// ──────────────────────────────────────────────
-
-/**
- * 通知状态持有者，在 Screen 层通过 [remember] 创建，
- * 传递给 [FluxNotificationHost] 和 ViewModel。
- *
- * 用法：
- * ```
- * val notificationState = remember { FluxNotificationState() }
- * FluxNotificationHost(state = notificationState) {
- *     // ... screen content
- * }
- * // ViewModel 端通过 notificationState.show(event) 发送通知
- * ```
- */
 class FluxNotificationState {
     var currentEvent by mutableStateOf<FluxMessageEvent?>(null)
         private set
@@ -66,8 +57,6 @@ class FluxNotificationState {
 
     /** 展示一条通知 */
     fun show(event: FluxMessageEvent) {
-        // 如果当前有一条未消除的 Error，先消除再展示新的
-        // 但对于同类型/同名事件，时间戳变化能触发 recomposition
         currentEvent = event
         lastShowTimestamp = System.currentTimeMillis()
     }
@@ -81,17 +70,6 @@ class FluxNotificationState {
     internal val showTimestamp: Long get() = lastShowTimestamp
 }
 
-// ──────────────────────────────────────────────
-// Host 容器
-// ──────────────────────────────────────────────
-
-/**
- * 通知容器，包裹页面内容并在底部浮层展示通知。
- *
- * @param state 通知状态，通常由 [remember] 创建
- * @param onRetry 错误通知的"重试"回调，传 null 则不显示重试按钮
- * @param content 页面主内容
- */
 @Composable
 fun FluxNotificationHost(
     state: FluxNotificationState,
@@ -100,13 +78,24 @@ fun FluxNotificationHost(
 ) {
     var lastEvent by remember { mutableStateOf(state.currentEvent) }
     if (state.currentEvent != null) lastEvent = state.currentEvent
+    val animationsEnabled = LocalMediaPreferences.current.navAnimationsEnabled
     Box(modifier = Modifier.fillMaxSize()) {
         content()
 
         AnimatedVisibility(
             visible = state.currentEvent != null,
-            enter = fadeIn(animationSpec = tween(220)) + slideInVertically(tween(240, easing = EaseOutCubic)) { it / 2 },
-            exit = fadeOut(animationSpec = tween(180)) + slideOutVertically(tween(200, easing = EaseOutCubic)) { it / 2 },
+            enter = if (animationsEnabled) {
+                fadeIn(tween(180)) +
+                    scaleIn(spring(dampingRatio = 0.74f, stiffness = 380f), initialScale = 0.92f) +
+                    slideInVertically(spring<IntOffset>(dampingRatio = 0.72f, stiffness = 360f)) { it / 2 }
+            } else {
+                fadeIn(tween(0))
+            },
+            exit = if (animationsEnabled) {
+                fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 2 }
+            } else {
+                fadeOut(tween(0))
+            },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
@@ -126,19 +115,6 @@ fun FluxNotificationHost(
     }
 }
 
-// ──────────────────────────────────────────────
-// 独立横幅（不含内容包裹，用于已有 Box 容器）
-// ──────────────────────────────────────────────
-
-/**
- * 独立通知横幅，适用于已有 Box 容器的页面（如 [CloudBrowserPanel]）。
- * 调用方需自行在 BoxScope 内放置，通过 modifier 控制位置。
- *
- * @param event 当前通知事件，null 时自动隐藏
- * @param onDismiss 关闭回调
- * @param onRetry 错误重试回调
- * @param modifier 位置控制 modifier
- */
 @Composable
 fun FluxNotificationBanner(
     event: FluxMessageEvent?,
@@ -148,10 +124,21 @@ fun FluxNotificationBanner(
 ) {
     var lastEvent by remember { mutableStateOf(event) }
     if (event != null) lastEvent = event
+    val animationsEnabled = LocalMediaPreferences.current.navAnimationsEnabled
     AnimatedVisibility(
         visible = event != null,
-        enter = fadeIn(animationSpec = tween(220)) + slideInVertically(tween(240, easing = EaseOutCubic)) { it / 2 },
-        exit = fadeOut(animationSpec = tween(180)) + slideOutVertically(tween(200, easing = EaseOutCubic)) { it / 2 },
+        enter = if (animationsEnabled) {
+            fadeIn(tween(180)) +
+                scaleIn(spring(dampingRatio = 0.74f, stiffness = 380f), initialScale = 0.92f) +
+                slideInVertically(spring<IntOffset>(dampingRatio = 0.72f, stiffness = 360f)) { it / 2 }
+        } else {
+            fadeIn(tween(0))
+        },
+        exit = if (animationsEnabled) {
+            fadeOut(tween(150)) + slideOutVertically(tween(160)) { it / 2 }
+        } else {
+            fadeOut(tween(0))
+        },
         modifier = modifier
             .navigationBarsPadding()
             .padding(bottom = 96.dp),
@@ -171,10 +158,6 @@ fun FluxNotificationBanner(
     }
 }
 
-// ──────────────────────────────────────────────
-// 横幅内容（私有）
-// ──────────────────────────────────────────────
-
 @Composable
 private fun FluxNotificationBannerContent(
     event: FluxMessageEvent,
@@ -189,7 +172,18 @@ private fun FluxNotificationBannerContent(
         }
     }
 
-    // 居中容器
+    val colorScheme = MaterialTheme.colorScheme
+    val glassOn = mediaGlassEnabled()
+    val isError = event is FluxMessageEvent.Error
+    val baseFill = if (isError) colorScheme.errorContainer else colorScheme.mediaFloating
+    val containerColor = if (glassOn) baseFill.copy(alpha = if (isError) 0.80f else 0.68f) else baseFill
+    val contentColor = if (isError) colorScheme.onErrorContainer else colorScheme.onSurface
+    val iconColor = when (event) {
+        is FluxMessageEvent.Error -> colorScheme.onErrorContainer
+        is FluxMessageEvent.Success -> colorScheme.primary
+        is FluxMessageEvent.Info -> colorScheme.onSurfaceVariant
+    }
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -197,15 +191,19 @@ private fun FluxNotificationBannerContent(
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-            shape = RoundedCornerShape(12.dp),
-            shadowElevation = 6.dp,
-            tonalElevation = 2.dp,
+            color = containerColor,
+            contentColor = contentColor,
+            shape = ContinuousCard,
+            shadowElevation = 10.dp,
+            tonalElevation = 0.dp,
             modifier = Modifier
-                .widthIn(max = 420.dp),
+                .widthIn(max = 420.dp)
+                .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
+                .clip(ContinuousCard)
+                .mediaGlass(ContinuousCard),
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -215,21 +213,21 @@ private fun FluxNotificationBannerContent(
                         is FluxMessageEvent.Info -> Icons.Rounded.Info
                     },
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurface,
+                    tint = iconColor,
                     modifier = Modifier.size(20.dp),
                 )
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = event.message,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = contentColor,
+                    maxLines = 2,
                     modifier = Modifier.weight(1f, fill = false),
                 )
                 if (isPersistent && onRetry != null) {
                     Spacer(Modifier.width(8.dp))
                     TextButton(onClick = onRetry) {
-                        Text("重试", color = MaterialTheme.colorScheme.onSurface)
+                        Text("重试", color = contentColor)
                     }
                 }
                 if (isPersistent) {
@@ -241,7 +239,7 @@ private fun FluxNotificationBannerContent(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "关闭",
-                            tint = MaterialTheme.colorScheme.onSurface,
+                            tint = contentColor,
                             modifier = Modifier.size(16.dp),
                         )
                     }

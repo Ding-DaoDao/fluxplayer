@@ -20,7 +20,9 @@ val ContinuousSheetStart: Shape = ContinuousRoundedRectangle(
     bottomStart = CornerSize(36.dp),
 )
 
-val ContinuousDialog: Shape = ContinuousRoundedRectangle(32.dp)
+val ContinuousFloatingSheet: Shape = ContinuousRoundedRectangle(36.dp)
+
+val ContinuousDialog: Shape = ContinuousRoundedRectangle(34.dp)
 
 val ContinuousMenuContainer: Shape = ContinuousRoundedRectangle(22.dp)
 
@@ -29,6 +31,8 @@ val ContinuousMenuItem: Shape = ContinuousRoundedRectangle(18.dp)
 val ContinuousPlayerPanel: Shape = ContinuousRoundedRectangle(32.dp)
 
 val ContinuousCard: Shape = ContinuousRoundedRectangle(24.dp)
+
+val ContinuousTile: Shape = ContinuousRoundedRectangle(16.dp)
 
 fun continuousSegmentedShape(
     isFirst: Boolean,

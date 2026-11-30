@@ -5,9 +5,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -64,6 +62,9 @@ import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastRoundToInt
 import androidx.compose.ui.util.lerp
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaFloatingContent
 import com.kyant.backdrop.Backdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberCombinedBackdrop
@@ -153,7 +154,7 @@ fun FloatingNavBar(
     val isHorizontal = axis == NavAxis.Horizontal
 
     val accentColor = MaterialTheme.colorScheme.primary
-    val containerColor = MaterialTheme.colorScheme.surfaceContainer.copy(
+    val containerColor = MaterialTheme.colorScheme.mediaFloating.copy(
         alpha = if (isBlurEnabled) 0.4f * config.containerAlphaScale else 1f,
     )
 
@@ -600,12 +601,12 @@ private fun NavTabItem(
 ) {
     val scale = LocalNavTabScale.current
     val iconColor = if (selected) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
     val textColor = if (selected) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        MaterialTheme.colorScheme.primary
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -664,20 +665,21 @@ fun CollapsedGlassNavCapsule(
         config.navbarEnabled &&
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val containerColor = if (glassOn) {
-        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.42f * config.containerAlphaScale)
+        MaterialTheme.colorScheme.mediaFloating.copy(alpha = 0.42f * config.containerAlphaScale)
     } else {
-        MaterialTheme.colorScheme.surfaceBright
+        MaterialTheme.colorScheme.mediaFloating
     }
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val innerPillColor = if (glassOn) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.50f)
+        MaterialTheme.colorScheme.onSurface.copy(alpha = if (isDark) 0.14f else 0.08f)
     } else {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.78f)
+        MaterialTheme.colorScheme.mediaFloatingContent
     }
-    val contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-    val outlineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+    val contentColor = MaterialTheme.colorScheme.primary
 
     val shellModifier = if (glassOn) {
         modifier
+            .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
             .drawBackdrop(
                 backdrop = backdrop,
                 shape = { ContinuousCapsule },
@@ -697,14 +699,16 @@ fun CollapsedGlassNavCapsule(
                     }
                 },
                 highlight = { Highlight.Ambient },
+                // 显式关闭 drawBackdrop 默认大阴影，避免在父容器边界被裁切成底部方块阴影。
+                shadow = null,
                 onDrawSurface = { drawRect(containerColor) },
             )
             .clip(ContinuousCapsule)
     } else {
         modifier
+            .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
             .clip(ContinuousCapsule)
             .background(containerColor)
-            .border(BorderStroke(0.75.dp, outlineColor), ContinuousCapsule)
     }
 
     Box(

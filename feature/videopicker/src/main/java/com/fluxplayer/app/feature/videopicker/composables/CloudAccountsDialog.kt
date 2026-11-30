@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -40,6 +38,8 @@ import com.fluxplayer.app.core.data.cloud.CloudAccountLoginInfo
 import com.fluxplayer.app.core.data.cloud.CloudAccountRecovery
 import com.fluxplayer.app.core.data.cloud.CloudAccountStore
 import com.fluxplayer.app.core.data.quark.UcTvService
+import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
+import com.fluxplayer.app.core.ui.components.MediaDropdownMenu as DropdownMenu
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch

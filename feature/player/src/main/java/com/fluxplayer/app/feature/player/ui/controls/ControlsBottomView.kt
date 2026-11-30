@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -64,6 +63,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.fluxplayer.app.core.model.VideoContentScale
 import com.fluxplayer.app.core.ui.R
+import com.fluxplayer.app.core.ui.components.MediaDropdownMenu as DropdownMenu
 import com.fluxplayer.app.core.ui.extensions.copy
 import com.fluxplayer.app.feature.player.LocalUseMaterialYouControls
 import com.fluxplayer.app.feature.player.R as PlayerR
@@ -239,7 +239,6 @@ fun ControlsBottomView(
                         DropdownMenu(
                             expanded = showQualityMenu,
                             onDismissRequest = { showQualityMenu = false },
-                            modifier = Modifier.background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(8.dp)),
                         ) {
                             qualityOptions.forEach { option ->
                                 DropdownMenuItem(

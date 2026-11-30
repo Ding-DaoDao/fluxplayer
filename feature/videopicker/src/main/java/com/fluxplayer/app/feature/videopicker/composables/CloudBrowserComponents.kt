@@ -410,11 +410,6 @@ internal fun ItemCard(
 ) {
     val selected = selection?.contains(item) == true
     val colors = com.fluxplayer.app.core.ui.theme.FluxTheme.colorScheme
-    val rowBgColor by animateColorAsState(
-        targetValue = if (selected) colors.primaryContainer.copy(alpha = 0.45f) else colors.surface,
-        animationSpec = tween(180, easing = EaseOutCubic),
-        label = "ItemSelectionBg",
-    )
     val checkboxTint by animateColorAsState(
         targetValue = if (selected) colors.primary else colors.outlineVariant,
         animationSpec = tween(180, easing = EaseOutCubic),
@@ -424,7 +419,7 @@ internal fun ItemCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(rowBgColor)
+                .background(colors.surface)
                 .combinedClickable(
                     enabled = enabled && selection?.busy != true,
                     onClick = { if (selection?.active == true) selection.toggle(item) else onClick() },

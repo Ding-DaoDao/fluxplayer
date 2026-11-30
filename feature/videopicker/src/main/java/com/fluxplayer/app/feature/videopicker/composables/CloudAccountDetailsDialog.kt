@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -24,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.data.cloud.CloudAccountLoginInfo
 import com.fluxplayer.app.core.data.cloud.CloudAccountScope
 import com.fluxplayer.app.core.data.cloud.CloudAccountStore
+import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 

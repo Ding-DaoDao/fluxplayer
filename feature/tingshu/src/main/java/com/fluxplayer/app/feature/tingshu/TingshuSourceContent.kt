@@ -22,7 +22,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -51,11 +50,13 @@ import coil3.request.ImageRequest
 import com.fluxplayer.app.core.common.NaturalOrder
 import com.fluxplayer.app.core.tingshu.ListeningBook
 import com.fluxplayer.app.core.tingshu.TingshuRepository
+import com.fluxplayer.app.core.ui.components.MediaDropdownMenu as DropdownMenu
 import com.fluxplayer.app.core.ui.components.MediaPageLoading as AudiobookLoadingIndicator
 import com.fluxplayer.app.core.ui.components.MediaPullToRefreshBox as PullToRefreshBox
 import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.FluxTheme
+import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
 import com.fluxplayer.app.feature.player.AudiobookBookCard
 import com.fluxplayer.app.feature.player.PlayConfirmDialog
 import com.fluxplayer.app.feature.player.model.AudioBook
@@ -204,10 +205,11 @@ fun TingshuSourceContent(
             onRefresh = { if (pendingBook == null && !state.loading) viewModel.refresh() },
             modifier = Modifier.weight(1f),
         ) {
+            val scrollBottomPadding = LocalMediaScrollBottomPadding.current
             LazyColumn(
                 state = listState,
                 verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp + scrollBottomPadding),
             ) {
                 item(key = "header") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

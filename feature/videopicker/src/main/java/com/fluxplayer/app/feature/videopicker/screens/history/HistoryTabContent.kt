@@ -3,12 +3,10 @@ package com.fluxplayer.app.feature.videopicker.screens.history
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +66,8 @@ import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.ContinuousCard
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import com.fluxplayer.app.core.ui.theme.mediaCard
+import com.fluxplayer.app.core.ui.theme.mediaFloating
 import java.util.Calendar
 import java.util.concurrent.TimeUnit
 
@@ -198,7 +198,7 @@ fun HistoryTabContent(
                             val allSelected = selectedUris.size == allUris.size && allUris.isNotEmpty()
                             Surface(
                                 shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = MaterialTheme.colorScheme.mediaFloating,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -215,14 +215,14 @@ fun HistoryTabContent(
                                             imageVector = NextIcons.Close,
                                             contentDescription = "取消多选",
                                             modifier = Modifier.size(20.dp),
-                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            tint = MaterialTheme.colorScheme.onSurface,
                                         )
                                     }
                                     Text(
                                         text = "已选 ${selectedUris.size} 项",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.weight(1f),
                                     )
                                     TextButton(
@@ -457,15 +457,6 @@ private fun HistoryCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val cardShape = ContinuousCard
-    val containerColor by animateColorAsState(
-        targetValue = if (isSelected) {
-            colors.primaryContainer.copy(alpha = 0.55f)
-        } else {
-            colors.surfaceBright
-        },
-        animationSpec = tween(180),
-        label = "history-card-bg",
-    )
     val folderLabel = remember(history.parentPath) {
         history.parentPath
             ?.substringAfter('|', history.parentPath.orEmpty())
@@ -486,8 +477,7 @@ private fun HistoryCard(
             .clip(cardShape)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick),
         shape = cardShape,
-        color = containerColor,
-        border = if (isSelected) BorderStroke(1.5.dp, colors.primary) else null,
+        color = colors.mediaCard,
     ) {
         Row(
             modifier = Modifier

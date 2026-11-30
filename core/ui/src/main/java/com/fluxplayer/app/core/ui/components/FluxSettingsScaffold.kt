@@ -23,11 +23,13 @@ import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.MediaControlsBackdrop
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
+import com.fluxplayer.app.core.ui.theme.mediaPage
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 
 /**
- * AVBox 风格设置页骨架：`surfaceContainer` 柔和底画布 + 透明顶栏与悬浮玻璃返回键，
+ * AVBox 风格设置页骨架：统一的页面底色 + 透明顶栏与悬浮玻璃返回键，
  * 并向内部 provide [LocalMediaBackdrop]。
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
@@ -36,7 +38,7 @@ fun FluxSettingsScaffold(
     title: String,
     onNavigateUp: () -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.mediaPage,
     enableBlur: Boolean = true,
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -70,9 +72,9 @@ fun FluxSettingsScaffold(
                             content(padding)
                         }
                     }
-                    // 顶部柔和渐变遮罩，避免内容滚到透明顶栏下方时与标题重叠刺眼。
+                    // 仅在未开启液态玻璃时使用顶部柔和遮罩，开启玻璃时让底层内容自然滚过顶栏供真实折射采样。
                     val topPadding = padding.calculateTopPadding()
-                    if (topPadding > 0.dp) {
+                    if (topPadding > 0.dp && !mediaGlassEnabled()) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -1,5 +1,7 @@
 package com.fluxplayer.app.core.ui.theme
 
+import android.content.Context
+import android.content.res.Configuration
 import android.os.Build
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -13,6 +15,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.model.ApplicationPreferences
 import com.fluxplayer.app.core.model.ThemeColorSource
+import com.fluxplayer.app.core.model.ThemeConfig
+import com.fluxplayer.app.core.model.ThemePaletteStyle
 import com.kyant.backdrop.Backdrop
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamicColorScheme
@@ -24,40 +28,42 @@ val LocalMediaScrollBottomPadding = staticCompositionLocalOf { 0.dp }
 
 val LocalMediaBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 
-/** 系统壁纸与种子色共用 Material 配色体系，纯黑模式只覆盖深色背景层。 */
+/** 壁纸动态色与自定义色共用同一套界面层次。 */
 @Composable
 fun rememberMediaColorScheme(preferences: ApplicationPreferences, dark: Boolean): ColorScheme {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val base = remember(context, configuration, preferences.themeColorSource, preferences.themeSeedArgb, preferences.themePaletteStyle, dark) {
-        if (preferences.themeColorSource == ThemeColorSource.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        } else {
-            dynamicColorScheme(
-                seedColor = Color(preferences.themeSeedArgb),
-                isDark = dark,
-                style = PaletteStyle.valueOf(preferences.themePaletteStyle.algorithm),
-            )
-        }
-    }
-    return if (dark && preferences.useHighContrastDarkTheme) {
-        base.copy(
-            background = Color.Black,
-            surface = Color.Black,
-            surfaceDim = Color.Black,
-            surfaceContainerLowest = Color.Black,
-            surfaceContainerLow = Color(0xFF060606),
-            surfaceContainer = Color.Black,
-            surfaceContainerHigh = Color(0xFF0B0B0B),
-            surfaceContainerHighest = Color(0xFF121212),
-            surfaceBright = Color(0xFF141414),
-            surfaceVariant = Color(0xFF1A1A1A),
-            surfaceTint = Color.Black,
-        )
-    } else {
-        base
+    val source = preferences.themeColorSource
+    val seed = preferences.themeSeedArgb
+    val style = preferences.themePaletteStyle
+    val pureBlack = dark && preferences.useHighContrastDarkTheme
+    return remember(context, configuration, source, seed, style, dark, pureBlack) {
+        resolveMediaColorScheme(context, preferences, dark)
     }
 }
 
-/** 预设缩略卡直接使用相同的主题算法生成预览。 */
-fun mediaCustomColorScheme(seed: Int, style: com.fluxplayer.app.core.model.ThemePaletteStyle): ColorScheme = dynamicColorScheme(seedColor = Color(seed), isDark = false, style = PaletteStyle.valueOf(style.algorithm))
+fun resolveMediaColorScheme(
+    context: Context,
+    preferences: ApplicationPreferences,
+    dark: Boolean = when (preferences.themeConfig) {
+        ThemeConfig.ON -> true
+        ThemeConfig.OFF -> false
+        ThemeConfig.SYSTEM -> context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+    },
+): ColorScheme {
+    val pureBlack = dark && preferences.useHighContrastDarkTheme
+    if (preferences.themeColorSource == ThemeColorSource.SYSTEM && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val systemScheme = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        return systemScheme.withMediaSurfaces(systemScheme.primary, ThemePaletteStyle.TONAL_SPOT, dark, pureBlack, useSeedAccent = false)
+    }
+    return mediaCustomColorScheme(preferences.themeSeedArgb, preferences.themePaletteStyle, dark, pureBlack)
+}
+
+fun mediaCustomColorScheme(seed: Int, style: ThemePaletteStyle, dark: Boolean = false, pureBlack: Boolean = false): ColorScheme {
+    val seedColor = Color(seed or 0xFF000000.toInt())
+    return dynamicColorScheme(
+        seedColor = seedColor,
+        isDark = dark,
+        style = PaletteStyle.valueOf(style.algorithm),
+    ).withMediaSurfaces(seedColor, style, dark, pureBlack)
+}

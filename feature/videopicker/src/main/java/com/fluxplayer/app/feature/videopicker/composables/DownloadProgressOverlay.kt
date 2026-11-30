@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.fluxplayer.app.core.ui.components.MediaBottomSheet
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import kotlinx.coroutines.delay
 
@@ -197,7 +198,7 @@ fun DownloadBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    ModalBottomSheet(
+    MediaBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
     ) {

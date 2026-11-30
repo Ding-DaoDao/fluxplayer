@@ -5,7 +5,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -62,9 +61,10 @@ import com.fluxplayer.app.core.ui.theme.FluxSpacing
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.isFlatSurface
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaFloatingContent
 import com.fluxplayer.app.core.ui.theme.mediaGlass
 import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
-import com.fluxplayer.app.core.ui.theme.onAccent
 import com.fluxplayer.app.core.ui.theme.sectionDivider
 import kotlin.math.roundToInt
 
@@ -88,18 +88,15 @@ fun FullWidthNavBar(
     selectedKey: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    containerColor: Color = FluxTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.mediaFloating,
     contentColor: Color = FluxTheme.colorScheme.onSurface,
     shadowElevation: Dp = 0.dp,
 ) {
     val preferences = LocalMediaPreferences.current
     val flat = isFlatSurface()
-    val indicatorTarget = if (flat) MaterialTheme.colorScheme.primaryContainer else FluxTheme.colorScheme.primary
-    val onIndicatorTarget = if (flat) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        FluxTheme.colorScheme.primary.onAccent()
-    }
+    // 参考 FlClash：导航指示器保持中性明度台阶，选中状态用主色图标与标签标示。
+    val indicatorTarget = MaterialTheme.colorScheme.mediaFloatingContent
+    val onIndicatorTarget = MaterialTheme.colorScheme.primary
     val indicator by animateColorAsState(
         targetValue = indicatorTarget,
         animationSpec = tween(if (preferences.navAnimationsEnabled) 240 else 0),
@@ -116,7 +113,7 @@ fun FullWidthNavBar(
         label = "nav-bar-icon-idle",
     )
     val selectedLabelColor by animateColorAsState(
-        targetValue = contentColor,
+        targetValue = onIndicatorTarget,
         animationSpec = tween(if (preferences.navAnimationsEnabled) 220 else 0),
         label = "nav-bar-label",
     )
@@ -205,16 +202,16 @@ fun CapsuleDockBar(
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
     vertical: Boolean = false,
-    containerColor: Color = FluxTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.mediaFloating,
     contentColor: Color = FluxTheme.colorScheme.onSurface,
     shape: Shape = FluxRadius.PillShape,
     shadowElevation: Dp = 0.dp,
 ) {
     if (items.isEmpty()) return
     val preferences = LocalMediaPreferences.current
-    // 选中态统一使用柔和色底，标签常驻，切换时各入口保持原位。
-    val indicatorTarget = MaterialTheme.colorScheme.primaryContainer
-    val onIndicatorTarget = MaterialTheme.colorScheme.onPrimaryContainer
+    // 参考 FlClash：指示胶囊保持中性明度，选中态以主色内容标示。
+    val indicatorTarget = MaterialTheme.colorScheme.mediaFloatingContent
+    val onIndicatorTarget = MaterialTheme.colorScheme.primary
     val indicator by animateColorAsState(
         targetValue = indicatorTarget,
         animationSpec = tween(if (preferences.navAnimationsEnabled) 240 else 0),
@@ -273,7 +270,6 @@ fun CapsuleDockBar(
         color = containerColor,
         contentColor = contentColor,
         shadowElevation = shadowElevation,
-        border = BorderStroke(1.dp, FluxTheme.colorScheme.onSurface.copy(alpha = 0.08f)),
     ) {
         if (vertical) {
             Column(Modifier.padding(4.dp).selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {

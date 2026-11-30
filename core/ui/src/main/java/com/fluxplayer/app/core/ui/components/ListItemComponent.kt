@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
 import com.fluxplayer.app.core.ui.theme.continuousSegmentedShape
+import com.fluxplayer.app.core.ui.theme.mediaCard
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
@@ -31,8 +32,8 @@ fun NextSegmentedListItem(
     isLastItem: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
     colors: ListItemColors = ListItemDefaults.segmentedColors(
-        containerColor = if (LocalMediaShell.current) MaterialTheme.colorScheme.surfaceBright else MaterialTheme.colorScheme.surfaceContainerLow,
-        selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+        containerColor = MaterialTheme.colorScheme.mediaCard,
+        selectedContainerColor = MaterialTheme.colorScheme.mediaCard,
     ),
     shapes: ListItemShapes = ListItemDefaults.shapes(),
     leadingContent: @Composable (() -> Unit)? = null,
@@ -92,7 +93,7 @@ fun ListSectionTitle(
         top = 20.dp,
         bottom = 8.dp,
     ),
-    color: Color = MaterialTheme.colorScheme.primary,
+    color: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     Text(
         text = text,

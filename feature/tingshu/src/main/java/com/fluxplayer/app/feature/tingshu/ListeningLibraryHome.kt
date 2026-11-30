@@ -3,7 +3,6 @@ package com.fluxplayer.app.feature.tingshu
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -45,7 +44,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -72,6 +70,8 @@ import com.fluxplayer.app.core.ui.cache.rememberBookCoverImageLoader
 import com.fluxplayer.app.core.ui.components.FluxLinearProgressIndicator
 import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.ContinuousCard
+import com.fluxplayer.app.core.ui.theme.ContinuousTile
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
@@ -88,8 +88,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
-private val HomeShapeLarge = RoundedCornerShape(28.dp)
-private val HomeShapeMedium = RoundedCornerShape(20.dp)
+private val HomeShapeLarge = ContinuousCard
+private val HomeShapeMedium = ContinuousTile
 private val HomeShapeSmall = RoundedCornerShape(12.dp)
 
 /**
@@ -310,17 +310,17 @@ fun ListeningLibraryHome(
             }
         }
         item(key = "local", span = { GridItemSpan(maxLineSpan) }) {
-            Surface(onClick = onLocalClick, shape = HomeShapeLarge, color = colors.primaryContainer) {
+            Surface(onClick = onLocalClick, shape = HomeShapeLarge, color = colors.surfaceBright) {
                 Row(Modifier.padding(18.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("本地书库", style = FluxTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.onPrimaryContainer)
+                        Text("本地书库", style = FluxTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.onSurface)
                         Spacer(Modifier.height(8.dp))
-                        Text(if (hasLocalPath) "$localBookCount 本藏书 · 随时开听" else "在听书配置中选择书库目录", style = FluxTheme.typography.bodySmall, color = colors.onPrimaryContainer.copy(alpha = 0.75f))
+                        Text(if (hasLocalPath) "$localBookCount 本藏书 · 随时开听" else "在听书配置中选择书库目录", style = FluxTheme.typography.bodySmall, color = colors.onSurfaceVariant)
                         Spacer(Modifier.height(16.dp))
-                        Text("打开书库  →", style = FluxTheme.typography.labelLarge, color = colors.onPrimaryContainer)
+                        Text("打开书库  →", style = FluxTheme.typography.labelLarge, color = colors.primary)
                     }
-                    Box(Modifier.size(68.dp).background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(22.dp)), contentAlignment = Alignment.Center) {
-                        Icon(NextIcons.Headset, null, tint = colors.onPrimaryContainer, modifier = Modifier.size(34.dp))
+                    Box(Modifier.size(68.dp).background(colors.surfaceContainerHigh, HomeShapeMedium), contentAlignment = Alignment.Center) {
+                        Icon(NextIcons.Headset, null, tint = colors.onSurface, modifier = Modifier.size(34.dp))
                     }
                 }
             }
@@ -383,7 +383,6 @@ private fun CloudLibraryCard(source: ListeningSource, onClick: () -> Unit, onLon
     Surface(
         shape = HomeShapeMedium,
         color = colors.surfaceBright,
-        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.35f)),
         modifier = Modifier
             .clip(HomeShapeMedium)
             .combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "书源配置"),
@@ -608,10 +607,10 @@ private fun NowPlayingBanner(
     Surface(
         onClick = onClick,
         shape = HomeShapeLarge,
-        color = colors.primaryContainer,
+        color = colors.surfaceBright,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Box(Modifier.background(Brush.horizontalGradient(listOf(colors.primaryContainer, colors.surfaceContainerLow)))) {
+        Box {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -630,14 +629,14 @@ private fun NowPlayingBanner(
                                 .size(6.dp)
                                 .clip(CircleShape)
                                 .background(
-                                    if (playing) colors.primary else colors.onPrimaryContainer.copy(alpha = 0.45f),
+                                    if (playing) colors.primary else colors.onSurface.copy(alpha = 0.45f),
                                 ),
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = if (loading) "缓冲中" else if (playing) "正在播放" else "继续收听",
                             style = FluxTheme.typography.labelMedium,
-                            color = colors.onPrimaryContainer.copy(alpha = 0.8f),
+                            color = colors.onSurface.copy(alpha = 0.8f),
                         )
                     }
                     Spacer(Modifier.height(4.dp))
@@ -645,7 +644,7 @@ private fun NowPlayingBanner(
                         text = title,
                         style = FluxTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
-                        color = colors.onPrimaryContainer,
+                        color = colors.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -654,7 +653,7 @@ private fun NowPlayingBanner(
                         Text(
                             text = episodeTitle,
                             style = FluxTheme.typography.bodySmall,
-                            color = colors.onPrimaryContainer.copy(alpha = 0.75f),
+                            color = colors.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -676,7 +675,7 @@ private fun NowPlayingBanner(
                             Text(
                                 text = "${formatHomeTime(position)} / ${formatHomeTime(duration)}",
                                 style = FluxTheme.typography.labelSmall,
-                                color = colors.onPrimaryContainer.copy(alpha = 0.75f),
+                                color = colors.onSurfaceVariant,
                                 maxLines = 1,
                             )
                         }
@@ -685,7 +684,7 @@ private fun NowPlayingBanner(
                         Text(
                             text = "已听到 ${formatHomeTime(position)}",
                             style = FluxTheme.typography.labelSmall,
-                            color = colors.onPrimaryContainer.copy(alpha = 0.7f),
+                            color = colors.onSurface.copy(alpha = 0.7f),
                             maxLines = 1,
                         )
                     }
@@ -719,7 +718,7 @@ private fun EmptySourceEntryCard() {
     val colors = FluxTheme.colorScheme
     Surface(
         shape = HomeShapeMedium,
-        color = colors.surfaceContainer,
+        color = colors.surfaceBright,
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -853,7 +852,7 @@ private fun RecentBookRow(
 
     Surface(
         shape = HomeShapeMedium,
-        color = colors.surfaceContainer,
+        color = colors.surfaceBright,
         modifier = Modifier.fillMaxWidth().clip(HomeShapeMedium).combinedClickable(onClick = onClick, onLongClick = onLongClick, onLongClickLabel = "删除收听记录"),
     ) {
         Row(

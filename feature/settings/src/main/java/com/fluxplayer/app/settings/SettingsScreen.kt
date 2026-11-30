@@ -68,7 +68,7 @@ fun SettingsScreen(
                         modifier = Modifier.padding(start = 12.dp),
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         rows.forEachIndexed { index, row ->

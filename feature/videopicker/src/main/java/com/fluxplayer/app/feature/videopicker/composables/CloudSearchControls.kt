@@ -239,12 +239,12 @@ internal fun CloudSearchFilterBar(
     var menu by remember { mutableStateOf(false) }
     val categoryActive = category != CloudSearchCategory.All
     val categoryBg by animateColorAsState(
-        targetValue = if (categoryActive) colors.primaryContainer else fieldBg,
+        targetValue = if (categoryActive) colors.primary else fieldBg,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "CategoryChipBg",
     )
     val categoryFg by animateColorAsState(
-        targetValue = if (categoryActive) colors.onPrimaryContainer else colors.onSurfaceVariant,
+        targetValue = if (categoryActive) colors.onPrimary else colors.onSurfaceVariant,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "CategoryChipFg",
     )
@@ -313,12 +313,12 @@ internal fun CloudSearchFilterBar(
 private fun ScopeSegmentPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = FluxTheme.colorScheme
     val bg by animateColorAsState(
-        targetValue = if (selected) colors.secondaryContainer else Color.Transparent,
+        targetValue = if (selected) colors.primary else Color.Transparent,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "ScopePillBg",
     )
     val fg by animateColorAsState(
-        targetValue = if (selected) colors.onSecondaryContainer else colors.onSurfaceVariant,
+        targetValue = if (selected) colors.onPrimary else colors.onSurfaceVariant,
         animationSpec = tween(180, easing = EaseOutCubic),
         label = "ScopePillFg",
     )

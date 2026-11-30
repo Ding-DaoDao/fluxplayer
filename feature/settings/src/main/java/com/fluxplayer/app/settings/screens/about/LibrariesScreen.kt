@@ -30,6 +30,7 @@ import com.fluxplayer.app.core.ui.components.FluxNotificationState
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.components.NextSegmentedListItem
 import com.fluxplayer.app.core.ui.extensions.plus
+import com.fluxplayer.app.core.ui.theme.mediaInset
 import com.mikepenz.aboutlibraries.Libs
 import com.mikepenz.aboutlibraries.util.withContext
 
@@ -90,7 +91,8 @@ fun LibrariesScreen(
                             ) {
                                 library.licenses.forEach {
                                     Badge(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        containerColor = MaterialTheme.colorScheme.mediaInset,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                     ) {
                                         Text(text = it.name, modifier = Modifier.padding(horizontal = 2.dp))
                                     }

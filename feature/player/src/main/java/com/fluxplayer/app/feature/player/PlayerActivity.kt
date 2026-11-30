@@ -44,7 +44,7 @@ import com.fluxplayer.app.core.common.extensions.getMediaContentUri
 import com.fluxplayer.app.core.data.extractor.ThumbnailExtractor
 import com.fluxplayer.app.core.data.repository.AudiobookProgressRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
-import com.fluxplayer.app.core.model.AccentPreset
+import com.fluxplayer.app.core.model.SurfaceStyle
 import com.fluxplayer.app.core.model.ThemeConfig
 import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerCloseTransition
 import com.fluxplayer.app.core.ui.extensions.applyAudioPlayerOpenTransition
@@ -196,7 +196,8 @@ class PlayerActivity : ComponentActivity() {
 
                     NextPlayerTheme(
                         darkTheme = shouldUseDarkTheme,
-                        accentPreset = appPrefs?.accentPreset ?: AccentPreset.Default,
+                        preferences = appPrefs,
+                        surfaceStyle = appPrefs?.surfaceStyle ?: SurfaceStyle.Default,
                     ) {
                         val mp = player
                         // 从路径提取书名，供 loading 界面使用
@@ -259,7 +260,8 @@ class PlayerActivity : ComponentActivity() {
                     // 使弹幕/设置等面板的强调色与主界面一致
                     NextPlayerTheme(
                         darkTheme = true,
-                        accentPreset = appPrefs?.accentPreset ?: AccentPreset.Default,
+                        preferences = appPrefs,
+                        surfaceStyle = appPrefs?.surfaceStyle ?: SurfaceStyle.Default,
                     ) {
                         MediaPlayerScreen(
                             player = player,

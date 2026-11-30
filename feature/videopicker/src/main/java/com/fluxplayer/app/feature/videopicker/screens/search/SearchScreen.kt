@@ -3,6 +3,9 @@ package com.fluxplayer.app.feature.videopicker.screens.search
 import android.net.Uri
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +13,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -34,12 +39,17 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -51,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.PreviewLightDark
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import kotlinx.coroutines.delay
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.domain.SearchResults
 import com.fluxplayer.app.core.domain.asRootFolder
@@ -70,7 +81,15 @@ import com.fluxplayer.app.core.ui.components.NextTopAppBar
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.extensions.copy
 import com.fluxplayer.app.core.ui.extensions.plus
+import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
+import com.fluxplayer.app.core.ui.theme.mediaPage
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.fluxplayer.app.feature.videopicker.composables.FolderItem
 import com.fluxplayer.app.feature.videopicker.composables.MediaView
 
@@ -104,61 +123,123 @@ internal fun SearchScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
 
-    LaunchedEffect(Unit) {
+    var searchExpanded by remember { mutableStateOf(false) }
+    LaunchedEffect(uiState.preferences.navAnimationsEnabled) {
+        if (uiState.preferences.navAnimationsEnabled) {
+            withFrameNanos { }
+            searchExpanded = true
+            delay(260)
+        } else {
+            searchExpanded = true
+        }
         focusRequester.requestFocus()
     }
 
+    val backdrop = rememberLayerBackdrop()
+    CompositionLocalProvider(LocalMediaBackdrop provides backdrop) {
     Scaffold(
         topBar = {
             NextTopAppBar(
                 title = {
-                    OutlinedTextField(
-                        value = uiState.query,
-                        onValueChange = { onEvent(SearchUiEvent.OnQueryChange(it)) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(focusRequester),
-                        placeholder = {
-                            Text(
-                                text = stringResource(R.string.search_videos_and_folders),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                    BoxWithConstraints(Modifier.fillMaxWidth()) {
+                        val fieldWidth by animateDpAsState(
+                            targetValue = if (searchExpanded) maxWidth else 48.dp,
+                            animationSpec = if (uiState.preferences.navAnimationsEnabled) {
+                                spring(dampingRatio = 0.78f, stiffness = 390f)
+                            } else {
+                                snap()
+                            },
+                            label = "search-field-expand",
+                        )
+                        val fieldReveal by androidx.compose.animation.core.animateFloatAsState(
+                            targetValue = if (searchExpanded) 1f else 0f,
+                            animationSpec = if (uiState.preferences.navAnimationsEnabled) {
+                                spring(dampingRatio = 0.78f, stiffness = 390f)
+                            } else {
+                                snap()
+                            },
+                            label = "search-field-reveal",
+                        )
+                        val glassOn = mediaGlassEnabled()
+                        val fieldContainerColor = MaterialTheme.colorScheme.mediaFloating.copy(
+                            alpha = if (glassOn) 0.56f else 1f,
+                        )
+                        Box(
+                            Modifier
+                                .width(fieldWidth)
+                                .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
+                                .clip(CircleShape)
+                                .mediaGlass(CircleShape),
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.query,
+                                onValueChange = { onEvent(SearchUiEvent.OnQueryChange(it)) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                                    .graphicsLayer {
+                                        alpha = fieldReveal
+                                        scaleX = 0.96f + fieldReveal * 0.04f
+                                    },
+                                placeholder = {
+                                    Text(
+                                        text = stringResource(R.string.search_videos_and_folders),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f),
+                                    )
+                                },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                trailingIcon = {
+                                    if (uiState.query.isNotEmpty()) {
+                                        FluxIconButton(onClick = { onEvent(SearchUiEvent.OnQueryChange("")) }) {
+                                            FluxIcon(
+                                                imageVector = NextIcons.Close,
+                                                contentDescription = stringResource(R.string.clear_history),
+                                            )
+                                        }
+                                    } else if (uiState.isSearching) {
+                                        MediaLoadingIndicator(
+                                            modifier = Modifier.size(24.dp),
+                                            strokeWidth = 2.dp,
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        onEvent(SearchUiEvent.OnSearch(uiState.query))
+                                        keyboardController?.hide()
+                                    },
+                                ),
+                                shape = CircleShape,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedContainerColor = fieldContainerColor,
+                                    unfocusedContainerColor = fieldContainerColor,
+                                    unfocusedBorderColor = Color.Transparent,
+                                    focusedBorderColor = Color.Transparent,
+                                    errorBorderColor = Color.Transparent,
+                                    disabledBorderColor = Color.Transparent,
+                                ),
                             )
-                        },
-                        textStyle = MaterialTheme.typography.bodyLarge,
-                        trailingIcon = {
-                            if (uiState.query.isNotEmpty()) {
-                                FluxIconButton(onClick = { onEvent(SearchUiEvent.OnQueryChange("")) }) {
+                            if (fieldReveal < 1f) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .size(48.dp)
+                                        .graphicsLayer { alpha = 1f - fieldReveal },
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     FluxIcon(
-                                        imageVector = NextIcons.Close,
-                                        contentDescription = stringResource(R.string.clear_history),
+                                        imageVector = NextIcons.Search,
+                                        contentDescription = stringResource(R.string.search_videos_and_folders),
                                     )
                                 }
-                            } else if (uiState.isSearching) {
-                                MediaLoadingIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp,
-                                )
                             }
-                        },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                onEvent(SearchUiEvent.OnSearch(uiState.query))
-                                keyboardController?.hide()
-                            },
-                        ),
-                        shape = CircleShape,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedBorderColor = Color.Transparent,
-                            focusedBorderColor = Color.Transparent,
-                            errorBorderColor = Color.Transparent,
-                            disabledBorderColor = Color.Transparent,
-                        ),
-                    )
+                        }
+                    }
                 },
                 navigationIcon = {
                     com.fluxplayer.app.core.ui.components.GlassTopBarIconButton(
@@ -169,11 +250,12 @@ internal fun SearchScreen(
                 },
             )
         },
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = MaterialTheme.colorScheme.mediaPage,
     ) { scaffoldPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .layerBackdrop(backdrop)
                 .padding(top = scaffoldPadding.calculateTopPadding())
                 .padding(start = scaffoldPadding.calculateStartPadding(LocalLayoutDirection.current)),
         ) {
@@ -181,7 +263,7 @@ internal fun SearchScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                    .background(MaterialTheme.colorScheme.mediaPage),
             ) {
                 val updatedScaffoldPadding = scaffoldPadding.copy(top = 0.dp, start = 0.dp)
                 val crossfadeTween = tween<Float>(200)
@@ -217,6 +299,7 @@ internal fun SearchScreen(
                 }
             }
         }
+    }
     }
 }
 

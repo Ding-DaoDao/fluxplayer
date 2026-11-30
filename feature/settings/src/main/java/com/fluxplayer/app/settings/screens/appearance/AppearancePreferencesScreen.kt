@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -48,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -72,9 +74,17 @@ import com.fluxplayer.app.core.ui.components.ClickablePreferenceItem
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.components.ListSectionTitle
 import com.fluxplayer.app.core.ui.components.PreferenceSwitch
+import com.fluxplayer.app.core.ui.theme.ContinuousTile
+import com.fluxplayer.app.core.ui.theme.LocalFluxStyle
+import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaCard
 import com.fluxplayer.app.core.ui.theme.mediaCustomColorScheme
+import com.fluxplayer.app.core.ui.theme.rememberMediaColorScheme
 import com.fluxplayer.app.settings.extensions.name
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private const val DisabledAlpha = 0.45f
 
@@ -87,7 +97,20 @@ private const val PresetSeedNarrowColumns = 4
 private const val PresetSeedWideColumns = 8
 
 private val PresetSeeds = listOf(R.string.avbox_theme_seed_red to 0xFFD02020.toInt(), R.string.avbox_theme_seed_orange to 0xFFE07A00.toInt(), R.string.avbox_theme_seed_yellow to 0xFFB08000.toInt(), R.string.avbox_theme_seed_green to 0xFF208040.toInt(), R.string.avbox_theme_seed_cyan to 0xFF008080.toInt(), R.string.avbox_theme_seed_blue to 0xFF1B6EF3.toInt(), R.string.avbox_theme_seed_purple to 0xFF6750A4.toInt(), R.string.avbox_theme_seed_pink to 0xFFB04080.toInt())
-private val PaletteStyles = listOf(ThemePaletteStyle.TONAL_SPOT to R.string.avbox_theme_style_tonal_spot, ThemePaletteStyle.VIBRANT to R.string.avbox_theme_style_vibrant, ThemePaletteStyle.EXPRESSIVE to R.string.avbox_theme_style_expressive, ThemePaletteStyle.NEUTRAL to R.string.avbox_theme_style_neutral, ThemePaletteStyle.MONOCHROME to R.string.avbox_theme_style_monochrome, ThemePaletteStyle.FIDELITY to R.string.avbox_theme_style_fidelity, ThemePaletteStyle.CONTENT to R.string.avbox_theme_style_content, ThemePaletteStyle.RAINBOW to R.string.avbox_theme_style_rainbow, ThemePaletteStyle.FRUIT_SALAD to R.string.avbox_theme_style_fruit_salad)
+// 参考 FlClash 精简为 4 种差异清晰的配色风格（鲜明 / 染色 / 柔和 / 单色），旧配置仍可在选择器中保留显示。
+private val CorePaletteStyles = listOf(
+    ThemePaletteStyle.VIBRANT to R.string.avbox_theme_style_vibrant,
+    ThemePaletteStyle.CONTENT to R.string.avbox_theme_style_content,
+    ThemePaletteStyle.TONAL_SPOT to R.string.avbox_theme_style_tonal_spot,
+    ThemePaletteStyle.MONOCHROME to R.string.avbox_theme_style_monochrome,
+)
+private val LegacyPaletteStyleLabels = mapOf(
+    ThemePaletteStyle.EXPRESSIVE to R.string.avbox_theme_style_expressive,
+    ThemePaletteStyle.NEUTRAL to R.string.avbox_theme_style_neutral,
+    ThemePaletteStyle.FIDELITY to R.string.avbox_theme_style_fidelity,
+    ThemePaletteStyle.RAINBOW to R.string.avbox_theme_style_rainbow,
+    ThemePaletteStyle.FRUIT_SALAD to R.string.avbox_theme_style_fruit_salad,
+)
 
 @Composable
 fun AppearancePreferencesScreen(onNavigateUp: () -> Unit, viewModel: AppearancePreferencesViewModel = hiltViewModel()) {
@@ -111,7 +134,7 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
     FluxSettingsScaffold(stringResource(R.string.appearance_name), onBack) { padding ->
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
             Spacer(Modifier.height(padding.calculateTopPadding()))
-            SettingsCard(SettingsCardPosition.SINGLE) { Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) { PhoneMockupPreview() } }
+            SettingsCard(SettingsCardPosition.SINGLE) { ThemeComparison(p) }
             SettingsGroup(stringResource(R.string.avbox_theme_color)) {
                 ThemeCard(SettingsCardPosition.FIRST) {
                     CustomThemeSwitchRow(isCustom) { checked -> update { it.copy(themeColorSource = if (checked) ThemeColorSource.CUSTOM else ThemeColorSource.SYSTEM) } }
@@ -153,6 +176,13 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
                 PreferenceSwitch(stringResource(R.string.floating_bottom_bar), isChecked = p.useFloatingBottomBar, onClick = { update { it.copy(useFloatingBottomBar = !it.useFloatingBottomBar) } }, isFirstItem = true)
                 ClickablePreferenceItem(stringResource(R.string.nav_style), description = p.navStyle.label, enabled = p.useFloatingBottomBar, onClick = { event(AppearancePreferencesEvent.ShowDialog(AppearancePreferenceDialog.NavStyle)) })
                 PreferenceSwitch("导航切换动画", isChecked = p.navAnimationsEnabled, onClick = { update { it.copy(navAnimationsEnabled = !it.navAnimationsEnabled) } })
+                PreferenceSwitch(
+                    "标签页滑动切换",
+                    description = if (p.useTabSlideAnimation) "水平滑动切换（关闭则原地淡入）" else "原地交叉淡入切换",
+                    enabled = p.navAnimationsEnabled,
+                    isChecked = p.useTabSlideAnimation,
+                    onClick = { update { it.copy(useTabSlideAnimation = !it.useTabSlideAnimation) } },
+                )
                 PreferenceSwitch("底栏拖动切换", description = "仅在悬浮胶囊底栏生效", enabled = p.useFloatingBottomBar && p.navStyle == NavStyle.DOCK, isChecked = p.navGesturesEnabled, onClick = { update { it.copy(navGesturesEnabled = !it.navGesturesEnabled) } })
                 PreferenceSwitch("隐藏状态栏", description = "应用页面生效，播放器设置保持独立", isChecked = p.hideStatusBar, onClick = { update { it.copy(hideStatusBar = !it.hideStatusBar) } }, isLastItem = true)
             }
@@ -191,6 +221,46 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
                     })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ThemeComparison(preferences: ApplicationPreferences) {
+    val light = rememberMediaColorScheme(preferences, dark = false)
+    val dark = rememberMediaColorScheme(preferences, dark = true)
+    val floatingBar = preferences.useFloatingBottomBar
+    val liquidGlass = preferences.useLiquidGlass && floatingBar && preferences.navStyle == NavStyle.DOCK
+    val animateTabs = preferences.navAnimationsEnabled
+    val slideTabs = preferences.useTabSlideAnimation
+    Row(
+        Modifier.fillMaxWidth().padding(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PhoneMockupPreview(
+                scheme = light,
+                modifier = Modifier.fillMaxWidth(),
+                floatingBar = floatingBar,
+                liquidGlass = liquidGlass,
+                animateTabs = animateTabs,
+                slideTabs = slideTabs,
+            )
+            Text(stringResource(R.string.avbox_theme_mode_light), style = MaterialTheme.typography.labelLarge)
+        }
+        Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            PhoneMockupPreview(
+                scheme = dark,
+                modifier = Modifier.fillMaxWidth(),
+                floatingBar = floatingBar,
+                liquidGlass = liquidGlass,
+                animateTabs = animateTabs,
+                slideTabs = slideTabs,
+            )
+            Text(
+                stringResource(if (preferences.useHighContrastDarkTheme) R.string.avbox_theme_pure_black else R.string.avbox_theme_mode_dark),
+                style = MaterialTheme.typography.labelLarge,
+            )
         }
     }
 }
@@ -363,13 +433,17 @@ private fun VariantSelectorRow(
             color = MaterialTheme.colorScheme.onSurface,
         )
         Spacer(Modifier.height(8.dp))
+        val displayedStyles = remember(currentStyle) {
+            val legacyLabel = LegacyPaletteStyleLabels[currentStyle]
+            if (legacyLabel != null) CorePaletteStyles + (currentStyle to legacyLabel) else CorePaletteStyles
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PaletteStyles.forEach { (style, labelRes) ->
+            displayedStyles.forEach { (style, labelRes) ->
                 FilterChip(
                     selected = currentStyle == style,
                     onClick = { onStyleSelected(style) },
@@ -437,22 +511,25 @@ private fun PresetSeedCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val dark = LocalFluxStyle.current.isDark
+    val pureBlack = LocalMediaPreferences.current.useHighContrastDarkTheme
     val previewScheme by produceState(
         initialValue = MaterialTheme.colorScheme,
         key1 = seedArgb,
         key2 = style,
+        key3 = dark to pureBlack,
     ) {
-        value = mediaCustomColorScheme(seedArgb, style)
+        value = withContext(Dispatchers.Default) { mediaCustomColorScheme(seedArgb, style, dark, pureBlack) }
     }
     val borderColor = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
-    val cardShape = RoundedCornerShape(16.dp)
+    val cardShape = ContinuousTile
     Surface(
         modifier = modifier
             .aspectRatio(1f)
             .clip(cardShape)
-            .clickable(enabled = enabled, onClick = onClick),
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick),
         shape = cardShape,
-        color = previewScheme.surfaceContainer,
+        color = previewScheme.mediaCard,
         border = BorderStroke(2.dp, borderColor),
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -500,13 +577,13 @@ private fun PresetSeedCard(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(barHeight)
-                                .background(previewScheme.secondary, RoundedCornerShape(blockCorner)),
+                                .background(previewScheme.mediaBlock, RoundedCornerShape(blockCorner)),
                         )
                         Box(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(barHeight)
-                                .background(previewScheme.tertiary, RoundedCornerShape(blockCorner)),
+                                .background(previewScheme.primaryContainer, RoundedCornerShape(blockCorner)),
                         )
                     }
                     Spacer(Modifier.height(gap))

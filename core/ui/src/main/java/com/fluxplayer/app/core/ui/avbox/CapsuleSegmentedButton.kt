@@ -2,11 +2,7 @@
 
 package com.fluxplayer.app.core.ui.avbox
 
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,11 +22,9 @@ import androidx.compose.material3.ToggleButton
 import androidx.compose.material3.ToggleButtonDefaults
 import androidx.compose.material3.ToggleButtonShapes
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -40,6 +34,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaBlock
 
 enum class SegmentStyle { Connected, Track, Separated }
 
@@ -71,7 +67,7 @@ fun <T> CapsuleSegmentedButton(
     onOptionSelected: (T) -> Unit,
     modifier: Modifier = Modifier,
     style: SegmentStyle = SegmentStyle.Connected,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
+    containerColor: Color = MaterialTheme.colorScheme.mediaBlock,
 ) {
     val selectedIndex = options.indexOfFirst { it.value == selectedValue }.coerceAtLeast(0)
 
@@ -157,17 +153,10 @@ private fun <T> CapsuleToggleButton(
     containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHighest,
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.45f, stiffness = Spring.StiffnessMediumLow),
-        label = "capsuleScale",
-    )
 
     val segmentModifier = modifier
         .semantics { role = Role.RadioButton }
-        .scale(scale)
+        .elasticPress(enabled = !checked, maxGrowthDp = 2.dp, maxPullDp = 1.5.dp)
 
     if (style == SegmentStyle.Track) {
         ToggleButton(

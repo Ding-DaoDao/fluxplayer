@@ -2,11 +2,6 @@ package com.fluxplayer.app.settings.screens.about
 
 import android.content.Context
 import android.os.Build
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -20,25 +15,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
@@ -55,6 +44,8 @@ import com.fluxplayer.app.core.ui.components.FluxNotificationBanner
 import com.fluxplayer.app.core.ui.components.FluxNotificationState
 import com.fluxplayer.app.core.ui.components.FluxSettingsScaffold
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.ContinuousCard
+import com.fluxplayer.app.core.ui.theme.mediaCard
 
 private const val GITHUB_URL = "https://github.com/Ding-DaoDao/fluxplayer"
 
@@ -125,105 +116,69 @@ fun AboutApp(
     val appVersion = remember { context.appVersion() }
     val appIcon = remember { context.appIcon()?.asImageBitmap() }
 
-    val colorPrimary = MaterialTheme.colorScheme.primaryContainer
-    val colorTertiary = MaterialTheme.colorScheme.tertiaryContainer
-
-    val transition = rememberInfiniteTransition()
-    val fraction by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 5000),
-            repeatMode = RepeatMode.Reverse,
-        ),
-    )
-    val cornerRadius = 24.dp
-
-    Column(
+    Surface(
         modifier = modifier
-            .padding(
-                vertical = 16.dp,
-                horizontal = 8.dp,
-            )
-            .drawWithCache {
-                val colors = listOf(colorPrimary, colorTertiary)
-                val radiusPx = CornerRadius(cornerRadius.toPx(), cornerRadius.toPx())
-                onDrawBehind {
-                    val cx = size.width - size.width * fraction
-                    val cy = size.height * fraction
-                    val gradient = Brush.radialGradient(
-                        colors = colors,
-                        center = Offset(cx, cy),
-                        radius = 800f,
-                    )
-                    drawRoundRect(
-                        brush = gradient,
-                        cornerRadius = radiusPx,
-                    )
-                }
-            }
-            .padding(all = 24.dp)
+            .padding(vertical = 16.dp, horizontal = 8.dp)
             .fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(24.dp),
+        shape = ContinuousCard,
+        color = MaterialTheme.colorScheme.mediaCard,
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(24.dp),
         ) {
-            appIcon?.let {
-                Image(
-                    bitmap = it,
-                    contentDescription = stringResource(R.string.app_logo_desc),
-                    modifier = Modifier.size(48.dp).clip(CircleShape),
-                )
-            }
-            Column {
-                Text(
-                    text = stringResource(id = R.string.app_name),
-                    fontSize = 22.sp,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = appVersion,
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        text = stringResource(R.string.by, stringResource(R.string.app_developer)),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                appIcon?.let {
+                    Image(
+                        bitmap = it,
+                        contentDescription = stringResource(R.string.app_logo_desc),
+                        modifier = Modifier.size(48.dp).clip(CircleShape),
                     )
                 }
-            }
-        }
+                Column {
+                    Text(
+                        text = stringResource(id = R.string.app_name),
+                        fontSize = 22.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
 
-        Button(
-            onClick = onGithubClick,
-            colors = ButtonDefaults.buttonColors(
-                contentColor = MaterialTheme.colorScheme.onTertiary,
-                disabledContentColor = MaterialTheme.colorScheme.onTertiary.copy(alpha = .12f),
-                containerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.8f),
-                disabledContainerColor = MaterialTheme.colorScheme.tertiary.copy(alpha = .12f),
-            ),
-            shape = RoundedCornerShape(8.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_github),
-                contentDescription = null,
-                modifier = Modifier.size(24.dp),
-            )
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = stringResource(R.string.github))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = appVersion,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                        )
+                        Text(
+                            text = stringResource(R.string.by, stringResource(R.string.app_developer)),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = onGithubClick,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_github),
+                    contentDescription = null,
+                    modifier = Modifier.size(24.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.github))
+            }
         }
     }
 }

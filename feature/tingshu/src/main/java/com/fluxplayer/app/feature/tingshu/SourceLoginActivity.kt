@@ -40,11 +40,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 import com.fluxplayer.app.core.tingshu.AliyunOAuthLogin
 import com.fluxplayer.app.core.tingshu.AliyunWebLogin
 import com.fluxplayer.app.core.tingshu.SourceHost
 import com.fluxplayer.app.core.ui.components.CloudLoginChrome
+import com.fluxplayer.app.core.ui.theme.mediaPage
+import com.fluxplayer.app.feature.player.AudioPlayerTheme
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -146,12 +151,18 @@ class SourceLoginActivity : ComponentActivity() {
             },
         )
 
-        // LoginPage 用的是浅色 MaterialTheme，窗口底色也设成白色：
-        // 之前这里继承 android:Theme.Material（深色），首帧之前就是一整块黑。
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.WHITE))
         setContent {
-            MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
+            AudioPlayerTheme {
+                val page = MaterialTheme.colorScheme.mediaPage
+                LaunchedEffect(page) {
+                    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(page.toArgb()))
+                    val light = page.luminance() > 0.5f
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = light
+                        isAppearanceLightNavigationBars = light
+                    }
+                }
+                Surface(modifier = Modifier.fillMaxSize(), color = page) {
                     LoginPage(
                         sourceName = sourceName,
                         url = url,
@@ -195,6 +206,7 @@ class SourceLoginActivity : ComponentActivity() {
         onClose: () -> Unit,
         onWebViewReady: (WebView) -> Unit,
     ) {
+        val colors = MaterialTheme.colorScheme
         var loading by remember { mutableStateOf(true) }
         var pageError by remember { mutableStateOf<String?>(null) }
         var desktop by remember { mutableStateOf(userAgent == SourceHost.DESKTOP_UA) }
@@ -227,6 +239,7 @@ class SourceLoginActivity : ComponentActivity() {
                     }
                 },
                 update = { chrome ->
+                    chrome.applyColors(colors)
                     chrome.status.text = pageError ?: when {
                         loading -> "正在加载官网登录页面…"
                         AliyunOAuthLogin.isLoginUrl(url) -> "完成阿里云盘授权后会自动返回书源。"

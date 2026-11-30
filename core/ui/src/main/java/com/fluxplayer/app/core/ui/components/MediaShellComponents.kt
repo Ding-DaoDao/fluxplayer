@@ -2,6 +2,7 @@
 
 package com.fluxplayer.app.core.ui.components
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,7 +10,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,13 +28,14 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ContainedLoadingIndicator
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,25 +67,40 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.PopupProperties
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.theme.ContinuousDialog
 import com.fluxplayer.app.core.ui.theme.ContinuousMenuContainer
+import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
-import com.fluxplayer.app.core.ui.theme.mediaGlass
-import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaCard
+import com.fluxplayer.app.core.ui.theme.mediaFloating
 import com.kyant.capsule.ContinuousRoundedRectangle
 
 /** 所有内容页面共用形状变换加载动画，小尺寸按钮使用无底版本。 */
@@ -165,13 +181,13 @@ fun MediaPullToRefreshBox(
 /** 圆角图标底座与设置、来源入口共用，保持大小和内边距一致。 */
 @Composable
 fun MediaIconBadge(icon: ImageVector, enabled: Boolean = true, modifier: Modifier = Modifier) {
-    val badgeShape = RoundedCornerShape(14.dp)
+    val badgeShape = ContinuousRoundedRectangle(14.dp)
     Box(
-        modifier = modifier.size(40.dp).mediaGlass(badgeShape).clip(badgeShape)
-            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (mediaGlassEnabled()) 0.35f else 0.72f).applyAlpha(enabled)),
+        modifier = modifier.size(40.dp).clip(badgeShape)
+            .background(MaterialTheme.colorScheme.mediaBlock.applyAlpha(enabled)),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer.applyAlpha(enabled))
+        Icon(icon, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant.applyAlpha(enabled))
     }
 }
 
@@ -207,10 +223,10 @@ fun MediaTextField(
     interactionSource: MutableInteractionSource? = null,
     shape: Shape = ContinuousRoundedRectangle(22.dp),
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedContainerColor = MaterialTheme.colorScheme.mediaBlock,
+        unfocusedContainerColor = MaterialTheme.colorScheme.mediaBlock,
         focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        unfocusedBorderColor = Color.Transparent,
     ),
 ) {
     OutlinedTextField(
@@ -249,10 +265,10 @@ fun MediaTextField(
     interactionSource: MutableInteractionSource? = null,
     shape: Shape = ContinuousRoundedRectangle(22.dp),
     colors: TextFieldColors = OutlinedTextFieldDefaults.colors(
-        focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        focusedContainerColor = MaterialTheme.colorScheme.mediaBlock,
+        unfocusedContainerColor = MaterialTheme.colorScheme.mediaBlock,
         focusedBorderColor = MaterialTheme.colorScheme.primary,
-        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        unfocusedBorderColor = Color.Transparent,
     ),
 ) {
     OutlinedTextField(
@@ -274,17 +290,98 @@ fun MediaDropdownMenu(
     scrollState: ScrollState = rememberScrollState(),
     properties: PopupProperties = PopupProperties(focusable = true),
     shape: Shape = ContinuousMenuContainer,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.mediaFloating,
     tonalElevation: Dp = 0.dp,
     shadowElevation: Dp = 4.dp,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    DropdownMenu(
-        expanded = expanded, onDismissRequest = onDismissRequest, modifier = modifier,
-        offset = offset, scrollState = scrollState, properties = properties, shape = shape,
-        containerColor = containerColor, tonalElevation = tonalElevation, shadowElevation = shadowElevation,
-    ) {
-        Column(Modifier.padding(horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp), content = content)
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val offsetX = with(density) { offset.x.roundToPx() }
+    val offsetY = with(density) { offset.y.roundToPx() }
+    val edgeMargin = with(density) { 8.dp.roundToPx() }
+    val positionProvider = remember(offsetX, offsetY, edgeMargin) {
+        object : PopupPositionProvider {
+            override fun calculatePosition(
+                anchorBounds: IntRect,
+                windowSize: IntSize,
+                layoutDirection: LayoutDirection,
+                popupContentSize: IntSize,
+            ): IntOffset {
+            val preferredX = if (layoutDirection == LayoutDirection.Ltr) {
+                anchorBounds.right - popupContentSize.width + offsetX
+            } else {
+                anchorBounds.left - offsetX
+            }
+            val minX = edgeMargin
+            val maxX = (windowSize.width - popupContentSize.width - edgeMargin).coerceAtLeast(minX)
+            val x = preferredX.coerceIn(minX, maxX)
+            val below = anchorBounds.bottom + offsetY
+            val above = anchorBounds.top - popupContentSize.height - offsetY
+            val y = if (below + popupContentSize.height <= windowSize.height - edgeMargin || above < edgeMargin) {
+                below.coerceAtMost(windowSize.height - popupContentSize.height - edgeMargin)
+            } else {
+                above
+            }
+                return IntOffset(x, y.coerceAtLeast(edgeMargin))
+            }
+        }
+    }
+    val progress = remember { Animatable(0f) }
+    var mounted by remember { mutableStateOf(expanded) }
+    val animationsEnabled = LocalMediaPreferences.current.navAnimationsEnabled
+
+    LaunchedEffect(expanded, animationsEnabled) {
+        if (expanded) mounted = true
+        if (!animationsEnabled) {
+            progress.snapTo(if (expanded) 1f else 0f)
+        } else {
+            // 参考 FlClash / iOS 菜单弹簧：展开 k=400 ζ=0.754，收起略微收紧。
+            val spec = if (expanded) {
+                spring<Float>(dampingRatio = 0.754f, stiffness = 400f)
+            } else {
+                spring<Float>(dampingRatio = 0.85f, stiffness = 480f)
+            }
+            progress.animateTo(targetValue = if (expanded) 1f else 0f, animationSpec = spec)
+        }
+        if (!expanded) mounted = false
+    }
+
+    if (mounted) {
+        // Popup 运行在独立 Window 中，不能跨窗口采样主页面 Backdrop，保持不透明浮层色。
+        Popup(
+            popupPositionProvider = positionProvider,
+            onDismissRequest = onDismissRequest,
+            properties = properties,
+        ) {
+            val originX = if (layoutDirection == LayoutDirection.Ltr) 1f else 0f
+            Surface(
+                modifier = modifier
+                    .graphicsLayer {
+                        val p = progress.value
+                        transformOrigin = TransformOrigin(originX, 0f)
+                        alpha = p.coerceIn(0f, 1f)
+                        scaleX = 0.55f + 0.45f * p
+                        scaleY = 0.55f + 0.45f * p
+                        translationY = (1f - p) * with(density) { 8.dp.toPx() }
+                    }
+                    .elasticPress(maxGrowthDp = 3.dp, maxPullDp = 3.dp),
+                shape = shape,
+                color = containerColor,
+                tonalElevation = tonalElevation,
+                shadowElevation = if (shadowElevation == 4.dp) 12.dp else shadowElevation,
+            ) {
+                Column(
+                    Modifier
+                        .widthIn(min = 112.dp, max = 280.dp)
+                        .heightIn(max = LocalConfiguration.current.screenHeightDp.dp * 0.7f)
+                        .verticalScroll(scrollState)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    content = content,
+                )
+            }
+        }
     }
 }
 
@@ -297,10 +394,36 @@ fun MediaEmptyState(
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
 ) {
+    var entered by remember { mutableStateOf(false) }
+    val animationsEnabled = LocalMediaPreferences.current.navAnimationsEnabled
+    LaunchedEffect(Unit) { entered = true }
+    val progress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (animationsEnabled) spring(dampingRatio = 0.78f, stiffness = 360f) else tween(0),
+        label = "media-empty-enter",
+    )
+    val badgeShape = ContinuousRoundedRectangle(22.dp)
     Box(modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
-        Surface(shape = ContinuousDialog, color = MaterialTheme.colorScheme.surfaceBright) {
+        Surface(
+            modifier = Modifier.graphicsLayer {
+                alpha = progress.coerceIn(0f, 1f)
+                val s = 0.94f + 0.06f * progress
+                scaleX = s
+                scaleY = s
+            },
+            shape = ContinuousDialog,
+            color = MaterialTheme.colorScheme.mediaCard,
+        ) {
             Column(Modifier.fillMaxWidth().padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-                MediaIconBadge(icon, modifier = Modifier.size(64.dp))
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(badgeShape)
+                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(icon, null, Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
+                }
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 description?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 if (actionLabel != null && onAction != null) FilledTonalButton(onClick = onAction) { Text(actionLabel) }
@@ -320,7 +443,7 @@ fun MediaAlertDialog(
     title: (@Composable () -> Unit)? = null,
     text: (@Composable () -> Unit)? = null,
     shape: Shape = ContinuousDialog,
-    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLow,
+    containerColor: Color = MaterialTheme.colorScheme.mediaFloating,
     iconContentColor: Color = MaterialTheme.colorScheme.primary,
     titleContentColor: Color = MaterialTheme.colorScheme.onSurface,
     textContentColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -328,21 +451,37 @@ fun MediaAlertDialog(
     properties: DialogProperties = DialogProperties(),
 ) {
     var entered by remember { mutableStateOf(false) }
+    val animationsEnabled = LocalMediaPreferences.current.navAnimationsEnabled
     LaunchedEffect(Unit) { entered = true }
-    val transition by animateFloatAsState(if (entered) 1f else 0f, spring(dampingRatio = 0.88f, stiffness = 380f), label = "media-dialog-enter")
+    // 参考 FlClash / iOS UIAlertController：临界阻尼弹簧 k=522，scale 1.16 -> 1.0，无位移。
+    val transition by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (animationsEnabled) spring(dampingRatio = 1f, stiffness = 522f) else tween(0),
+        label = "media-dialog-enter",
+    )
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val maxHeight = LocalConfiguration.current.screenHeightDp.dp * 0.85f
+    // Dialog 运行在独立 Window 中，不跨窗口调用 mediaGlass，使用不透明浮层色与柔和大阴影。
     Dialog(onDismissRequest = onDismissRequest, properties = properties) {
+        // 对齐 FlClash / iOS UIAlertController 遮罩透明度：浅色 0.20 / 深色 0.48。
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(dialogWindow, isDark) {
+            dialogWindow?.setDimAmount(if (isDark) 0.48f else 0.20f)
+        }
         Surface(
-            modifier = modifier.heightIn(max = maxHeight).graphicsLayer {
-                alpha = transition
-                scaleX = 0.94f + transition * 0.06f
-                scaleY = scaleX
-                translationY = (1f - transition) * 24.dp.toPx()
-            },
+            modifier = modifier
+                .heightIn(max = maxHeight)
+                .graphicsLayer {
+                    alpha = transition.coerceIn(0f, 1f)
+                    val scale = 1.16f - transition * 0.16f
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .elasticPress(maxGrowthDp = 4.dp, maxPullDp = 3.dp),
             shape = shape,
             color = containerColor,
             tonalElevation = tonalElevation,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)),
+            shadowElevation = 14.dp,
         ) {
             Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 icon?.let { content ->
@@ -374,7 +513,7 @@ fun MediaAlertDialog(
 
 @Composable
 private fun SkeletonBlock(modifier: Modifier, phaseProvider: () -> Float) {
-    val base = MaterialTheme.colorScheme.surfaceContainerHigh
+    val base = MaterialTheme.colorScheme.mediaBlock
     val highlight = MaterialTheme.colorScheme.surfaceContainerLowest.copy(alpha = 0.8f)
     Box(
         modifier.clip(RoundedCornerShape(14.dp)).background(base).drawWithCache {
@@ -406,7 +545,7 @@ fun MediaListSkeleton(modifier: Modifier = Modifier, contentPadding: PaddingValu
             }
         }
         items(5) {
-            Surface(shape = ContinuousRoundedRectangle(28.dp), color = MaterialTheme.colorScheme.surfaceBright) {
+            Surface(shape = ContinuousRoundedRectangle(28.dp), color = MaterialTheme.colorScheme.mediaCard) {
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     SkeletonBlock(Modifier.width(88.dp).height(64.dp), phaseProvider = phase::value)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {

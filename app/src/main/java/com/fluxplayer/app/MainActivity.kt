@@ -18,10 +18,6 @@ import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.MaterialTheme
@@ -62,6 +58,7 @@ import com.fluxplayer.app.core.model.ThemeConfig
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.mediaPage
 import com.fluxplayer.app.navigation.MediaRootRoute
 import com.fluxplayer.app.navigation.mediaNavGraph
 import com.fluxplayer.app.navigation.settingsNavGraph
@@ -170,7 +167,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    color = MaterialTheme.colorScheme.mediaPage,
                 ) {
                     val permissionsToRequest = remember {
                         buildList {
@@ -244,8 +241,8 @@ class MainActivity : ComponentActivity() {
 
                     val mainNavController = rememberNavController()
 
-                    val springOffset = spring<IntOffset>(dampingRatio = 1f, stiffness = 400f)
-                    val springFloat = spring<Float>(dampingRatio = 1f, stiffness = 400f)
+                    // 参考 FlClash / iOS Push/Pop：纯水平临界阻尼弹簧 + 底层 0.301W 视差，无多余缩放和淡入淡出。
+                    val springOffset = spring<IntOffset>(dampingRatio = 1f, stiffness = 440f)
 
                     val animateNavigation = (uiState as? MainActivityUiState.Success)?.preferences?.navAnimationsEnabled != false
                     NavHost(
@@ -258,8 +255,7 @@ class MainActivity : ComponentActivity() {
                                 slideIntoContainer(
                                     towards = AnimatedContentTransitionScope.SlideDirection.Start,
                                     animationSpec = springOffset,
-                                ) + scaleIn(animationSpec = springFloat, initialScale = 0.95f) +
-                                    fadeIn(animationSpec = springFloat)
+                                )
                             }
                         },
                         exitTransition = {
@@ -269,9 +265,8 @@ class MainActivity : ComponentActivity() {
                                 slideOutOfContainer(
                                     towards = AnimatedContentTransitionScope.SlideDirection.Start,
                                     animationSpec = springOffset,
-                                    targetOffset = { fullOffset -> (fullOffset * 0.3f).toInt() },
-                                ) + scaleOut(animationSpec = springFloat, targetScale = 0.95f) +
-                                    fadeOut(animationSpec = springFloat)
+                                    targetOffset = { fullOffset -> (fullOffset * 0.301f).toInt() },
+                                )
                             }
                         },
                         popEnterTransition = {
@@ -281,9 +276,8 @@ class MainActivity : ComponentActivity() {
                                 slideIntoContainer(
                                     towards = AnimatedContentTransitionScope.SlideDirection.End,
                                     animationSpec = springOffset,
-                                    initialOffset = { fullOffset -> (fullOffset * 0.3f).toInt() },
-                                ) + scaleIn(animationSpec = springFloat, initialScale = 0.95f) +
-                                    fadeIn(animationSpec = springFloat)
+                                    initialOffset = { fullOffset -> (fullOffset * 0.301f).toInt() },
+                                )
                             }
                         },
                         popExitTransition = {
@@ -293,8 +287,7 @@ class MainActivity : ComponentActivity() {
                                 slideOutOfContainer(
                                     towards = AnimatedContentTransitionScope.SlideDirection.End,
                                     animationSpec = springOffset,
-                                ) + scaleOut(animationSpec = springFloat, targetScale = 0.95f) +
-                                    fadeOut(animationSpec = springFloat)
+                                )
                             }
                         },
                     ) {

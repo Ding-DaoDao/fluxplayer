@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.theme.ContinuousSheetStart
 import com.fluxplayer.app.core.ui.theme.ContinuousSheetTop
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.mediaFloating
 
 @Composable
 fun BoxScope.OverlayView(
@@ -61,7 +62,7 @@ fun BoxScope.OverlayView(
     ) {
         Surface(
             shape = if (configuration.isPortrait) ContinuousSheetTop else ContinuousSheetStart,
-            color = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.94f),
+            color = MaterialTheme.colorScheme.mediaFloating.copy(alpha = 0.96f),
             modifier = modifier
                 .then(
                     if (configuration.isPortrait) {

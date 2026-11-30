@@ -4,8 +4,10 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.EaseOutCubic
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -14,8 +16,11 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -127,6 +132,8 @@ import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaPage
 import com.fluxplayer.app.feature.videopicker.composables.MediaView
 import com.fluxplayer.app.feature.videopicker.composables.NoVideosFound
 import com.fluxplayer.app.feature.videopicker.composables.QuickSettingsDialog
@@ -361,7 +368,7 @@ internal fun MediaPickerScreen(
                                     Row(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.secondaryContainer)
+                                            .background(MaterialTheme.colorScheme.mediaFloating)
                                             .clickable { selectionManager.exitSelectionMode() }
                                             .padding(8.dp)
                                             .padding(end = 8.dp),
@@ -566,7 +573,7 @@ internal fun MediaPickerScreen(
                         )
                     }
                 },
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                containerColor = MaterialTheme.colorScheme.mediaPage,
             ) { scaffoldPadding ->
                 val contentPadding = if (useFloatingBottomBar) {
                     PaddingValues(
@@ -582,15 +589,32 @@ internal fun MediaPickerScreen(
                 }
                 // 为每个 Tab 提供独立的可保存状态：切 Tab 时滚动位置等 rememberSaveable 状态不再丢失
                 val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
-                Crossfade(
+                val animateTabs = uiState.preferences.navAnimationsEnabled
+                val slideTabs = uiState.preferences.useTabSlideAnimation
+                AnimatedContent(
                     targetState = selectedTab,
                     modifier = Modifier.fillMaxSize()
                         .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
-                    animationSpec = tween(if (uiState.preferences.navAnimationsEnabled) 280 else 0, easing = EaseOutCubic),
+                    transitionSpec = {
+                        if (!animateTabs) {
+                            EnterTransition.None togetherWith ExitTransition.None
+                        } else if (!slideTabs) {
+                            fadeIn(tween(240, easing = EaseOutCubic)) togetherWith
+                                fadeOut(tween(180, easing = EaseOutCubic))
+                        } else {
+                            val dir = if (targetState > initialState) 1 else -1
+                            val spec = spring<androidx.compose.ui.unit.IntOffset>(
+                                dampingRatio = 1f,
+                                stiffness = 420f,
+                            )
+                            slideInHorizontally(animationSpec = spec) { dir * it } togetherWith
+                                slideOutHorizontally(animationSpec = spec) { -dir * it }
+                        }
+                    },
                     label = "TabTransition",
                 ) { tab ->
                     // 正文控件采样独立页面底层，外层导航仍采样完整页面。
-                    MediaControlsBackdrop(MaterialTheme.colorScheme.surfaceContainer, glow = false) {
+                    MediaControlsBackdrop(MaterialTheme.colorScheme.mediaPage, glow = false) {
                         tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
                             when (tab) {
                                 0 -> {
@@ -599,7 +623,7 @@ internal fun MediaPickerScreen(
                                         }
 
                                         is DataState.Loading -> {
-                                            com.fluxplayer.app.core.ui.components.MediaListSkeleton(modifier = Modifier.padding(contentPadding))
+                                            com.fluxplayer.app.core.ui.components.MediaListSkeleton(contentPadding = contentPadding)
                                         }
 
                                         is DataState.Success -> {
@@ -608,7 +632,7 @@ internal fun MediaPickerScreen(
                                                     .fillMaxSize()
                                                     .padding(top = contentPadding.calculateTopPadding())
                                                     .padding(start = contentPadding.calculateStartPadding(LocalLayoutDirection.current))
-                                                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                                                    .background(MaterialTheme.colorScheme.mediaPage),
                                                 isRefreshing = uiState.refreshing,
                                                 onRefresh = { onEvent(MediaPickerUiEvent.Refresh) },
                                             ) {
@@ -696,7 +720,13 @@ internal fun MediaPickerScreen(
                                         onNavigationChanged = { audiobookNavigation = it },
                                         modifier = Modifier
                                             .fillMaxSize()
-                                            .padding(if (audiobookNavigation == null) contentPadding.copy(bottom = 0.dp) else contentPadding),
+                                            .padding(
+                                                if (useFloatingBottomBar || audiobookNavigation == null) {
+                                                    contentPadding.copy(bottom = 0.dp)
+                                                } else {
+                                                    contentPadding
+                                                },
+                                            ),
                                     )
                                 }
                             }
@@ -951,7 +981,7 @@ private fun SelectionActionsSheet(
                     .align(Alignment.CenterHorizontally)
                     .fillMaxWidth()
                     .background(
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        color = MaterialTheme.colorScheme.mediaFloating,
                         shape = shape,
                     )
                     .clip(shape)

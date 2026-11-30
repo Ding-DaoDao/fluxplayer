@@ -78,8 +78,8 @@ fun TingshuConfigContent(modifier: Modifier = Modifier, viewModel: TingshuViewMo
             val entries = pkg.sources
             Card(Modifier.fillMaxWidth(), shape = com.fluxplayer.app.core.ui.theme.ContinuousDialog, colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceBright)) {
                 Row(Modifier.padding(20.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Surface(shape = RoundedCornerShape(14.dp), color = FluxTheme.colorScheme.primaryContainer) {
-                        Icon(NextIcons.Headset, null, Modifier.padding(12.dp).size(24.dp), tint = FluxTheme.colorScheme.onPrimaryContainer)
+                    Surface(shape = RoundedCornerShape(14.dp), color = FluxTheme.colorScheme.surfaceContainerHigh) {
+                        Icon(NextIcons.Headset, null, Modifier.padding(12.dp).size(24.dp), tint = FluxTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(pkg.displayName, style = FluxTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)

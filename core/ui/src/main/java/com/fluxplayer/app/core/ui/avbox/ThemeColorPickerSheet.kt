@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,6 +38,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.R
+import com.fluxplayer.app.core.ui.components.MediaBottomSheet
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -57,7 +57,7 @@ fun ThemeColorPickerSheet(
     var hsv by remember { mutableStateOf(initialHsv.copyOf()) }
     val currentColor = remember(hsv) { android.graphics.Color.HSVToColor(hsv) }
 
-    ModalBottomSheet(onDismissRequest = onDismiss) {
+    MediaBottomSheet(onDismissRequest = onDismiss) {
         val dismissAnimated = onDismiss
         var accepted by remember { mutableStateOf(false) }
         Column(

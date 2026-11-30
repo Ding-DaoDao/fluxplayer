@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -12,21 +13,40 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.*
-import com.fluxplayer.app.core.ui.components.CloudLoginChrome
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.compose.material3.ColorScheme
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.lifecycleScope
 import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
 import com.fluxplayer.app.core.data.persondrive.DriveLoginPolicy
 import com.fluxplayer.app.core.data.persondrive.Pan115Protocol
+import com.fluxplayer.app.core.data.repository.PreferencesRepository
+import com.fluxplayer.app.core.model.ApplicationPreferences
+import com.fluxplayer.app.core.ui.components.CloudLoginChrome
+import com.fluxplayer.app.core.ui.theme.mediaPage
+import com.fluxplayer.app.core.ui.theme.resolveMediaColorScheme
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
+import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.util.concurrent.atomic.AtomicInteger
+
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface CloudLoginPreferences {
+    fun preferencesRepository(): PreferencesRepository
+}
 
 /** 网页独占原生窗口，避免被 Compose 的动画、背景采样和重组反复录制或释放。 */
 class CloudWebLoginActivity : ComponentActivity() {
@@ -71,7 +91,6 @@ class CloudWebLoginActivity : ComponentActivity() {
         if (provider !in CloudLoginPages.providers) { finish(); return }
         setResult(Activity.RESULT_CANCELED, resultIntent())
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        window.setBackgroundDrawableResource(android.R.color.white)
         window.setWindowAnimations(0)
         val chrome = CloudLoginChrome(
             context = this,
@@ -91,9 +110,22 @@ class CloudWebLoginActivity : ComponentActivity() {
             view.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, keyboard.bottom))
             insets
         }
-        WindowCompat.getInsetsController(window, body).apply {
-            isAppearanceLightStatusBars = true
-            isAppearanceLightNavigationBars = true
+        fun applyAppearance(colors: ColorScheme) {
+            chrome.applyColors(colors)
+            val page = colors.mediaPage
+            window.setBackgroundDrawable(ColorDrawable(page.toArgb()))
+            val light = page.luminance() > 0.5f
+            WindowCompat.getInsetsController(window, body).apply {
+                isAppearanceLightStatusBars = light
+                isAppearanceLightNavigationBars = light
+            }
+        }
+        applyAppearance(resolveMediaColorScheme(this, ApplicationPreferences()))
+        val preferences = runCatching { EntryPointAccessors.fromApplication(applicationContext, CloudLoginPreferences::class.java).preferencesRepository() }.getOrNull()
+        if (preferences != null) {
+            lifecycleScope.launch {
+                preferences.applicationPreferences.collect { applyAppearance(resolveMediaColorScheme(this@CloudWebLoginActivity, it)) }
+            }
         }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() { cancelLogin() }

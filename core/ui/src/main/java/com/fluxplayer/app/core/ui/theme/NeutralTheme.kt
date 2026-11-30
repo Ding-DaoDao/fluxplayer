@@ -1,6 +1,5 @@
 package com.fluxplayer.app.core.ui.theme
 
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -15,6 +14,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.fluxplayer.app.core.model.AccentPreset
+import com.kyant.capsule.ContinuousRoundedRectangle
 
 /**
  * 柔和的媒体主题：以中性色为底座，让背景和卡片随强调色轻微着色。
@@ -89,11 +89,11 @@ fun neutralColorScheme(accent: Color, dark: Boolean): ColorScheme =
 
 /** 形态：全面大圆角，呼应胶囊化语言。 */
 val FluxShapes = Shapes(
-    extraSmall = RoundedCornerShape(10.dp),
-    small = RoundedCornerShape(14.dp),
-    medium = RoundedCornerShape(20.dp),
-    large = RoundedCornerShape(28.dp),
-    extraLarge = RoundedCornerShape(36.dp),
+    extraSmall = ContinuousRoundedRectangle(10.dp),
+    small = ContinuousRoundedRectangle(14.dp),
+    medium = ContinuousRoundedRectangle(20.dp),
+    large = ContinuousRoundedRectangle(28.dp),
+    extraLarge = ContinuousRoundedRectangle(36.dp),
 )
 
 /** 排版：统一无衬线字体，以字号和字重建立清楚的媒体信息层级。 */

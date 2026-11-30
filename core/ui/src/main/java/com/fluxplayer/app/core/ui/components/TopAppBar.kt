@@ -1,6 +1,5 @@
 package com.fluxplayer.app.core.ui.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
@@ -18,12 +17,17 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.ui.theme.LocalMediaShell
+import com.fluxplayer.app.core.ui.theme.elasticPress
+import com.fluxplayer.app.core.ui.theme.mediaFloating
+import com.fluxplayer.app.core.ui.theme.mediaGlass
+import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,7 +82,7 @@ fun NextTopAppBar(
     )
 }
 
-/** 精致的顶栏圆形轻拟态按钮：柔和底色 + 细描边，无多余畸变光环。 */
+/** 顶栏浮动按钮：开启液态玻璃时采样页面背景，否则使用浮层填充色，并带弹性按压反馈。 */
 @Composable
 fun GlassTopBarIconButton(
     icon: ImageVector,
@@ -86,12 +90,19 @@ fun GlassTopBarIconButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val glassOn = mediaGlassEnabled()
+    val containerColor = MaterialTheme.colorScheme.mediaFloating.copy(
+        alpha = if (glassOn) 0.56f else 1f,
+    )
     Surface(
         onClick = onClick,
-        modifier = modifier.size(38.dp),
+        modifier = modifier
+            .size(38.dp)
+            .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
+            .clip(CircleShape)
+            .mediaGlass(CircleShape),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f),
-        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
+        color = containerColor,
     ) {
         Box(
             modifier = Modifier.fillMaxSize(),

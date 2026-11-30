@@ -50,6 +50,8 @@ import com.fluxplayer.app.core.ui.components.FluxLinearProgressIndicator
 import com.fluxplayer.app.core.ui.components.MediaDropdownMenu
 import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaPage
 
 enum class CloudFeatureAction(val label: String) {
     Search("搜索网盘"),
@@ -114,7 +116,7 @@ internal fun CloudFeatureBrowser(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         BackHandler(onBack = handleBack)
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainer) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.mediaPage) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
                 Scaffold(
                     modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
@@ -191,7 +193,7 @@ internal fun CloudFeatureFileRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.mediaBlock) {
             Icon(fileIcon, null, Modifier.padding(12.dp).size(24.dp), tint = MaterialTheme.colorScheme.primary)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {

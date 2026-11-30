@@ -46,6 +46,9 @@ import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.components.NextSegmentedListItem
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaCard
+import com.fluxplayer.app.core.ui.theme.mediaFloating
 
 @Composable
 fun VideoItem(
@@ -103,8 +106,8 @@ private fun VideoListItem(
         selected = selected,
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceBright,
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            containerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.mediaCard,
         ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
@@ -178,8 +181,8 @@ private fun VideoGridItem(
         selected = selected,
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
-            containerColor = if (isPlayed) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceBright,
-            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+            containerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.mediaCard,
         ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
@@ -195,6 +198,14 @@ private fun VideoGridItem(
                         video = video,
                         preferences = preferences,
                     )
+                    if (isPlayed && video.playedPercentage > 0) {
+                        InfoChip(
+                            text = "已播放 ${(video.playedPercentage * 100).toInt()}%",
+                            modifier = Modifier.align(Alignment.TopEnd).padding(5.dp),
+                            backgroundColor = MaterialTheme.colorScheme.mediaFloating,
+                            contentColor = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
                 Text(
                     text = if (preferences.showExtensionField) video.nameWithExtension else video.displayName,
@@ -266,7 +277,7 @@ private fun ThumbnailView(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(MaterialTheme.colorScheme.secondaryContainer),
+                        .background(MaterialTheme.colorScheme.mediaBlock),
                 )
                 Box(
                     modifier = Modifier

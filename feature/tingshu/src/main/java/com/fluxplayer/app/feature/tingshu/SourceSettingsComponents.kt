@@ -162,10 +162,10 @@ internal fun SourceConfigOptions(label: String, options: List<String>, selected:
 
 @Composable
 internal fun SourceStatusCard(title: String, message: String = "", error: Boolean = false) {
-    Surface(shape = RoundedCornerShape(16.dp), color = if (error) FluxTheme.colorScheme.errorContainer else FluxTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+    Surface(shape = RoundedCornerShape(16.dp), color = if (error) FluxTheme.colorScheme.errorContainer else FluxTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(title, style = FluxTheme.typography.labelLarge, color = if (error) FluxTheme.colorScheme.onErrorContainer else FluxTheme.colorScheme.onSecondaryContainer)
-            if (message.isNotBlank()) Text(message, style = FluxTheme.typography.bodySmall, color = if (error) FluxTheme.colorScheme.onErrorContainer else FluxTheme.colorScheme.onSecondaryContainer)
+            Text(title, style = FluxTheme.typography.labelLarge, color = if (error) FluxTheme.colorScheme.onErrorContainer else FluxTheme.colorScheme.onSurface)
+            if (message.isNotBlank()) Text(message, style = FluxTheme.typography.bodySmall, color = if (error) FluxTheme.colorScheme.onErrorContainer else FluxTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

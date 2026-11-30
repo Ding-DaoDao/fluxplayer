@@ -20,6 +20,8 @@ data class ApplicationPreferences(
     val glassDispersion: Boolean = true,
     val glassSettingsVersion: Int = 0,
     val navAnimationsEnabled: Boolean = true,
+    // 主页底部 Tab 切换动画：true 为水平滑动（Slide），false 为原地交叉淡入（Fade）。
+    val useTabSlideAnimation: Boolean = true,
     val navGesturesEnabled: Boolean = true,
     val hideStatusBar: Boolean = false,
     val historyMergeEnabled: Boolean = false,

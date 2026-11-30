@@ -43,6 +43,7 @@ import com.fluxplayer.app.core.ui.components.MediaPageLoading as AudiobookLoadin
 import com.fluxplayer.app.core.ui.components.MediaPullToRefreshBox as PullToRefreshBox
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.FluxTheme
+import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
 import com.fluxplayer.app.feature.player.AudiobookBookCard
 import com.fluxplayer.app.feature.player.PlayConfirmDialog
 import com.fluxplayer.app.feature.tingshu.TingshuSourceConfigPanel
@@ -310,7 +311,7 @@ private fun EmptySelectionView(
             // 图标
             Surface(
                 shape = RoundedCornerShape(32.dp),
-                color = FluxTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                color = FluxTheme.colorScheme.primary.copy(alpha = 0.15f),
                 modifier = Modifier.size(120.dp),
             ) {
                 Box(
@@ -386,9 +387,10 @@ private fun BookshelfList(
     resumeStates: Map<String, String> = emptyMap(),
     modifier: Modifier = Modifier,
 ) {
+    val bottomPadding = LocalMediaScrollBottomPadding.current
     LazyColumn(
         modifier = modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        contentPadding = PaddingValues(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 12.dp + bottomPadding),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         items(books, key = { it.folderPath }) { book ->

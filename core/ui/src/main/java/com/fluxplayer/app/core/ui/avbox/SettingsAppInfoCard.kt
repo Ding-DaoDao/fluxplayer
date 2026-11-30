@@ -29,6 +29,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.mediaBlock
+import com.fluxplayer.app.core.ui.theme.mediaCard
 import com.kyant.capsule.ContinuousRoundedRectangle
 
 private val HeaderCardShape = ContinuousRoundedRectangle(32.dp)
@@ -42,7 +44,7 @@ private val AppBadgeShape = ContinuousRoundedRectangle(20.dp)
 @Composable
 fun AppInfoHeaderCard(versionName: String) {
     val scheme = MaterialTheme.colorScheme
-    val contentColor = scheme.onPrimaryContainer
+    val contentColor = scheme.onSurface
     val context = LocalContext.current
     val iconSizePx = with(LocalDensity.current) { AppBadgeSize.roundToPx() }
     val appIcon = remember(context, iconSizePx) {
@@ -54,7 +56,7 @@ fun AppInfoHeaderCard(versionName: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(HeaderCardShape)
-            .background(scheme.primaryContainer)
+            .background(scheme.mediaCard)
             .padding(horizontal = 20.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
@@ -63,7 +65,7 @@ fun AppInfoHeaderCard(versionName: String) {
                 modifier = Modifier
                     .size(AppBadgeSize)
                     .clip(AppBadgeShape)
-                    .background(scheme.surfaceBright),
+                    .background(scheme.mediaBlock),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -95,12 +97,12 @@ fun AppInfoHeaderCard(versionName: String) {
 @Composable
 private fun VersionPill(versionText: String) {
     val scheme = MaterialTheme.colorScheme
-    val contentColor = scheme.onPrimaryContainer
+    val contentColor = scheme.onSurface
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(VersionPillShape)
-            .background(scheme.surfaceContainerLow)
+            .background(scheme.mediaBlock)
             .padding(horizontal = 20.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
