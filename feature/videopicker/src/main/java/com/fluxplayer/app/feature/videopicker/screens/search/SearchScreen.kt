@@ -83,7 +83,6 @@ import com.fluxplayer.app.core.ui.extensions.copy
 import com.fluxplayer.app.core.ui.extensions.plus
 import com.fluxplayer.app.core.ui.theme.LocalMediaBackdrop
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
-import com.fluxplayer.app.core.ui.theme.elasticPress
 import com.fluxplayer.app.core.ui.theme.mediaFloating
 import com.fluxplayer.app.core.ui.theme.mediaGlass
 import com.fluxplayer.app.core.ui.theme.mediaGlassEnabled
@@ -167,7 +166,6 @@ internal fun SearchScreen(
                         Box(
                             Modifier
                                 .width(fieldWidth)
-                                .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
                                 .clip(CircleShape)
                                 .mediaGlass(CircleShape),
                         ) {

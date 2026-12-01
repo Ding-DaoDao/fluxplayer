@@ -32,12 +32,14 @@ val LocalMediaBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 @Composable
 fun rememberMediaColorScheme(preferences: ApplicationPreferences, dark: Boolean): ColorScheme {
     val context = LocalContext.current
-    val configuration = LocalConfiguration.current
+    // 仅追踪夜间模式位，避免软键盘弹出/收起导致 LocalConfiguration.screenHeightDp 变化时
+    // 重建整个 ColorScheme 引发全应用重组与输入框光标闪烁。
+    val nightModeMask = LocalConfiguration.current.uiMode and Configuration.UI_MODE_NIGHT_MASK
     val source = preferences.themeColorSource
     val seed = preferences.themeSeedArgb
     val style = preferences.themePaletteStyle
     val pureBlack = dark && preferences.useHighContrastDarkTheme
-    return remember(context, configuration, source, seed, style, dark, pureBlack) {
+    return remember(context, nightModeMask, source, seed, style, dark, pureBlack) {
         resolveMediaColorScheme(context, preferences, dark)
     }
 }

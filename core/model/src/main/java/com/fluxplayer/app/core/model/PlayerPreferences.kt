@@ -71,6 +71,10 @@ data class PlayerPreferences(
     ),
     // 本地弹幕路径
     val localDanmakuPath: String = "/storage/emulated/0/Video",
+    // 播放视频时自动搜索并加载弹幕
+    val autoLoadDanmaku: Boolean = true,
+    // 自动匹配优先弹幕源 ID（null 表示按弹幕源列表顺序依次尝试）
+    val autoMatchPreferredSourceId: String? = null,
 
     // 播放缓存
     val playbackCacheEnabled: Boolean = false,

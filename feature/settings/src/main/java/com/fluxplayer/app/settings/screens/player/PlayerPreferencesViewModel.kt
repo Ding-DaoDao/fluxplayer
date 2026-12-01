@@ -193,6 +193,7 @@ sealed interface PlayerPreferenceDialog {
     data object ResumeDialog : PlayerPreferenceDialog
     data object PlayerScreenOrientationDialog : PlayerPreferenceDialog
     data object DanmakuSourceManagerDialog : PlayerPreferenceDialog
+    data object AutoMatchPreferredSourceDialog : PlayerPreferenceDialog
     data object LocalDanmakuPathDialog : PlayerPreferenceDialog
     data object CacheMaxSizeDialog : PlayerPreferenceDialog
     data object ClearCacheConfirmDialog : PlayerPreferenceDialog

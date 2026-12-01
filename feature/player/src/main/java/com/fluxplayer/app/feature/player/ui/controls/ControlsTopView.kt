@@ -96,7 +96,7 @@ fun ControlsTopView(
             // 弹幕开关按钮（始终可见，图标同 mpv 的弹幕开关按钮）
             val context = LocalContext.current
             PlayerButton(onClick = {
-                if (danmakuHasData) {
+                if (danmakuHasData || danmakuEnabled) {
                     onDanmakuToggleClick()
                 } else {
                     Toast.makeText(context, "请先选择弹幕文件", Toast.LENGTH_SHORT).show()

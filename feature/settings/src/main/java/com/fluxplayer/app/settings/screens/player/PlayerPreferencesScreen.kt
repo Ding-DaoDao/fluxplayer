@@ -257,10 +257,41 @@ private fun PlayerPreferencesContent(
 
             ListSectionTitle(text = stringResource(R.string.danmaku_settings_section))
             Column {
+                val validDanmakuSources = DanmakuSource.filterValid(uiState.preferences.danmakuSources)
+                val firstEnabledName = validDanmakuSources.firstOrNull { it.enabled }?.name
+                val preferredSourceName = validDanmakuSources
+                    .firstOrNull { it.id == uiState.preferences.autoMatchPreferredSourceId && it.enabled }
+                    ?.name
+                    ?: if (firstEnabledName != null) "按弹幕源顺序（首选：$firstEnabledName）" else "按弹幕源顺序"
+
+                PreferenceSwitch(
+                    title = "自动搜索加载弹幕",
+                    description = "播放视频时自动匹配本地同名弹幕，或按弹幕源顺序在线搜索",
+                    icon = NextIcons.Caption,
+                    isChecked = uiState.preferences.autoLoadDanmaku,
+                    onClick = {
+                        onEvent(
+                            PlayerPreferencesUiEvent.UpdatePreferences {
+                                it.copy(autoLoadDanmaku = !it.autoLoadDanmaku)
+                            },
+                        )
+                    },
+                    isFirstItem = true,
+                )
+                HorizontalDivider()
+                ClickablePreferenceItem(
+                    title = "自动匹配优先源",
+                    description = preferredSourceName,
+                    enabled = uiState.preferences.autoLoadDanmaku,
+                    icon = NextIcons.Priority,
+                    onClick = {
+                        onEvent(PlayerPreferencesUiEvent.ShowDialog(PlayerPreferenceDialog.AutoMatchPreferredSourceDialog))
+                    },
+                )
+                HorizontalDivider()
                 ClickablePreferenceItem(
                     title = stringResource(R.string.danmaku_sources),
-                    isFirstItem = true,
-                    description = "${DanmakuSource.filterValid(uiState.preferences.danmakuSources).size} ${stringResource(R.string.danmaku_source_count)}",
+                    description = "${validDanmakuSources.size} ${stringResource(R.string.danmaku_source_count)}",
                     icon = NextIcons.Caption,
                     onClick = {
                         onEvent(PlayerPreferencesUiEvent.ShowDialog(PlayerPreferenceDialog.DanmakuSourceManagerDialog))
@@ -380,6 +411,51 @@ private fun PlayerPreferencesContent(
                             onEvent(PlayerPreferencesUiEvent.ShowDialog(null))
                         },
                     )
+                }
+
+                PlayerPreferenceDialog.AutoMatchPreferredSourceDialog -> {
+                    val enabledSources = DanmakuSource.filterValid(uiState.preferences.danmakuSources)
+                        .filter { it.enabled }
+                    val currentPreferredId = uiState.preferences.autoMatchPreferredSourceId
+                    OptionsDialog(
+                        text = "自动匹配优先源",
+                        onDismissClick = { onEvent(PlayerPreferencesUiEvent.ShowDialog(null)) },
+                    ) {
+                        item {
+                            RadioTextButton(
+                                text = "按弹幕源顺序（默认）",
+                                selected = currentPreferredId.isNullOrBlank() ||
+                                    enabledSources.none { it.id == currentPreferredId },
+                                onClick = {
+                                    onEvent(
+                                        PlayerPreferencesUiEvent.UpdatePreferences {
+                                            it.copy(autoMatchPreferredSourceId = null)
+                                        },
+                                    )
+                                    onEvent(PlayerPreferencesUiEvent.ShowDialog(null))
+                                },
+                            )
+                        }
+                        items(enabledSources) { source ->
+                            RadioTextButton(
+                                text = source.name,
+                                selected = source.id == currentPreferredId,
+                                onClick = {
+                                    onEvent(
+                                        PlayerPreferencesUiEvent.UpdatePreferences { prefs ->
+                                            val valid = DanmakuSource.filterValid(prefs.danmakuSources)
+                                            val reordered = listOf(source) + valid.filterNot { it.id == source.id }
+                                            prefs.copy(
+                                                danmakuSources = reordered,
+                                                autoMatchPreferredSourceId = source.id,
+                                            )
+                                        },
+                                    )
+                                    onEvent(PlayerPreferencesUiEvent.ShowDialog(null))
+                                },
+                            )
+                        }
+                    }
                 }
 
                 PlayerPreferenceDialog.LocalDanmakuPathDialog -> {

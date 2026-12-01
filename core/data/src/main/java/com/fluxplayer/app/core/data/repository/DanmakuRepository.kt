@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.data.repository
 import android.net.Uri
 import com.fluxplayer.app.core.data.danmaku.PlatformDanmakuFetcher
 import com.fluxplayer.app.core.model.AnimeMatch
+import com.fluxplayer.app.core.model.DanmakuMatchResponse
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
 import java.io.InputStream
@@ -11,6 +12,19 @@ import java.io.InputStream
  * 弹幕数据仓库 — 管理 API 搜索、下载、缓存。
  */
 interface DanmakuRepository {
+
+    /**
+     * 通过文件特征/文件名匹配弹幕（弹弹 play `/api/v2/match`）。
+     * 平台源或不支持的源返回 null。
+     */
+    suspend fun matchVideo(
+        source: DanmakuSource,
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        videoDurationSeconds: Long,
+        matchMode: String = "hashAndFileName",
+    ): DanmakuMatchResponse?
 
     /**
      * 搜索动漫。

@@ -9,6 +9,7 @@ import com.fluxplayer.app.core.data.danmaku.DanmakuDownloadManager
 import com.fluxplayer.app.core.data.danmaku.PlatformDanmakuFetcher
 import com.fluxplayer.app.core.data.danmaku.PlatformDanmakuRouter
 import com.fluxplayer.app.core.model.AnimeMatch
+import com.fluxplayer.app.core.model.DanmakuMatchResponse
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
 import java.io.InputStream
@@ -32,6 +33,25 @@ class LocalDanmakuRepository @Inject constructor(
     private val downloadManager = DanmakuDownloadManager(context)
     private val platformRouter = PlatformDanmakuRouter()
 
+    override suspend fun matchVideo(
+        source: DanmakuSource,
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        videoDurationSeconds: Long,
+        matchMode: String,
+    ): DanmakuMatchResponse? {
+        if (DanmakuSource.isPlatformSource(source)) return null
+        return apiClient.matchVideo(
+            source = source,
+            fileName = fileName,
+            fileHash = fileHash,
+            fileSize = fileSize,
+            videoDurationSeconds = videoDurationSeconds,
+            matchMode = matchMode,
+        )
+    }
+
     override suspend fun searchAnime(source: DanmakuSource, keyword: String): List<AnimeMatch> {
         // PLATFORM 源走独立 fetcher（B站、腾讯、芒果等），通用 API 源走 DanmakuApiClient
         if (DanmakuSource.isPlatformSource(source)) {
@@ -54,9 +74,9 @@ class LocalDanmakuRepository @Inject constructor(
     override suspend fun downloadAndCache(source: DanmakuSource, episode: EpisodeInfo): Uri? {
         val episodeId = episode.episodeId
 
-        // 检查缓存
-        if (downloadManager.isCached(episodeId)) {
-            return downloadManager.getCacheUri(episodeId)
+        // 检查缓存（按 sourceId 隔离，避免多源 episodeId 碰撞）
+        if (downloadManager.isCached(source.id, episodeId)) {
+            return downloadManager.getCacheUri(source.id, episodeId)
         }
 
         // PLATFORM 源走独立 fetcher：需要用视频页面 URL 下载，而非 API episodeId
@@ -72,7 +92,7 @@ class LocalDanmakuRepository @Inject constructor(
         // 保存到缓存
         val file = withContext(Dispatchers.IO) {
             inputStream.use { stream ->
-                downloadManager.saveFromStream(episodeId, stream)
+                downloadManager.saveFromStream(source.id, episodeId, stream)
             }
         }
 

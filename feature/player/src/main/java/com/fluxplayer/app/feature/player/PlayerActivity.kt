@@ -600,6 +600,7 @@ class PlayerActivity : ComponentActivity() {
              */
             playerApi = PlayerApi(this)
             isIntentNew = true
+            viewModel.onNewPlaybackSession()
             if (mediaController != null) {
                 startPlayback()
             }

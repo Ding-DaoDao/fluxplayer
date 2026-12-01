@@ -168,9 +168,29 @@ internal fun CloudSearchInputBar(
                     modifier = Modifier.size(18.dp),
                     tint = colors.onSurfaceVariant,
                 )
+                var queryFieldValue by remember {
+                    mutableStateOf(
+                        androidx.compose.ui.text.input.TextFieldValue(
+                            text = query,
+                            selection = androidx.compose.ui.text.TextRange(query.length),
+                        ),
+                    )
+                }
+                LaunchedEffect(query) {
+                    if (queryFieldValue.text != query) {
+                        queryFieldValue = androidx.compose.ui.text.input.TextFieldValue(
+                            text = query,
+                            selection = androidx.compose.ui.text.TextRange(query.length),
+                        )
+                    }
+                }
                 BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
+                    value = queryFieldValue,
+                    onValueChange = { newValue ->
+                        val changed = queryFieldValue.text != newValue.text
+                        queryFieldValue = newValue
+                        if (changed) onQueryChange(newValue.text)
+                    },
                     enabled = enabled,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),

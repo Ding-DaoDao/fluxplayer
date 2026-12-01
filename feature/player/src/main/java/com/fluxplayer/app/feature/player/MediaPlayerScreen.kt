@@ -473,9 +473,68 @@ fun MediaPlayerScreen(
     val danmakuSearchKeyword by viewModel.danmakuSearchKeyword.collectAsStateWithLifecycle()
     val danmakuLocalBrowserDir by viewModel.danmakuLocalBrowserDir.collectAsStateWithLifecycle()
 
-    // 下载成功后自动关闭搜索 Sheet
+    // 自动搜索并加载弹幕（首次进入 + 任意切集/跳集）
+    DisposableEffect(player) {
+        var lastTrackedIndex = player.currentMediaItemIndex
+
+        fun triggerAutoDanmaku(item: androidx.media3.common.MediaItem?, indexStep: Int) {
+            val target = item ?: player.currentMediaItem ?: return
+            val mediaId = target.mediaId.ifBlank { target.localConfiguration?.uri?.toString().orEmpty() }
+            if (mediaId.isBlank()) return
+            val title = target.mediaMetadata.title?.toString().orEmpty()
+            val durationMs = player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+            viewModel.onActiveMediaChanged(
+                context = context,
+                mediaId = mediaId,
+                rawTitle = title,
+                durationMs = durationMs,
+                indexStep = indexStep,
+            )
+        }
+
+        if (player.currentMediaItem != null) {
+            triggerAutoDanmaku(player.currentMediaItem, indexStep = 0)
+        }
+
+        val autoDanmakuListener = object : Player.Listener {
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                val newIndex = player.currentMediaItemIndex
+                val step = if (lastTrackedIndex >= 0 && newIndex >= 0) newIndex - lastTrackedIndex else 0
+                lastTrackedIndex = newIndex
+                triggerAutoDanmaku(mediaItem, indexStep = step)
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+                val updatedTitle = mediaMetadata.title?.toString().orEmpty()
+                if (updatedTitle.isNotBlank()) {
+                    val target = player.currentMediaItem ?: return
+                    val mediaId = target.mediaId.ifBlank { target.localConfiguration?.uri?.toString().orEmpty() }
+                    if (mediaId.isBlank()) return
+                    val durationMs = player.duration.takeIf { it > 0L && it != androidx.media3.common.C.TIME_UNSET } ?: 0L
+                    viewModel.onActiveMediaChanged(
+                        context = context,
+                        mediaId = mediaId,
+                        rawTitle = updatedTitle,
+                        durationMs = durationMs,
+                        indexStep = 0,
+                    )
+                }
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    if (lastTrackedIndex < 0) lastTrackedIndex = player.currentMediaItemIndex
+                    triggerAutoDanmaku(player.currentMediaItem, indexStep = 0)
+                }
+            }
+        }
+        player.addListener(autoDanmakuListener)
+        onDispose { player.removeListener(autoDanmakuListener) }
+    }
+
+    // 下载成功后自动关闭搜索 Sheet（仅当搜索面板打开时关闭，避免影响其他浮层）
     LaunchedEffect(danmakuDownloadState) {
-        if (danmakuDownloadState is DanmakuDownloadState.Ready) {
+        if (danmakuDownloadState is DanmakuDownloadState.Ready && overlayView == OverlayView.DANMAKU_SEARCH) {
             overlayView = null
         }
     }
@@ -516,7 +575,7 @@ fun MediaPlayerScreen(
                     onController = { ctrl ->
                         danmakuController = ctrl
                     },
-                    onMediaItemTransitioned = { indexStep -> viewModel.onMediaItemTransition(indexStep, context) },
+                    onMediaItemTransitioned = null,
                 )
 
                 AnimatedVisibility(
@@ -1039,6 +1098,7 @@ fun MediaPlayerScreen(
                     }
                 },
                 onSelectSource = { viewModel.selectDanmakuSource(context, it) },
+                onReorderSources = { viewModel.updateDanmakuSources(it) },
                 onSelectAnime = { viewModel.selectAnime(context, it) },
                 onSelectEpisode = { viewModel.selectEpisode(context, it) },
                 onResetSearch = { viewModel.resetDanmakuSearch() },

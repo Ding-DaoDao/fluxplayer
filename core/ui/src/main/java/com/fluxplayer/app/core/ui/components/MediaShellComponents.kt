@@ -229,8 +229,35 @@ fun MediaTextField(
         unfocusedBorderColor = Color.Transparent,
     ),
 ) {
+    // 同步本地 TextFieldValue 缓冲：输入瞬间先更新本地状态，仅在外部 value 主动变化且与本地文本不同时才同步，
+    // 避免 ViewModel StateFlow 异步回写打断 IME 组合态或导致光标闪烁回跳。
+    var textFieldValueState by remember {
+        mutableStateOf(
+            androidx.compose.ui.text.input.TextFieldValue(
+                text = value,
+                selection = androidx.compose.ui.text.TextRange(value.length),
+            ),
+        )
+    }
+    LaunchedEffect(value) {
+        if (textFieldValueState.text != value) {
+            textFieldValueState = androidx.compose.ui.text.input.TextFieldValue(
+                text = value,
+                selection = androidx.compose.ui.text.TextRange(value.length),
+            )
+        }
+    }
+
     OutlinedTextField(
-        value = value, onValueChange = onValueChange, modifier = modifier, enabled = enabled, readOnly = readOnly,
+        value = textFieldValueState,
+        onValueChange = { newValue ->
+            val stringChanged = textFieldValueState.text != newValue.text
+            textFieldValueState = newValue
+            if (stringChanged) {
+                onValueChange(newValue.text)
+            }
+        },
+        modifier = modifier, enabled = enabled, readOnly = readOnly,
         textStyle = textStyle, label = label, placeholder = placeholder, leadingIcon = leadingIcon,
         trailingIcon = trailingIcon, prefix = prefix, suffix = suffix, supportingText = supportingText,
         isError = isError, visualTransformation = visualTransformation, keyboardOptions = keyboardOptions,
@@ -476,8 +503,7 @@ fun MediaAlertDialog(
                     val scale = 1.16f - transition * 0.16f
                     scaleX = scale
                     scaleY = scale
-                }
-                .elasticPress(maxGrowthDp = 4.dp, maxPullDp = 3.dp),
+                },
             shape = shape,
             color = containerColor,
             tonalElevation = tonalElevation,

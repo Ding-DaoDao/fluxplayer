@@ -4,13 +4,17 @@ import android.util.Base64
 import android.util.Log
 import com.fluxplayer.app.core.common.SharedHttpClient
 import com.fluxplayer.app.core.model.AnimeMatch
+import com.fluxplayer.app.core.model.DanmakuMatchCandidate
+import com.fluxplayer.app.core.model.DanmakuMatchResponse
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.InputStream
@@ -35,12 +39,72 @@ class DanmakuApiClient(
 
     companion object {
         private const val TAG = "DanmakuApiClient"
+        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val DEFAULT_CLIENT = SharedHttpClient.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .build()
+    }
+
+    /**
+     * 通过文件特征/文件名精确匹配弹幕（弹弹 play `/api/v2/match`）。
+     *
+     * @param source 弹幕源配置
+     * @param fileName 视频文件名（不含路径）
+     * @param fileHash 本地文件前 16MB MD5（32位小写十六进制），云盘/流媒体传 32 个 '0'
+     * @param fileSize 文件字节数，云盘/流媒体传 0
+     * @param videoDurationSeconds 视频时长（秒），未知传 0
+     * @param matchMode 匹配模式："hashAndFileName" 或 "fileNameOnly"
+     * @return 匹配响应；若源不支持该接口或网络错误返回 null
+     */
+    suspend fun matchVideo(
+        source: DanmakuSource,
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        videoDurationSeconds: Long,
+        matchMode: String = "hashAndFileName",
+    ): DanmakuMatchResponse? = withContext(Dispatchers.IO) {
+        matchVideoImpl(source, fileName, fileHash, fileSize, videoDurationSeconds, matchMode)
+    }
+
+    private suspend fun matchVideoImpl(
+        source: DanmakuSource,
+        fileName: String,
+        fileHash: String,
+        fileSize: Long,
+        videoDurationSeconds: Long,
+        matchMode: String,
+    ): DanmakuMatchResponse? {
+        return try {
+            val apiPath = "/api/v2/match"
+            val url = buildUrl(source, apiPath)
+            val payload = JSONObject().apply {
+                put("fileName", fileName)
+                put("fileHash", fileHash)
+                put("fileSize", fileSize)
+                put("videoDuration", videoDurationSeconds)
+                put("matchMode", matchMode)
+            }.toString()
+            val request = buildRequest(source, apiPath, url)
+                .post(payload.toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    Log.w(TAG, "matchVideo HTTP ${response.code} for source=${source.id} fileName=$fileName")
+                    return null
+                }
+                val body = response.body?.string() ?: return null
+                parseMatchResult(body)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "matchVideo failed for source=${source.id} fileName=$fileName", e)
+            null
+        }
     }
 
     /**
@@ -239,6 +303,42 @@ class DanmakuApiClient(
         } else ""
 
         return if (query.isNotEmpty()) "$base$path?$query" else "$base$path"
+    }
+
+    /** 解析 /api/v2/match 返回的 JSON */
+    private fun parseMatchResult(jsonStr: String): DanmakuMatchResponse? {
+        val root = JSONObject(jsonStr)
+        if (!root.optBoolean("success", true)) {
+            Log.w(TAG, "match API returned error: ${root.optString("errorMessage")}")
+            return null
+        }
+
+        val isMatched = root.optBoolean("isMatched", false)
+        val matchesArray = root.optJSONArray("matches")
+        val candidates = mutableListOf<DanmakuMatchCandidate>()
+        if (matchesArray != null) {
+            for (i in 0 until matchesArray.length()) {
+                val obj = matchesArray.optJSONObject(i) ?: continue
+                val episodeId = obj.optInt("episodeId", 0).takeIf { it != 0 }
+                    ?: obj.optString("episodeId", "").toIntOrNull()
+                    ?: continue
+                val animeId = obj.optInt("animeId", 0)
+                candidates.add(
+                    DanmakuMatchCandidate(
+                        episodeId = episodeId,
+                        animeId = animeId,
+                        animeTitle = obj.optString("animeTitle", ""),
+                        episodeTitle = obj.optString("episodeTitle", ""),
+                        type = obj.optString("type", ""),
+                        shift = obj.optDouble("shift", 0.0),
+                    ),
+                )
+            }
+        }
+        return DanmakuMatchResponse(
+            isMatched = isMatched,
+            matches = candidates,
+        )
     }
 
     /** 解析搜索返回的 JSON */

@@ -6,14 +6,20 @@ import android.util.Log
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.FluxNotificationDelegate
+import com.fluxplayer.app.core.common.extensions.getFilenameFromUri
 import com.fluxplayer.app.core.common.sortedByNaturalName
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
+import com.fluxplayer.app.core.data.danmaku.AutoMatchRequest
+import com.fluxplayer.app.core.data.danmaku.DanmakuAutoMatcher
+import com.fluxplayer.app.core.data.danmaku.VideoTitleParser
 import com.fluxplayer.app.core.data.repository.DanmakuRepository
 import com.fluxplayer.app.core.data.repository.MediaRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.core.domain.GetSortedPlaylistUseCase
 import com.fluxplayer.app.core.model.AnimeMatch
+import com.fluxplayer.app.core.model.DanmakuAutoMatchResult
 import com.fluxplayer.app.core.model.DanmakuDownloadState
 import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
@@ -47,6 +53,7 @@ class PlayerViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
     private val getSortedPlaylistUseCase: GetSortedPlaylistUseCase,
     private val danmakuRepository: DanmakuRepository,
+    private val danmakuAutoMatcher: DanmakuAutoMatcher,
     private val cloudUriResolver: CloudUriResolver,
 ) : ViewModel() {
     // region ==================== 统一通知 ====================
@@ -128,6 +135,15 @@ class PlayerViewModel @Inject constructor(
     /** 标记播放器正在退出，抑制所有切集回调 */
     private var isExiting = false
 
+    /** 用户在当前播放会话中是否手动关闭了弹幕显示（切集时保持关闭） */
+    private var userDisabledDanmakuInSession = false
+
+    /** 当前播放媒体标识与目录 key（用于自动匹配和绑定记忆） */
+    private var currentMediaId: String = ""
+    private var currentDirKey: String = ""
+    private var lastAutoMatchedMediaId: String = ""
+    private var lastAutoMatchedTitle: String = ""
+
     private val danmakuLoadTask = LatestTask(viewModelScope)
 
     // ── 弹幕搜索弹窗 UI 状态（跨 show/hide 持久化） ──
@@ -182,9 +198,12 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * 切换弹幕显示开关。
+     * 手动关闭后，当前播放会话切到下一集时保持关闭状态。
      */
     fun toggleDanmaku() {
-        danmakuEnabled.value = !danmakuEnabled.value
+        val next = !danmakuEnabled.value
+        danmakuEnabled.value = next
+        userDisabledDanmakuInSession = !next
     }
 
     /**
@@ -280,11 +299,15 @@ class PlayerViewModel @Inject constructor(
         danmakuLoadTask.launch(
             load = { downloadDanmaku(context, source, episode) },
             onSuccess = { (uri, list) ->
-                publishDanmaku(uri, list)
+                publishDanmaku(uri, list, autoLoaded = false)
                 _danmakuDownloadState.value = DanmakuDownloadState.Ready(uri.toString())
-                _activeDanmakuSourceId.value = null
+                _activeDanmakuSourceId.value = source.id
                 notifier.success(context.getString(R.string.danmaku_loaded_toast, list.size))
-                lastAnimeInfo = animeInfo?.copy(currentEpisode = episode)
+                val updatedAnimeInfo = animeInfo?.copy(currentEpisode = episode)
+                lastAnimeInfo = updatedAnimeInfo
+                if (updatedAnimeInfo != null) {
+                    danmakuResultCache[source.id] = updatedAnimeInfo
+                }
                 danmakuContext = animeInfo?.let {
                     DanmakuSelectionContext.Network(source, it.anime, episode, it.episodes)
                 }
@@ -305,6 +328,7 @@ class PlayerViewModel @Inject constructor(
      */
     fun restoreLastSearchState() {
         lastAnimeInfo?.let {
+            currentSource = it.source ?: currentSource
             _danmakuDownloadState.value = it
             _activeDanmakuSourceId.value = it.source?.id
         } ?: run {
@@ -321,7 +345,6 @@ class PlayerViewModel @Inject constructor(
         danmakuResultCache.clear()
         _danmakuSourceResultCounts.value = emptyMap()
         _activeDanmakuSourceId.value = null
-        danmakuForCurrentEpisode.value = false
         danmakuContext = null
     }
 
@@ -431,6 +454,337 @@ class PlayerViewModel @Inject constructor(
         danmakuLoadTask.cancel()
         isExiting = true
         danmakuContext = null
+        lastAutoMatchedMediaId = ""
+        lastAutoMatchedTitle = ""
+        currentMediaId = ""
+        currentDirKey = ""
+        playlistParentPath = ""
+    }
+
+    /** singleTask 复用 PlayerActivity 播放新视频时调用，恢复会话状态 */
+    fun onNewPlaybackSession() {
+        danmakuLoadTask.cancel()
+        isExiting = false
+        danmakuContext = null
+        lastAutoMatchedMediaId = ""
+        lastAutoMatchedTitle = ""
+        currentMediaId = ""
+        currentDirKey = ""
+        playlistParentPath = ""
+        userDisabledDanmakuInSession = false
+        _danmakuList.value = null
+        danmakuEnabled.value = false
+        danmakuForCurrentEpisode.value = false
+        _danmakuDownloadState.value = DanmakuDownloadState.Idle
+        _activeDanmakuSourceId.value = null
+        lastAnimeInfo = null
+        lastSearchResults = null
+        danmakuResultCache.clear()
+        _danmakuSourceResultCounts.value = emptyMap()
+    }
+
+    /**
+     * 当当前播放的视频发生变化时调用（首次进入或任意切集/跳集）。
+     *
+     * 1. 若为相邻切集（|indexStep| == 1）且已有上下文，优先走快速相邻切集加载；
+     * 2. 否则若开启了自动加载弹幕，启动 L0 -> L1 -> L2 -> L3 自动匹配流水线；
+     * 3. 切集时若用户本会话已手动关闭弹幕显示，后台仍会准备好弹幕数据，但保持关闭状态。
+     */
+    fun onActiveMediaChanged(
+        context: Context,
+        mediaId: String,
+        rawTitle: String,
+        durationMs: Long,
+        indexStep: Int,
+    ) {
+        if (isExiting || mediaId.isBlank()) return
+        if (mediaId == lastAutoMatchedMediaId && danmakuForCurrentEpisode.value) return
+
+        val isSameMedia = mediaId == lastAutoMatchedMediaId
+        // 若同一视频上次触发时标题尚未补齐（为空），而现在拿到了真实标题，则放行重新自动匹配
+        val titleJustArrived = isSameMedia && lastAutoMatchedTitle.isBlank() && rawTitle.isNotBlank()
+        if (isSameMedia && !titleJustArrived) return
+
+        lastAutoMatchedMediaId = mediaId
+        lastAutoMatchedTitle = rawTitle
+        currentMediaId = mediaId
+
+        danmakuLoadTask.cancel()
+        _danmakuList.value = null
+        danmakuEnabled.value = false
+        danmakuForCurrentEpisode.value = false
+
+        // 1) 相邻切集快速通道（已有上下文时 0 搜索延迟）
+        val ctx = danmakuContext
+        if (ctx != null && kotlin.math.abs(indexStep) == 1) {
+            val isForward = indexStep > 0
+            when (ctx) {
+                is DanmakuSelectionContext.LocalFile -> {
+                    val currentIndex = ctx.allFiles.indexOf(ctx.currentFile)
+                    val nextIndex = if (isForward) currentIndex + 1 else currentIndex - 1
+                    if (nextIndex in ctx.allFiles.indices) {
+                        val nextFile = ctx.allFiles[nextIndex]
+                        danmakuContext = ctx.copy(currentFile = nextFile)
+                        silentLoadLocalDanmaku(context, nextFile)
+                        return
+                    }
+                }
+                is DanmakuSelectionContext.Network -> {
+                    val currentIndex = ctx.episodes.indexOf(ctx.currentEpisode)
+                    val nextIndex = if (isForward) currentIndex + 1 else currentIndex - 1
+                    if (nextIndex in ctx.episodes.indices) {
+                        val nextEpisode = ctx.episodes[nextIndex]
+                        danmakuContext = ctx.copy(currentEpisode = nextEpisode)
+                        val updatedAnimeState = DanmakuDownloadState.AnimeSelected(
+                            anime = ctx.anime,
+                            episodes = ctx.episodes,
+                            currentEpisode = nextEpisode,
+                            source = ctx.source,
+                        )
+                        lastAnimeInfo = updatedAnimeState
+                        danmakuResultCache[ctx.source.id] = updatedAnimeState
+                        silentLoadNetworkDanmaku(context, ctx.source, ctx.anime, nextEpisode)
+                        return
+                    }
+                }
+            }
+        }
+
+        // 2) 未命中相邻快捷通道：若开启了自动搜索加载，启动自动匹配流水线
+        val prefs = preferencesRepository.playerPreferences.value
+        if (!prefs.autoLoadDanmaku) {
+            clearDanmaku()
+            return
+        }
+
+        launchAutoMatchDanmaku(
+            context = context,
+            mediaId = mediaId,
+            rawTitle = rawTitle,
+            durationMs = durationMs,
+            prefs = prefs,
+        )
+    }
+
+    private fun launchAutoMatchDanmaku(
+        context: Context,
+        mediaId: String,
+        rawTitle: String,
+        durationMs: Long,
+        prefs: PlayerPreferences,
+    ) {
+        danmakuLoadTask.launch(
+            load = {
+                withContext(Dispatchers.IO) {
+                    val video = mediaRepository.getVideoByUri(mediaId)
+                    val localPath = video?.path?.takeIf { it.isNotBlank() }
+                        ?: mediaId.takeIf { it.startsWith("file://") }?.let { Uri.parse(it).path }
+                    val parentPath = resolveParentPathForTitle(mediaId, video?.parentPath, localPath)
+
+                    val effectiveTitle = rawTitle
+                        .ifBlank { video?.nameWithExtension.orEmpty() }
+                        .ifBlank { runCatching { context.getFilenameFromUri(Uri.parse(mediaId)) }.getOrDefault("") }
+                        .ifBlank { Uri.parse(mediaId).lastPathSegment.orEmpty() }
+                    val durationSec = when {
+                        durationMs > 0L -> durationMs / 1000L
+                        video != null && video.duration > 0L -> video.duration / 1000L
+                        else -> 0L
+                    }
+                    val parsedHint = VideoTitleParser.parse(
+                        effectiveTitle,
+                        VideoTitleParser.extractParentDirNames(parentPath),
+                    )
+                    // 首次进入时若 rawTitle 尚未由 MediaItemEnricher 补齐，且未能解析出有效剧名，
+                    // 先静默等待 onMediaMetadataChanged / STATE_READY 补齐真实标题再匹配。
+                    if (rawTitle.isBlank() && parsedHint.seriesTitle.isBlank()) {
+                        return@withContext AutoLoadPayload.AwaitingTitle
+                    }
+                    val enabledCount = DanmakuSource.filterValid(prefs.danmakuSources).count { it.enabled }
+
+                    // 如果高优先级自定义源搜到了但下载/解析为空，自动降级继续尝试下一个优先源
+                    var validatedNetworkPayload: AutoLoadPayload.Network? = null
+                    val matchResult = danmakuAutoMatcher.autoMatch(
+                        request = AutoMatchRequest(
+                            mediaId = mediaId,
+                            rawTitle = effectiveTitle,
+                            localVideoPath = localPath,
+                            parentPath = parentPath,
+                            localDanmakuDir = prefs.localDanmakuPath,
+                            durationSeconds = durationSec,
+                            sources = prefs.danmakuSources,
+                            preferredSourceId = prefs.autoMatchPreferredSourceId,
+                        ),
+                        onValidateNetworkCandidate = { candidate ->
+                            try {
+                                val (uri, list) = downloadDanmaku(context, candidate.source, candidate.episode)
+                                validatedNetworkPayload = AutoLoadPayload.Network(uri = uri, list = list, match = candidate)
+                                true
+                            } catch (e: Exception) {
+                                Log.w(
+                                    TAG,
+                                    "Auto-match download failed on source=${candidate.source.id}, falling back to next source",
+                                    e,
+                                )
+                                false
+                            }
+                        },
+                    ) ?: return@withContext AutoLoadPayload.NotFound(
+                        parsedKeyword = parsedHint.seriesTitle,
+                        enabledSourceCount = enabledCount,
+                    )
+
+                    when (matchResult) {
+                        is DanmakuAutoMatchResult.LocalFile -> {
+                            val file = java.io.File(matchResult.filePath)
+                            val uri = Uri.fromFile(file)
+                            val list = DanmakuParser.loadFromUri(context, uri)
+                                ?.takeIf { it.isNotEmpty() } ?: return@withContext AutoLoadPayload.NotFound(
+                                parsedKeyword = parsedHint.seriesTitle,
+                                enabledSourceCount = enabledCount,
+                            )
+                            val selection = file.parentFile?.let { dir ->
+                                DanmakuSelectionContext.LocalFile(
+                                    dir = dir,
+                                    currentFile = file,
+                                    allFiles = dir.listFiles()
+                                        ?.filter { it.extension.lowercase() in listOf("xml", "json", "bilibili") }
+                                        ?.sortedByNaturalName() ?: emptyList(),
+                                )
+                            }
+                            AutoLoadPayload.Local(uri = uri, list = list, file = file, selection = selection)
+                        }
+                        is DanmakuAutoMatchResult.Network -> {
+                            validatedNetworkPayload ?: run {
+                                val (uri, list) = downloadDanmaku(context, matchResult.source, matchResult.episode)
+                                AutoLoadPayload.Network(uri = uri, list = list, match = matchResult)
+                            }
+                        }
+                    }
+                }
+            },
+            onSuccess = { payload ->
+                when (payload) {
+                    null, AutoLoadPayload.AwaitingTitle -> {
+                        Log.d(TAG, "Auto-match awaiting metadata title for mediaId=$mediaId")
+                    }
+                    is AutoLoadPayload.NotFound -> {
+                        Log.d(
+                            TAG,
+                            "Auto-match missed: mediaId=$mediaId keyword='${payload.parsedKeyword}' enabledSources=${payload.enabledSourceCount}",
+                        )
+                        _danmakuDownloadState.value = DanmakuDownloadState.Idle
+                        _activeDanmakuSourceId.value = null
+                        lastAnimeInfo = null
+                        lastSearchResults = null
+                        danmakuContext = null
+                        if (payload.parsedKeyword.isNotBlank()) {
+                            _danmakuSearchKeyword.value = payload.parsedKeyword
+                        }
+                        val msg = when {
+                            payload.enabledSourceCount == 0 -> "未启用任何弹幕源，无法自动匹配"
+                            payload.parsedKeyword.isNotBlank() -> "未自动匹配到弹幕（${payload.parsedKeyword}）"
+                            else -> "未自动匹配到合适弹幕"
+                        }
+                        notifier.info(msg)
+                    }
+                    is AutoLoadPayload.Local -> {
+                        publishDanmaku(payload.uri, payload.list, autoLoaded = true)
+                        danmakuContext = payload.selection
+                        notifier.success("已自动加载本地弹幕：${payload.file.name} (${payload.list.size}条)")
+                    }
+                    is AutoLoadPayload.Network -> {
+                        val m = payload.match
+                        publishDanmaku(payload.uri, payload.list, autoLoaded = true)
+                        // 同步搜索面板状态：点开弹幕搜索按钮直接看到本次自动匹配的源和结果
+                        currentSource = m.source
+                        _danmakuSearchKeyword.value = m.searchKeyword
+                        val searchList = m.searchResults.ifEmpty { listOf(m.anime) }
+                        val searchState = DanmakuDownloadState.SearchResult(searchList, m.source)
+                        val animeState = DanmakuDownloadState.AnimeSelected(
+                            anime = m.anime,
+                            episodes = m.episodes,
+                            currentEpisode = m.episode,
+                            source = m.source,
+                        )
+                        lastSearchResults = searchState
+                        lastAnimeInfo = animeState
+                        danmakuResultCache[m.source.id] = animeState
+                        _danmakuSourceResultCounts.update { it + (m.source.id to searchList.size) }
+                        _activeDanmakuSourceId.value = m.source.id
+                        _danmakuDownloadState.value = DanmakuDownloadState.Ready(payload.uri.toString())
+                        danmakuContext = DanmakuSelectionContext.Network(
+                            source = m.source,
+                            anime = m.anime,
+                            currentEpisode = m.episode,
+                            episodes = m.episodes,
+                        )
+                        notifier.success("已自动加载弹幕：${m.anime.title} · ${m.episode.title} (${payload.list.size}条)")
+                    }
+                }
+            },
+            onFailure = { error ->
+                Log.w(TAG, "Auto-match danmaku failed for mediaId=$mediaId", error)
+                onAutomaticDanmakuFailure(error)
+                notifier.error("自动加载弹幕失败")
+            },
+        )
+    }
+
+    private fun resolveParentPathForTitle(mediaId: String, dbParentPath: String?, localPath: String?): String? {
+        if (!dbParentPath.isNullOrBlank()) return dbParentPath
+        if (!localPath.isNullOrBlank()) return java.io.File(localPath).parent
+        if (mediaId.startsWith("cloud:")) {
+            val uri = Uri.parse(mediaId)
+            return CloudUriScheme.getCloudFolder(uri)
+        }
+        return null
+    }
+
+    private fun computeMediaDirKey(mediaId: String, dbParentPath: String?): String {
+        return when {
+            mediaId.startsWith("content://") || mediaId.startsWith("file://") -> {
+                val localParent = dbParentPath
+                    ?: mediaId.substringAfter("file://").substringBeforeLast('/').takeIf { it.isNotEmpty() && it != mediaId }
+                if (!localParent.isNullOrEmpty()) "local:$localParent" else ""
+            }
+            mediaId.startsWith("cloud:") -> {
+                val uri = Uri.parse(mediaId)
+                val folder = CloudUriScheme.getCloudFolder(uri)
+                val provider = CloudUriScheme.getProvider(uri) ?: ""
+                if (!folder.isNullOrEmpty()) {
+                    "cloud:$provider/$folder"
+                } else {
+                    val cloudKey = mediaId.substringBeforeLast('/').takeIf { it.isNotEmpty() && it != mediaId }
+                    if (!cloudKey.isNullOrEmpty()) "cloud:$cloudKey" else ""
+                }
+            }
+            else -> {
+                mediaId.substringBeforeLast('/').takeIf { it.isNotEmpty() && it != mediaId }
+                    ?.let { "other:$it" } ?: ""
+            }
+        }
+    }
+
+    private sealed interface AutoLoadPayload {
+        data object AwaitingTitle : AutoLoadPayload
+
+        data class NotFound(
+            val parsedKeyword: String,
+            val enabledSourceCount: Int,
+        ) : AutoLoadPayload
+
+        data class Local(
+            val uri: Uri,
+            val list: List<Danmaku>,
+            val file: java.io.File,
+            val selection: DanmakuSelectionContext.LocalFile?,
+        ) : AutoLoadPayload
+
+        data class Network(
+            val uri: Uri,
+            val list: List<Danmaku>,
+            val match: DanmakuAutoMatchResult.Network,
+        ) : AutoLoadPayload
     }
 
     /**
@@ -477,7 +831,7 @@ class PlayerViewModel @Inject constructor(
                 if (nextIndex in ctx.episodes.indices) {
                     val nextEpisode = ctx.episodes[nextIndex]
                     danmakuContext = ctx.copy(currentEpisode = nextEpisode)
-                    silentLoadNetworkDanmaku(context, ctx.source, nextEpisode)
+                    silentLoadNetworkDanmaku(context, ctx.source, ctx.anime, nextEpisode)
                 } else {
                     Log.d(TAG, "onMediaItemTransition: episode index out of range ($nextIndex)")
                 }
@@ -501,7 +855,7 @@ class PlayerViewModel @Inject constructor(
                 }
             },
             onSuccess = { (uri, list) ->
-                publishDanmaku(uri, list)
+                publishDanmaku(uri, list, autoLoaded = true)
                 notifier.success(context.getString(R.string.danmaku_loaded_count, list.size))
             },
             onFailure = { error -> onAutomaticDanmakuFailure(error) },
@@ -509,13 +863,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     /** 切集自动加载与手动选择共享任务，旧结果不能覆盖当前剧集。 */
-    private fun silentLoadNetworkDanmaku(context: Context, source: DanmakuSource?, episode: EpisodeInfo) {
+    private fun silentLoadNetworkDanmaku(
+        context: Context,
+        source: DanmakuSource?,
+        anime: AnimeMatch? = null,
+        episode: EpisodeInfo,
+    ) {
         if (source == null) return
         notifier.info(context.getString(R.string.danmaku_loading_toast, episode.title))
         danmakuLoadTask.launch(
             load = { downloadDanmaku(context, source, episode) },
             onSuccess = { (uri, list) ->
-                publishDanmaku(uri, list)
+                publishDanmaku(uri, list, autoLoaded = true)
+                _danmakuDownloadState.value = DanmakuDownloadState.Ready(uri.toString())
+                _activeDanmakuSourceId.value = source.id
                 notifier.success(context.getString(R.string.danmaku_loaded_count, list.size))
             },
             onFailure = { error -> onAutomaticDanmakuFailure(error) },
@@ -533,10 +894,16 @@ class PlayerViewModel @Inject constructor(
             uri to list
         }
 
-    private fun publishDanmaku(uri: Uri, list: List<Danmaku>) {
+    private fun publishDanmaku(uri: Uri, list: List<Danmaku>, autoLoaded: Boolean = false) {
         _danmakuList.value = list
         _danmakuFileUri.value = uri
-        danmakuEnabled.value = true
+        if (autoLoaded) {
+            // 自动加载时尊重用户本会话手动关闭弹幕的状态
+            danmakuEnabled.value = !userDisabledDanmakuInSession
+        } else {
+            userDisabledDanmakuInSession = false
+            danmakuEnabled.value = true
+        }
         danmakuForCurrentEpisode.value = true
     }
 
@@ -547,12 +914,15 @@ class PlayerViewModel @Inject constructor(
     }
 
     /**
-     * 更新弹幕源列表。
+     * 更新弹幕源列表（拖动排序后永久保存，同时让从左到右的顺序直接作为自动匹配优先顺序）。
      */
     fun updateDanmakuSources(sources: List<DanmakuSource>) {
         viewModelScope.launch {
             preferencesRepository.updatePlayerPreferences {
-                it.copy(danmakuSources = sources)
+                it.copy(
+                    danmakuSources = sources,
+                    autoMatchPreferredSourceId = null,
+                )
             }
             danmakuSources.value = sources
         }

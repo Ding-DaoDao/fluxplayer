@@ -22,6 +22,14 @@ class DanmakuDownloadManager(private val context: Context) {
         get() = File(context.cacheDir, CACHE_DIR).also { it.mkdirs() }
 
     /**
+     * 获取缓存文件路径（按 sourceId + episodeId 隔离，避免多源碰撞）。
+     */
+    fun getCacheFile(sourceId: String, episodeId: Int): File {
+        val safePrefix = sourceId.replace(Regex("""[^a-zA-Z0-9._\-]"""), "_")
+        return File(cacheDir, "${safePrefix}_$episodeId.xml")
+    }
+
+    /**
      * 获取缓存文件路径。
      * @param episodeId 剧集 ID
      * @return 缓存文件，可能不存在
@@ -31,10 +39,25 @@ class DanmakuDownloadManager(private val context: Context) {
     }
 
     /**
+     * 检查指定 sourceId + episodeId 的弹幕是否已缓存。
+     */
+    fun isCached(sourceId: String, episodeId: Int): Boolean {
+        return getCacheFile(sourceId, episodeId).exists()
+    }
+
+    /**
      * 检查指定 episodeId 的弹幕是否已缓存。
      */
     fun isCached(episodeId: Int): Boolean {
         return getCacheFile(episodeId).exists()
+    }
+
+    /**
+     * 获取缓存的 content URI（按 sourceId + episodeId 隔离）。
+     */
+    fun getCacheUri(sourceId: String, episodeId: Int): Uri? {
+        val file = getCacheFile(sourceId, episodeId)
+        return if (file.exists()) Uri.fromFile(file) else null
     }
 
     /**
@@ -57,6 +80,19 @@ class DanmakuDownloadManager(private val context: Context) {
         file.parentFile?.mkdirs()
         file.writeBytes(xmlBytes)
         Log.d(TAG, "Cached danmaku to ${file.absolutePath} (${xmlBytes.size} bytes)")
+        return file
+    }
+
+    /**
+     * 保存来自 API 的 XML 弹幕流（按 sourceId + episodeId 隔离）。
+     */
+    fun saveFromStream(sourceId: String, episodeId: Int, inputStream: java.io.InputStream): File {
+        val file = getCacheFile(sourceId, episodeId)
+        file.parentFile?.mkdirs()
+        val written = file.outputStream().use { output ->
+            inputStream.copyTo(output)
+        }
+        Log.d(TAG, "Cached danmaku to ${file.absolutePath} ($written bytes)")
         return file
     }
 

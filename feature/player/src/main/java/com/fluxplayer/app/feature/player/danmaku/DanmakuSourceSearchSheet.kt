@@ -7,10 +7,15 @@ import android.provider.MediaStore
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -22,9 +27,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,24 +46,39 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.DanmakuDownloadState
 import com.fluxplayer.app.core.model.DanmakuSource
@@ -70,6 +91,8 @@ import com.fluxplayer.app.core.ui.components.MediaLoadingRow
 import java.io.File
 import java.util.regex.Pattern
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 
 // ── 主题色（跟随当前 ColorScheme，弹幕弹窗显示在强制深色的视频页上） ──
@@ -113,6 +136,7 @@ fun DanmakuSearchSheet(
     browserRoot: String,
     onSearch: (DanmakuSource, String) -> Unit,
     onSelectSource: (DanmakuSource) -> Unit,
+    onReorderSources: (List<DanmakuSource>) -> Unit = {},
     onSelectAnime: (AnimeMatch) -> Unit,
     onSelectEpisode: (EpisodeInfo) -> Unit,
     onDismiss: () -> Unit,
@@ -257,9 +281,21 @@ fun DanmakuSearchSheet(
                                     modifier = Modifier.padding(start = 36.dp),
                                 )
                             }
+                            var keywordFieldValue by remember {
+                                mutableStateOf(TextFieldValue(currentKeyword, TextRange(currentKeyword.length)))
+                            }
+                            LaunchedEffect(currentKeyword) {
+                                if (keywordFieldValue.text != currentKeyword) {
+                                    keywordFieldValue = TextFieldValue(currentKeyword, TextRange(currentKeyword.length))
+                                }
+                            }
                             BasicTextField(
-                                value = currentKeyword,
-                                onValueChange = onKeywordChange,
+                                value = keywordFieldValue,
+                                onValueChange = { newValue ->
+                                    val changed = keywordFieldValue.text != newValue.text
+                                    keywordFieldValue = newValue
+                                    if (changed) onKeywordChange(newValue.text)
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(start = 36.dp, end = 10.dp),
@@ -272,8 +308,10 @@ fun DanmakuSearchSheet(
                                 ),
                                 keyboardActions = KeyboardActions(
                                     onSearch = {
-                                        if (currentKeyword.isNotBlank() && sources.isNotEmpty()) {
-                                            onSearch(sources.first(), currentKeyword)
+                                        val firstSource = sources.firstOrNull { it.enabled } ?: sources.firstOrNull()
+                                        val kw = keywordFieldValue.text
+                                        if (kw.isNotBlank() && firstSource != null) {
+                                            onSearch(firstSource, kw)
                                         }
                                     },
                                 ),
@@ -308,21 +346,14 @@ fun DanmakuSearchSheet(
                             Text("›", color = TextSecondaryColor, fontSize = 14.sp)
                         }
 
-                        // ── 弹幕源标签栏（搜索/结果/剧集全程可见） ──
-                        LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            contentPadding = PaddingValues(horizontal = 12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            items(sources, key = { it.id }) { source ->
-                                SourceTab(
-                                    source = source,
-                                    active = source.id == activeSourceId,
-                                    resultCount = sourceResultCounts[source.id] ?: 0,
-                                    onClick = { onSelectSource(source) },
-                                )
-                            }
-                        }
+                        // ── 弹幕源标签栏（支持长按拖动永久调整顺序，全程可见） ──
+                        ReorderableSourceTabRow(
+                            sources = sources,
+                            activeSourceId = activeSourceId,
+                            sourceResultCounts = sourceResultCounts,
+                            onSelectSource = onSelectSource,
+                            onReorderSources = onReorderSources,
+                        )
 
                         Spacer(Modifier.height(4.dp))
                         Box(
@@ -331,6 +362,40 @@ fun DanmakuSearchSheet(
                                 .height(1.dp)
                                 .background(DividerColor),
                         )
+
+                        // ── 当前已加载弹幕固定提示条（无需往下翻即可一眼看到正在使用的结果） ──
+                        val currentAnimeState = downloadState as? DanmakuDownloadState.AnimeSelected
+                        val loadedEp = currentAnimeState?.currentEpisode
+                        if (loadedEp != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(AccentDimColor.copy(alpha = 0.6f))
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "当前使用",
+                                    color = AccentColor,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                val sourceLabel = currentAnimeState.source?.name?.takeIf { it.isNotBlank() }
+                                val epLabel = loadedEp.title.ifBlank { "第${loadedEp.episodeNumber}集" }
+                                Text(
+                                    text = if (sourceLabel != null) "$sourceLabel · $epLabel" else epLabel,
+                                    color = TextPrimaryColor,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
 
                         // ── 小节标签（结果数/剧集数提示） ──
                         val sectionLabel = when (val state = downloadState) {
@@ -365,6 +430,7 @@ fun DanmakuSearchSheet(
                                 )
                                 is DanmakuDownloadState.AnimeSelected -> EpisodeSelectionList(
                                     episodes = state.episodes,
+                                    currentEpisodeId = state.currentEpisode?.episodeId,
                                     onSelectEpisode = onSelectEpisode,
                                 )
                                 is DanmakuDownloadState.Downloading -> DownloadingStep()
@@ -623,6 +689,7 @@ private fun AnimeItem(anime: AnimeMatch, onClick: () -> Unit) {
 @Composable
 private fun EpisodeSelectionList(
     episodes: List<EpisodeInfo>,
+    currentEpisodeId: Int? = null,
     onSelectEpisode: (EpisodeInfo) -> Unit,
 ) {
     if (episodes.isEmpty()) {
@@ -633,26 +700,41 @@ private fun EpisodeSelectionList(
             Text("暂无剧集信息", color = TextSecondaryColor.copy(alpha = 0.4f), fontSize = 12.sp)
         }
     } else {
-        LazyColumn(modifier = Modifier.fillMaxSize()) {
+        val listState = rememberLazyListState()
+        LaunchedEffect(currentEpisodeId, episodes) {
+            if (currentEpisodeId != null) {
+                val targetIndex = episodes.indexOfFirst { it.episodeId == currentEpisodeId }
+                if (targetIndex >= 0) {
+                    listState.scrollToItem((targetIndex - 2).coerceAtLeast(0))
+                }
+            }
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+        ) {
             itemsIndexed(
                 items = episodes,
                 key = { index, episode -> "${episode.episodeId}:${episode.url.orEmpty()}:$index" },
             ) { _, episode ->
+                val isCurrent = currentEpisodeId != null && episode.episodeId == currentEpisodeId
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .background(if (isCurrent) AccentDimColor.copy(alpha = 0.45f) else Color.Transparent)
                         .clickable { onSelectEpisode(episode) }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = episode.title.ifBlank { "第${episode.episodeNumber}集" },
-                        color = TextPrimaryColor,
+                        color = if (isCurrent) AccentColor else TextPrimaryColor,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
                         fontSize = 13.sp,
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "下载",
+                        text = if (isCurrent) "当前" else "下载",
                         color = AccentColor,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
@@ -663,18 +745,205 @@ private fun EpisodeSelectionList(
     }
 }
 
+/**
+ * 支持长按左右拖动调整顺序的弹幕源标签栏（从左到右即自动匹配优先顺序）。
+ *
+ * 使用 Row + horizontalScroll + 确定性位移阈值计算，彻底避免 LazyRow 布局帧延迟导致的抖动与无法拖动：
+ * - 单一 pointerInput 区分短按点击与长按拖动，零手势竞争；
+ * - 记录每个标签的真实像素宽度，跨过邻居半宽即单向交换并精确补偿位移；
+ * - 拖动到左右边缘时自动平滑滚动，任意源（含末尾自定义源、B站源等）均可一路拖到最左侧首位。
+ */
+@Composable
+private fun ReorderableSourceTabRow(
+    sources: List<DanmakuSource>,
+    activeSourceId: String?,
+    sourceResultCounts: Map<String, Int>,
+    onSelectSource: (DanmakuSource) -> Unit,
+    onReorderSources: (List<DanmakuSource>) -> Unit,
+) {
+    val scrollState = rememberScrollState()
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val spacingPx = with(density) { 6.dp.toPx() }
+    val horizontalPaddingPx = with(density) { 12.dp.toPx() }
+
+    val latestSources by rememberUpdatedState(sources)
+    val latestOnSelect by rememberUpdatedState(onSelectSource)
+    val latestOnReorder by rememberUpdatedState(onReorderSources)
+
+    var localSources by remember { mutableStateOf(sources) }
+    var draggingSourceId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    val itemWidths = remember { mutableStateMapOf<String, Float>() }
+
+    LaunchedEffect(sources) {
+        if (draggingSourceId == null) {
+            localSources = sources
+        }
+    }
+
+    fun tryDeterministicSwap(activeId: String) {
+        while (true) {
+            val from = localSources.indexOfFirst { it.id == activeId }
+            if (from !in localSources.indices) return
+
+            if (dragOffsetX > 0f && from < localSources.lastIndex) {
+                val nextId = localSources[from + 1].id
+                val nextStep = (itemWidths[nextId] ?: 120f) + spacingPx
+                if (dragOffsetX > nextStep / 2f) {
+                    val mutable = localSources.toMutableList()
+                    val moved = mutable.removeAt(from)
+                    mutable.add(from + 1, moved)
+                    localSources = mutable
+                    dragOffsetX -= nextStep
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    continue
+                }
+            } else if (dragOffsetX < 0f && from > 0) {
+                val prevId = localSources[from - 1].id
+                val prevStep = (itemWidths[prevId] ?: 120f) + spacingPx
+                if (dragOffsetX < -prevStep / 2f) {
+                    val mutable = localSources.toMutableList()
+                    val moved = mutable.removeAt(from)
+                    mutable.add(from - 1, moved)
+                    localSources = mutable
+                    dragOffsetX += prevStep
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    continue
+                }
+            }
+            break
+        }
+    }
+
+    // 计算当前拖动项在内容坐标系中的左边缘 X
+    fun computeItemContentLeft(index: Int): Float {
+        var x = horizontalPaddingPx
+        for (i in 0 until index) {
+            x += (itemWidths[localSources[i].id] ?: 120f) + spacingPx
+        }
+        return x
+    }
+
+    // 拖动靠近左右边缘时自动平滑滚动
+    LaunchedEffect(draggingSourceId) {
+        val activeId = draggingSourceId ?: return@LaunchedEffect
+        while (isActive && draggingSourceId == activeId) {
+            val from = localSources.indexOfFirst { it.id == activeId }
+            if (from in localSources.indices && viewportWidthPx > 0f) {
+                val itemWidth = itemWidths[activeId] ?: 120f
+                val visualLeftInViewport = computeItemContentLeft(from) + dragOffsetX - scrollState.value
+                val visualRightInViewport = visualLeftInViewport + itemWidth
+                val edgeThreshold = 48f
+                val scrollDelta = when {
+                    visualLeftInViewport < edgeThreshold && scrollState.value > 0 -> -14f
+                    visualRightInViewport > viewportWidthPx - edgeThreshold &&
+                        scrollState.value < scrollState.maxValue -> 14f
+                    else -> 0f
+                }
+                if (scrollDelta != 0f) {
+                    val consumed = scrollState.scrollBy(scrollDelta)
+                    if (consumed != 0f) {
+                        dragOffsetX += consumed
+                        tryDeterministicSwap(activeId)
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { viewportWidthPx = it.width.toFloat() }
+            .horizontalScroll(scrollState, enabled = draggingSourceId == null)
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        localSources.forEach { source ->
+            key(source.id) {
+                val isDragging = source.id == draggingSourceId
+                SourceTab(
+                    source = source,
+                    active = source.id == activeSourceId,
+                    resultCount = sourceResultCounts[source.id] ?: 0,
+                    modifier = Modifier
+                        .onSizeChanged { itemWidths[source.id] = it.width.toFloat() }
+                        .zIndex(if (isDragging) 1f else 0f)
+                        .graphicsLayer {
+                            if (isDragging) {
+                                translationX = dragOffsetX
+                                scaleX = 1.06f
+                                scaleY = 1.06f
+                                shadowElevation = 8f
+                            }
+                        }
+                        .pointerInput(source.id) {
+                            val longPressTimeout = viewConfiguration.longPressTimeoutMillis
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                val isLongPress = try {
+                                    val up = withTimeout(longPressTimeout) {
+                                        waitForUpOrCancellation()
+                                    }
+                                    if (up != null) {
+                                        // 短按未移动 → 选中该弹幕源
+                                        latestOnSelect(source)
+                                    }
+                                    false
+                                } catch (_: PointerEventTimeoutCancellationException) {
+                                    // 仅在真正按住不放达到长按阈值时进入拖动模式
+                                    true
+                                }
+                                if (!isLongPress) return@awaitEachGesture
+
+                                draggingSourceId = source.id
+                                dragOffsetX = 0f
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                try {
+                                    drag(down.id) { change ->
+                                        val dx = change.positionChange().x
+                                        change.consume()
+                                        if (dx != 0f) {
+                                            dragOffsetX += dx
+                                            tryDeterministicSwap(source.id)
+                                        }
+                                    }
+                                } finally {
+                                    // 拖动排序后自动确保被拖动的源处于启用状态，使其立刻按新优先级参与自动匹配
+                                    val finalOrder = localSources.map { item ->
+                                        if (item.id == source.id && !item.enabled) item.copy(enabled = true) else item
+                                    }
+                                    localSources = finalOrder
+                                    draggingSourceId = null
+                                    dragOffsetX = 0f
+                                    if (finalOrder != latestSources) {
+                                        latestOnReorder(finalOrder)
+                                    }
+                                }
+                            }
+                        },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun SourceTab(
     source: DanmakuSource,
     active: Boolean,
     resultCount: Int,
-    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Row(
-        modifier = Modifier
+        modifier = modifier
+            .graphicsLayer { alpha = if (source.enabled || active) 1f else 0.55f }
             .clip(RoundedCornerShape(6.dp))
             .background(if (active) AccentColor else AccentDimColor)
-            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
