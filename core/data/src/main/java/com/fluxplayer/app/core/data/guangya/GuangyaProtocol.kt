@@ -1,12 +1,19 @@
 package com.fluxplayer.app.core.data.guangya
 
 import com.fluxplayer.app.core.model.WebDavResource
-import org.json.JSONObject
-import org.json.JSONTokener
+import java.io.File
+import java.io.RandomAccessFile
 import java.net.URI
+import java.security.MessageDigest
 import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import org.json.JSONTokener
 
 /** 协议字段参考 wenxi 的光鸭适配器；只使用官网公开客户端标识。 */
 object GuangyaProtocol {
@@ -72,13 +79,34 @@ object GuangyaProtocol {
                 first(json, "dirName").isNotEmpty() || type in setOf("folder", "dir", "directory", "0") ||
                 !Regex("\\.[a-zA-Z0-9]{1,16}$").containsMatchIn(name) && first(json, "dirType", "dir_type") == "1"
             )
+        val modified = first(
+            json,
+            "updatedAt",
+            "updateAt",
+            "updated_at",
+            "updateTime",
+            "modifyTime",
+            "modifiedAt",
+            "mtime",
+            "utime",
+            "createdAt",
+            "createAt",
+            "created_at",
+            "createTime",
+            "ctime",
+        )
+        val createdRaw = first(json, "createdAt", "createAt", "created_at", "createTime", "ctime").ifBlank { modified }
+        val normalizedCreated = createdRaw.takeIf { it.isNotEmpty() }?.let { raw ->
+            modifiedTime(raw)?.toString() ?: raw
+        }.orEmpty()
         return WebDavResource(
             name = name,
             path = id,
             isDirectory = directory,
             size = first(json, "fileSize", "size", "file_size").toLongOrNull() ?: 0,
-            lastModified = first(json, "updatedAt", "updateAt", "updated_at", "updateTime", "mtime", "utime", "createdAt", "createTime", "ctime"),
+            lastModified = modified,
             thumbnailUrl = first(json, "thumbnail", "thumbnailUrl", "thumbnailURL", "cover").takeIf(String::isNotEmpty),
+            createdAt = normalizedCreated,
         )
     }
 
@@ -175,6 +203,51 @@ object GuangyaProtocol {
             "光鸭未返回有效播放地址，请确认文件下载权限"
         }
         return url
+    }
+
+    /** 将手机号规范化为光鸭短信登录接口要求的格式（如 `+86 13800138000`）。 */
+    fun normalizeSmsPhone(raw: String): String {
+        val compact = raw.trim().replace(Regex("[\\s-]+"), " ")
+        require(compact.isNotEmpty()) { "请输入手机号" }
+        val digitsOnly = compact.replace(" ", "")
+        return when {
+            digitsOnly.matches(Regex("1\\d{10}")) -> "+86 $digitsOnly"
+            digitsOnly.matches(Regex("\\+?861\\d{10}")) -> "+86 ${digitsOnly.takeLast(11)}"
+            compact.startsWith("+") -> compact
+            else -> compact
+        }
+    }
+
+    /** 光鸭秒传 GCID 计算：按文件体积选择分块大小，拼接各块 SHA-1 后再做一次 SHA-1（大写十六进制）。 */
+    suspend fun calculateGcid(file: File): String = withContext(Dispatchers.IO) {
+        val context = currentCoroutineContext()
+        val fileSize = file.length()
+        val chunkSize = when {
+            fileSize <= 0x8000000L -> 262_144L
+            fileSize <= 0x10000000L -> 524_288L
+            fileSize <= 0x20000000L -> 1_048_576L
+            else -> 2_097_152L
+        }
+        val finalDigest = MessageDigest.getInstance("SHA-1")
+        val buffer = ByteArray(64 * 1024)
+        RandomAccessFile(file, "r").use { input ->
+            var remainingTotal = fileSize
+            while (remainingTotal > 0L) {
+                context.ensureActive()
+                val blockDigest = MessageDigest.getInstance("SHA-1")
+                var remainingBlock = minOf(chunkSize, remainingTotal)
+                while (remainingBlock > 0L) {
+                    context.ensureActive()
+                    val count = input.read(buffer, 0, minOf(buffer.size.toLong(), remainingBlock).toInt())
+                    check(count > 0) { "读取上传文件失败" }
+                    blockDigest.update(buffer, 0, count)
+                    remainingBlock -= count
+                    remainingTotal -= count
+                }
+                finalDigest.update(blockDigest.digest())
+            }
+        }
+        finalDigest.digest().joinToString("") { "%02X".format(it) }
     }
 }
 

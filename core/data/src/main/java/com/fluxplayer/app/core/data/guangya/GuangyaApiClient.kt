@@ -241,6 +241,124 @@ class GuangyaApiClient(private val context: Context) {
         )
     }
 
+    suspend fun copyFiles(files: List<com.fluxplayer.app.core.data.cloud.CloudRemoteFile>, target: String) = owned { session ->
+        require(files.none { it.directory && it.id == target }) { "不能复制到所选文件夹自身" }
+        waitTask(
+            session,
+            request(session, "/nd.bizuserres.s/v1/file/copy_file", JSONObject().put("fileIds", fileIds(files.map { it.id })).put("parentId", parentId(target))),
+        )
+    }
+
+    suspend fun fileDetail(fileId: String): com.fluxplayer.app.core.model.WebDavResource = owned { session ->
+        require(fileId.isNotBlank()) { "文件标识无效" }
+        val data = request(session, "/nd.bizuserres.s/v1/file/get_file_detail", JSONObject().put("fileId", fileId))
+        GuangyaProtocol.file(data)
+    }
+
+    internal suspend fun featurePost(path: String, body: JSONObject): JSONObject = owned { session ->
+        request(session, path, body)
+    }
+
+    private fun smsAccountHeaders(deviceId: String, deviceSign: String, extra: Map<String, String> = emptyMap()): Map<String, String> = buildMap {
+        putAll(GuangyaProtocol.playbackHeaders)
+        put("Origin", GuangyaProtocol.WEB)
+        put("Accept", "*/*")
+        put("X-Client-Id", GuangyaProtocol.CLIENT_ID)
+        put("X-Client-Version", "0.0.1")
+        put("X-Device-Id", URLEncoder.encode(deviceId, "UTF-8"))
+        put("X-Device-Sign", URLEncoder.encode(deviceSign, "UTF-8"))
+        put("X-Device-Model", "chrome%2F131.0.0.0")
+        put("X-Device-Name", "PC-Chrome")
+        put("X-Net-Work-Type", "NONE")
+        put("X-Os-Version", "Win32")
+        put("X-Platform-Version", "1")
+        put("X-Protocol-Version", "301")
+        put("X-Provider-Name", "NONE")
+        put("X-Sdk-Version", "9.1.3")
+        putAll(extra)
+    }
+
+    suspend fun sendSmsCode(rawPhone: String, captchaToken: String? = null): GuangyaSmsSendResult = withContext(Dispatchers.IO) {
+        val phone = GuangyaProtocol.normalizeSmsPhone(rawPhone)
+        val deviceId = UUID.randomUUID().toString().replace("-", "")
+        val deviceSign = "wdi10.$deviceId${UUID.randomUUID().toString().replace("-", "")}"
+        val accountHeaders = smsAccountHeaders(deviceId, deviceSign)
+        val initBody = JSONObject()
+            .put("client_id", GuangyaProtocol.CLIENT_ID)
+            .put("action", "POST:/v1/auth/verification")
+            .put("device_id", deviceId)
+            .put("meta", JSONObject().put("phone_number", phone))
+        if (!captchaToken.isNullOrBlank()) initBody.put("captcha_token", captchaToken)
+        val (initCode, initJson) = raw("${GuangyaProtocol.ACCOUNT}/v1/shield/captcha/init", initBody, accountHeaders)
+        val initData = GuangyaProtocol.checked(initCode, initJson)
+        val token = GuangyaProtocol.first(initData, "captcha_token", "captchaToken")
+        val captchaUrl = GuangyaProtocol.first(initData, "url", "captcha_url")
+        if (token.isBlank()) {
+            if (captchaUrl.isNotBlank()) return@withContext GuangyaSmsSendResult.CaptchaRequired(captchaUrl)
+            error("光鸭未返回短信验证凭据，请改用网页登录")
+        }
+        val sendBody = JSONObject()
+            .put("phone_number", phone)
+            .put("target", "ANY")
+            .put("client_id", GuangyaProtocol.CLIENT_ID)
+        val (sendCode, sendJson) = raw(
+            "${GuangyaProtocol.ACCOUNT}/v1/auth/verification",
+            sendBody,
+            smsAccountHeaders(deviceId, deviceSign, mapOf("X-Captcha-Token" to token)),
+        )
+        val sendData = GuangyaProtocol.checked(sendCode, sendJson)
+        val verificationId = GuangyaProtocol.first(sendData, "verification_id", "verificationId")
+        check(verificationId.isNotBlank()) { "光鸭未返回短信验证编号，请稍后重试" }
+        GuangyaSmsSendResult.Sent(
+            GuangyaSmsChallenge(
+                phoneNumber = phone,
+                verificationId = verificationId,
+                captchaToken = token,
+                deviceId = deviceId,
+                deviceSign = deviceSign,
+            ),
+        )
+    }
+
+    suspend fun signInWithSms(challenge: GuangyaSmsChallenge, rawCode: String) {
+        val code = rawCode.trim()
+        require(code.isNotEmpty()) { "请输入短信验证码" }
+        val credentialsJson = withContext(Dispatchers.IO) {
+            val verifyBody = JSONObject()
+                .put("verification_id", challenge.verificationId)
+                .put("verification_code", code)
+                .put("client_id", GuangyaProtocol.CLIENT_ID)
+            val (verifyCode, verifyJson) = raw(
+                "${GuangyaProtocol.ACCOUNT}/v1/auth/verification/verify",
+                verifyBody,
+                smsAccountHeaders(challenge.deviceId, challenge.deviceSign),
+            )
+            val verifyData = GuangyaProtocol.checked(verifyCode, verifyJson)
+            val verificationToken = GuangyaProtocol.first(verifyData, "verification_token", "verificationToken")
+            check(verificationToken.isNotBlank()) { "短信验证码校验失败，请重试" }
+
+            val signInBody = JSONObject()
+                .put("verification_code", code)
+                .put("verification_token", verificationToken)
+                .put("username", challenge.phoneNumber)
+                .put("client_id", GuangyaProtocol.CLIENT_ID)
+            val (signInCode, signInJson) = raw(
+                "${GuangyaProtocol.ACCOUNT}/v1/auth/signin",
+                signInBody,
+                smsAccountHeaders(challenge.deviceId, challenge.deviceSign, mapOf("X-Captcha-Token" to challenge.captchaToken)),
+            )
+            val signInData = GuangyaProtocol.checked(signInCode, signInJson)
+            val accessToken = GuangyaProtocol.first(signInData, "access_token", "accessToken")
+            val refreshToken = GuangyaProtocol.first(signInData, "refresh_token", "refreshToken")
+            check(accessToken.isNotBlank() && refreshToken.isNotBlank()) { "光鸭短信登录未返回有效凭据" }
+            JSONObject(signInData.toString())
+                .put("device_id", challenge.deviceId)
+                .put("device_sign", challenge.deviceSign)
+                .toString()
+        }
+        login(credentialsJson)
+    }
+
     suspend fun renameFile(file: com.fluxplayer.app.core.data.cloud.CloudRemoteFile, newName: String) = owned { session ->
         val name = newName.trim()
         require(name.isNotEmpty() && name.none { it == '/' || it == '\\' || it.code < 32 }) { "文件名称无效" }
@@ -257,4 +375,17 @@ class GuangyaApiClient(private val context: Context) {
         )
         GuangyaProtocol.first(data, "fileId", "file_id", "id").also { require(it.isNotBlank()) { "光鸭未返回新文件夹标识" } }
     }
+}
+
+data class GuangyaSmsChallenge(
+    val phoneNumber: String,
+    val verificationId: String,
+    val captchaToken: String,
+    val deviceId: String,
+    val deviceSign: String,
+)
+
+sealed interface GuangyaSmsSendResult {
+    data class Sent(val challenge: GuangyaSmsChallenge) : GuangyaSmsSendResult
+    data class CaptchaRequired(val url: String) : GuangyaSmsSendResult
 }

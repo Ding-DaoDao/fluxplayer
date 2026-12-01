@@ -21,6 +21,8 @@ import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.guangya.GuangyaApiClient
 import com.fluxplayer.app.core.data.guangya.GuangyaLoginRequired
 import com.fluxplayer.app.core.data.guangya.GuangyaProtocol
+import com.fluxplayer.app.core.data.guangya.GuangyaSmsChallenge
+import com.fluxplayer.app.core.data.guangya.GuangyaSmsSendResult
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.security.CloudSessionFence
@@ -49,6 +51,10 @@ internal data class GuangyaBrowserState(
     val folders: List<GuangyaFolder> = listOf(GuangyaFolder("root", "根目录")),
     val hasMore: Boolean = false,
     val sort: String = "name:asc",
+    val smsSending: Boolean = false,
+    val smsChallenge: GuangyaSmsChallenge? = null,
+    val smsInfo: String? = null,
+    val smsCaptchaRequired: Boolean = false,
 )
 
 @HiltViewModel
@@ -90,12 +96,12 @@ class GuangyaBrowserViewModel @Inject constructor(
         if (mutableState.value.loading) return false
         val account = CloudAccountIdentity.active(provider)
         val version = ++generation
-        mutableState.update { it.copy(loading = true, error = null) }
+        mutableState.update { it.copy(loading = true, error = null, smsInfo = null, smsCaptchaRequired = false) }
         job = viewModelScope.launch {
             try {
                 CloudAccountScope.withAccount(getApplication(), provider, account) { api.login(credentials) }
                 if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
-                mutableState.update { it.copy(loggedIn = true, loading = false) }
+                mutableState.update { it.copy(loggedIn = true, loading = false, smsChallenge = null, smsInfo = null, smsCaptchaRequired = false) }
                 load()
             } catch (error: CancellationException) {
                 throw error
@@ -104,6 +110,72 @@ class GuangyaBrowserViewModel @Inject constructor(
             }
         }
         return true
+    }
+
+    fun sendSmsCode(phoneNumber: String) {
+        if (mutableState.value.loading || mutableState.value.smsSending) return
+        val account = CloudAccountIdentity.active(provider)
+        val version = ++generation
+        mutableState.update { it.copy(smsSending = true, error = null, smsInfo = null, smsCaptchaRequired = false) }
+        job = viewModelScope.launch {
+            try {
+                val result = CloudAccountScope.withAccount(getApplication(), provider, account) {
+                    api.sendSmsCode(phoneNumber)
+                }
+                if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
+                when (result) {
+                    is GuangyaSmsSendResult.Sent -> mutableState.update {
+                        it.copy(
+                            smsSending = false,
+                            smsChallenge = result.challenge,
+                            smsInfo = "验证码已发送至 ${result.challenge.phoneNumber}",
+                            smsCaptchaRequired = false,
+                        )
+                    }
+                    is GuangyaSmsSendResult.CaptchaRequired -> mutableState.update {
+                        it.copy(
+                            smsSending = false,
+                            smsCaptchaRequired = true,
+                            error = "当前手机号触发了安全人机验证，请点击下方「使用官网网页登录」完成验证",
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (version == generation) {
+                    mutableState.update { it.copy(smsSending = false, error = error.message ?: "发送短信验证码失败") }
+                }
+            }
+        }
+    }
+
+    fun loginWithSmsCode(code: String) {
+        val challenge = mutableState.value.smsChallenge
+        if (challenge == null) {
+            mutableState.update { it.copy(error = "请先获取短信验证码") }
+            return
+        }
+        if (mutableState.value.loading || mutableState.value.smsSending) return
+        val account = CloudAccountIdentity.active(provider)
+        val version = ++generation
+        mutableState.update { it.copy(loading = true, error = null) }
+        job = viewModelScope.launch {
+            try {
+                CloudAccountScope.withAccount(getApplication(), provider, account) {
+                    api.signInWithSms(challenge, code)
+                }
+                if (version != generation || account != CloudAccountIdentity.active(provider)) return@launch
+                mutableState.update { it.copy(loggedIn = true, loading = false, smsChallenge = null, smsInfo = null, smsCaptchaRequired = false) }
+                load()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                if (version == generation) {
+                    mutableState.update { it.copy(loading = false, error = error.message ?: "光鸭短信登录失败") }
+                }
+            }
+        }
     }
 
     fun logout() {

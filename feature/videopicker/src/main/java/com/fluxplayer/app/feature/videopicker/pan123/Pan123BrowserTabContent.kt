@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -193,8 +192,8 @@ fun Pan123BrowserTabContent(
             onImportRequestHandled = { pendingShare = null },
             scrollToTopSignal = scrollToTopSignal,
             providerMenuItems = { onDismiss ->
-                DropdownMenuItem(
-                    text = { Text("账号信息") },
+                com.fluxplayer.app.feature.videopicker.composables.CloudCompactMenuItem(
+                    text = "账号信息",
                     onClick = {
                         onDismiss()
                         viewModel.loadUserInfo()

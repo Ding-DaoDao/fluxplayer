@@ -1,5 +1,8 @@
 package com.fluxplayer.app.core.data.guangya
 
+import java.io.File
+import java.security.MessageDigest
+import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -162,5 +165,49 @@ class GuangyaProtocolTest {
 
     @Test fun playbackHeadersNeverContainAccountToken() {
         assertEquals(setOf("User-Agent", "Referer"), GuangyaProtocol.playbackHeaders.keys)
+    }
+
+    @Test fun fileAndFolderPopulateCreatedAtForListSubtitleDisplay() {
+        val folder = GuangyaProtocol.file(
+            JSONObject()
+                .put("fileId", "dir-1")
+                .put("fileName", "剧集")
+                .put("resType", 2)
+                .put("updatedAt", "1791072489123456"),
+        )
+        assertTrue(folder.isDirectory)
+        assertEquals("1791072489123456", folder.lastModified)
+        assertEquals("1791072489123", folder.createdAt)
+
+        val video = GuangyaProtocol.file(
+            file("vid-1")
+                .put("createdAt", "2026-10-04T07:08:09Z")
+                .put("modifyTime", "2026-10-05T08:00:00Z"),
+        )
+        assertEquals("2026-10-05T08:00:00Z", video.lastModified)
+        assertEquals(GuangyaProtocol.modifiedTime("2026-10-04T07:08:09Z").toString(), video.createdAt)
+    }
+
+    @Test fun normalizesSmsPhoneNumbers() {
+        assertEquals("+86 13800138000", GuangyaProtocol.normalizeSmsPhone("13800138000"))
+        assertEquals("+86 13800138000", GuangyaProtocol.normalizeSmsPhone("+8613800138000"))
+        assertEquals("+86 13800138000", GuangyaProtocol.normalizeSmsPhone("86 138-0013-8000"))
+        assertEquals("+1 4155550100", GuangyaProtocol.normalizeSmsPhone("+1 4155550100"))
+        assertThrows(IllegalArgumentException::class.java) { GuangyaProtocol.normalizeSmsPhone("   ") }
+    }
+
+    @Test fun calculatesGcidAcrossChunks() = runBlocking {
+        val temp = File.createTempFile("guangya-gcid", ".bin")
+        try {
+            // 300KB (> 256KB chunk size) -> 2 chunks: 262144 bytes + 45056 bytes
+            val payload = ByteArray(300 * 1024) { (it % 251).toByte() }
+            temp.writeBytes(payload)
+            val chunk1 = MessageDigest.getInstance("SHA-1").digest(payload.copyOfRange(0, 262_144))
+            val chunk2 = MessageDigest.getInstance("SHA-1").digest(payload.copyOfRange(262_144, payload.size))
+            val expected = MessageDigest.getInstance("SHA-1").digest(chunk1 + chunk2).joinToString("") { "%02X".format(it) }
+            assertEquals(expected, GuangyaProtocol.calculateGcid(temp))
+        } finally {
+            temp.delete()
+        }
     }
 }

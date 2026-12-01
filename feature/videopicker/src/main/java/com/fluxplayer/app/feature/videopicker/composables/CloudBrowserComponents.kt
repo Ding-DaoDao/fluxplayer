@@ -33,11 +33,13 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -204,7 +206,13 @@ internal fun <T> BreadcrumbBar(
                         if (onMenuClick != null) {
                             Box {
                                 IconButton(onClick = onMenuClick) { Icon(NextIcons.MoreVert, "菜单") }
-                                DropdownMenu(expanded = showMenu, onDismissRequest = onMenuDismiss, content = menuContent)
+                                DropdownMenu(
+                                    expanded = showMenu,
+                                    onDismissRequest = onMenuDismiss,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.widthIn(min = 128.dp, max = 176.dp),
+                                    content = menuContent,
+                                )
                             }
                         }
                     }
@@ -393,6 +401,29 @@ internal fun DirectoryStackContent(
             }
         }
     }
+}
+
+/** 右上角更多菜单的紧凑条目：缩小行高、内边距和字号，避免弹窗过大。 */
+@Composable
+internal fun CloudCompactMenuItem(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+) {
+    DropdownMenuItem(
+        text = {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        },
+        onClick = onClick,
+        enabled = enabled,
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+        modifier = Modifier.height(38.dp),
+    )
 }
 
 /** 所有网盘目录列表与搜索结果共用的文件项样式，保持图标、缩略图、字幕与主题完全一致。 */

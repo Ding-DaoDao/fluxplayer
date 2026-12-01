@@ -36,6 +36,7 @@ internal class CloudProviderUpload(private val features: CloudProviderFeatures, 
                 "quark", "uc" -> quark(parent, source)
                 "yun139" -> mobile(parent, source)
                 "cloud189" -> tianyi(parent, source)
+                "guangya" -> guangya(parent, source)
                 else -> error("未知网盘")
             }
         }
@@ -266,6 +267,169 @@ internal class CloudProviderUpload(private val features: CloudProviderFeatures, 
         }
         val completed = call("/person/commitMultiUploadFile", TianyiUploadProtocol.commit(uploadId, hash, sliceHash, count))
         return TianyiUploadProtocol.completedId(completed)
+    }
+
+    private suspend fun guangya(parent: String, source: CloudUploadSource): String {
+        val parentId = parent.takeUnless { it in setOf("root", "0", "/") }.orEmpty()
+        val resObj = jsonObject("fileSize" to source.size)
+        val isSmallFile = source.size < 1024L * 1024L
+        if (isSmallFile) {
+            resObj.put("md5", base64(source.digest("MD5")))
+        }
+        val tokenData = post(
+            "/nd.bizuserres.s/v1/get_res_center_token",
+            jsonObject(
+                "capacity" to 2,
+                "name" to source.name,
+                "res" to resObj,
+                "parentId" to parentId,
+            ),
+        )
+        val taskId = tokenData.requiredString("taskId")
+        var needsUpload = true
+        if (isSmallFile) {
+            // 小文件在传 MD5 时可能直接完成，仅在返回 OSS 上传凭证时才继续分片上传。
+            needsUpload = tokenData.optJSONObject("creds") != null && tokenData.uploadString("fullEndPoint").isNotEmpty()
+        } else {
+            val gcid = com.fluxplayer.app.core.data.guangya.GuangyaProtocol.calculateGcid(source.file)
+            val flash = post(
+                "/nd.bizuserres.s/v1/check_can_flash_upload",
+                jsonObject("taskId" to taskId, "gcid" to gcid),
+            )
+            needsUpload = !flash.optBoolean("canFlashUpload", false)
+        }
+        if (needsUpload) {
+            guangyaOssMultipart(tokenData, source)
+        }
+        repeat(8) { attempt ->
+            val info = runCatching {
+                post("/nd.bizuserres.s/v1/file/get_info_by_task_id", jsonObject("taskId" to taskId))
+            }.getOrNull()
+            if (info != null) {
+                val id = com.fluxplayer.app.core.data.guangya.GuangyaProtocol.first(info, "fileId", "file_id", "id")
+                if (id.isNotBlank()) return id
+            }
+            if (attempt < 7) kotlinx.coroutines.delay(1500)
+        }
+        return ""
+    }
+
+    private suspend fun guangyaOssMultipart(tokenData: JSONObject, source: CloudUploadSource) {
+        val creds = tokenData.optJSONObject("creds") ?: error("光鸭未返回上传凭据")
+        val accessKeyId = creds.requiredString("accessKeyID")
+        val secretAccessKey = creds.requiredString("secretAccessKey")
+        val securityToken = creds.requiredString("sessionToken").trim()
+        val fullEndpoint = tokenData.requiredString("fullEndPoint").trimEnd('/')
+        val bucket = tokenData.requiredString("bucketName")
+        val objectKey = tokenData.requiredString("objectPath").trimStart('/')
+        val baseUrl = "$fullEndpoint/$objectKey".toHttpUrl()
+
+        fun signHeaders(
+            method: String,
+            contentType: String = "",
+            contentMd5: String = "",
+            subResources: Map<String, String> = emptyMap(),
+        ): Map<String, String> {
+            val date = httpDate()
+            val resource = buildString {
+                append('/').append(bucket).append('/').append(objectKey)
+                if (subResources.isNotEmpty()) {
+                    append('?')
+                    append(
+                        subResources.toSortedMap().entries.joinToString("&") { (k, v) ->
+                            if (v.isEmpty()) k else "$k=$v"
+                        },
+                    )
+                }
+            }
+            val canonical = listOf(
+                method.uppercase(Locale.US),
+                contentMd5,
+                contentType,
+                date,
+                "x-oss-date:$date",
+                "x-oss-security-token:$securityToken",
+                resource,
+            ).joinToString("\n")
+            val sig = base64(hmac("HmacSHA1", secretAccessKey.toByteArray(Charsets.UTF_8), canonical.toByteArray(Charsets.UTF_8)))
+            return buildMap {
+                put("Authorization", "OSS $accessKeyId:$sig")
+                put("x-oss-date", date)
+                put("x-oss-security-token", securityToken)
+                if (contentType.isNotEmpty()) put("Content-Type", contentType)
+                if (contentMd5.isNotEmpty()) put("Content-MD5", contentMd5)
+            }
+        }
+
+        fun buildUrl(subResources: Map<String, String>): okhttp3.HttpUrl = baseUrl.newBuilder().apply {
+            subResources.forEach { (k, v) -> addQueryParameter(k, v) }
+        }.build()
+
+        suspend fun ossControlRequest(
+            method: String,
+            subResources: Map<String, String>,
+            bodyBytes: ByteArray = ByteArray(0),
+            contentType: String = "",
+            stage: String,
+        ): String {
+            val contentMd5 = if (bodyBytes.isNotEmpty()) base64(MessageDigest.getInstance("MD5").digest(bodyBytes)) else ""
+            val headers = signHeaders(method, contentType, contentMd5, subResources)
+            val requestBody = when (method) {
+                "DELETE" -> null
+                else -> bodyBytes.toRequestBody(contentType.takeIf { it.isNotEmpty() }?.toMediaType())
+            }
+            val builder = Request.Builder().url(buildUrl(subResources)).method(method, requestBody)
+            headers.forEach { (k, v) -> builder.header(k, v) }
+            return raw(builder.build(), stage)
+        }
+
+        val initXml = ossControlRequest(
+            method = "POST",
+            subResources = mapOf("uploads" to ""),
+            contentType = source.mimeType,
+            stage = "初始化光鸭分段上传",
+        )
+        val uploadId = Regex("<UploadId>([^<]+)</UploadId>").find(initXml)?.groupValues?.get(1)
+            ?: error("光鸭未返回分段上传标识")
+        val chunk = maxOf(5L * 1024 * 1024, (source.size + 8999) / 9000)
+        var completed = false
+        try {
+            val etags = mutableListOf<String>()
+            var start = 0L
+            while (start < source.size || (source.size == 0L && etags.isEmpty())) {
+                val end = minOf(source.size, start + chunk)
+                val partNumber = etags.size + 1
+                val sub = mapOf("partNumber" to partNumber.toString(), "uploadId" to uploadId)
+                val chunkMd5 = base64(source.digest("MD5", start, end))
+                val headers = signHeaders("PUT", "application/octet-stream", chunkMd5, sub)
+                val etag = uploadStage(features.provider, "上传第 $partNumber 段") {
+                    source.send(storageClient, buildUrl(sub).toString(), start, end, headers)
+                }
+                check(etag.isNotBlank()) { "光鸭未确认上传分段" }
+                etags.add(etag.trim('"'))
+                if (source.size == 0L) break
+                start = end
+            }
+            val completeBody = (
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>" + completeXml(etags)
+                ).toByteArray(Charsets.UTF_8)
+            ossControlRequest(
+                method = "POST",
+                subResources = mapOf("uploadId" to uploadId),
+                bodyBytes = completeBody,
+                contentType = "application/xml",
+                stage = "合并光鸭上传分段",
+            )
+            completed = true
+        } finally {
+            if (!completed) {
+                withContext(kotlinx.coroutines.NonCancellable) {
+                    try {
+                        ossControlRequest("DELETE", mapOf("uploadId" to uploadId), stage = "取消光鸭上传分段")
+                    } catch (_: Exception) { /* 中止失败时由服务端回收未完成分段。 */ }
+                }
+            }
+        }
     }
 
     private suspend fun s3(pre: JSONObject, source: CloudUploadSource) {

@@ -43,7 +43,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.HorizontalDivider
@@ -380,8 +379,8 @@ fun <T> CloudBrowserPanel(
                         onMenuDismiss = { showMenu = false },
                         menuContent = {
                             if (onAccountChanged != null) {
-                                DropdownMenuItem(
-                                    text = { Text("账号管理与恢复") },
+                                CloudCompactMenuItem(
+                                    text = "账号管理与恢复",
                                     onClick = {
                                         showMenu = false
                                         showAccounts = true
@@ -391,9 +390,9 @@ fun <T> CloudBrowserPanel(
                             }
                             providerMenuItems.invoke({ showMenu = false })
                             if (providerFeatures != null) {
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = { Text("搜索") },
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                                CloudCompactMenuItem(
+                                    text = "搜索",
                                     onClick = {
                                         showMenu = false
                                         selection.clear()
@@ -401,8 +400,10 @@ fun <T> CloudBrowserPanel(
                                     },
                                 )
                                 val actions = buildList {
-                                    if (providerFeatures.supportsExtendedMenu) {
+                                    if (providerFeatures.supportsUpload) {
                                         add(CloudFeatureAction.Upload)
+                                    }
+                                    if (providerFeatures.supportsExtendedMenu) {
                                         add(CloudFeatureAction.Create)
                                         add(CloudFeatureAction.Import)
                                     }
@@ -411,10 +412,10 @@ fun <T> CloudBrowserPanel(
                                     if (providerFeatures.provider in setOf("quark", "uc")) add(CloudFeatureAction.Playback)
                                 }
                                 if (actions.isNotEmpty()) {
-                                    HorizontalDivider()
+                                    HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
                                     actions.forEach { action ->
-                                        DropdownMenuItem(
-                                            text = { Text(if (action == CloudFeatureAction.Spaces && providerFeatures.provider == "alipan") "相册" else action.label) },
+                                        CloudCompactMenuItem(
+                                            text = if (action == CloudFeatureAction.Spaces && providerFeatures.provider == "alipan") "相册" else action.label,
                                             onClick = {
                                                 showMenu = false
                                                 featureAction = action
@@ -423,9 +424,9 @@ fun <T> CloudBrowserPanel(
                                     }
                                 }
                             }
-                            HorizontalDivider()
-                            DropdownMenuItem(
-                                text = { Text("退出") },
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            CloudCompactMenuItem(
+                                text = "退出",
                                 onClick = {
                                     showMenu = false
                                     showExitConfirm = true

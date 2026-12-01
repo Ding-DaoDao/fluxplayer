@@ -62,6 +62,8 @@ class CloudProviderFeatures private constructor(
     private val downloadHeaders: (String) -> Map<String, String> = { emptyMap() },
     /** 上传/新建/转存等扩展入口：个人盘只提供选中后的批量文件操作。 */
     val supportsExtendedMenu: Boolean = true,
+    /** 独立控制上传入口：支持上传但尚未支持分享的网盘可单独开启。 */
+    val supportsUpload: Boolean = supportsExtendedMenu,
     private val remoteSearcher: (suspend (keyword: String, rootId: String, category: CloudSearchCategory, cursor: String?) -> CloudRemoteSearchPage)? = null,
     private val supportsSubfolderRemoteSearch: Boolean = false,
 ) {
@@ -383,7 +385,7 @@ class CloudProviderFeatures private constructor(
         /** 光鸭：写操作返回异步任务号，客户端等到任务成功才结束。 */
         fun from(client: GuangyaApiClient) = CloudProviderFeatures(
             "guangya",
-            { _, _, _, _ -> error("光鸭云盘暂不支持分享操作") },
+            { path, body, _, _ -> client.featurePost(path, body ?: JSONObject()) },
             folderLoader = { parent, _ ->
                 var state = GuangyaProtocol.Page(emptyList(), hasMore = true)
                 var pageNumber = 0
@@ -398,8 +400,10 @@ class CloudProviderFeatures private constructor(
             resolveDownload = { file -> client.downloadUrl(file.id) },
             manageFiles = { files, target -> if (target == null) client.deleteFiles(files) else client.moveFiles(files, target) },
             renameFile = { file, name -> client.renameFile(file, name) },
+            copyFiles = { files, target -> client.copyFiles(files, target) },
             downloadHeaders = { GuangyaProtocol.playbackHeaders },
             supportsExtendedMenu = false,
+            supportsUpload = true,
             remoteSearcher = { keyword, root, _, cursor ->
                 val pageSize = 100
                 val (pageNum, prevConsumed) = parsePageCursor(cursor)

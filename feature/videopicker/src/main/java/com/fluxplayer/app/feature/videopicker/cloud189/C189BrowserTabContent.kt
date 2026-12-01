@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -200,15 +199,15 @@ fun C189BrowserTabContent(
             currentFolderId = state.currentFolderId,
             onPlayExtraFile = onPlayVideo,
             providerMenuItems = { onDismiss ->
-                DropdownMenuItem(
-                    text = { Text("签到") },
+                com.fluxplayer.app.feature.videopicker.composables.CloudCompactMenuItem(
+                    text = "签到",
                     onClick = {
                         onDismiss()
                         viewModel.manualSign()
                     },
                 )
-                DropdownMenuItem(
-                    text = { Text("用户信息") },
+                com.fluxplayer.app.feature.videopicker.composables.CloudCompactMenuItem(
+                    text = "用户信息",
                     onClick = {
                         onDismiss()
                         viewModel.showUserInfo()
