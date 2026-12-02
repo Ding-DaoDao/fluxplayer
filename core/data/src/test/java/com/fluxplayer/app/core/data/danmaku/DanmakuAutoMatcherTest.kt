@@ -12,6 +12,8 @@ import com.fluxplayer.app.core.model.EpisodeInfo
 import java.io.InputStream
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DanmakuAutoMatcherTest {
@@ -28,8 +30,9 @@ class DanmakuAutoMatcherTest {
     private val dandanSecond = DanmakuSource.DANDANPLAY.copy(enabled = true)
 
     @Test
-    fun firstPriorityPlatformSourceIsNotPreemptedBySecondSourceMatchApi() = runTest {
+    fun searchesOnlyFirstPriorityEnabledSourceAndNotifiesStart() = runTest {
         val callOrder = mutableListOf<String>()
+        var startedEvent: Pair<String, String>? = null
         val repo = FakeDanmakuRepository(
             onMatchVideo = { source, _ ->
                 callOrder += "match:${source.id}"
@@ -60,46 +63,31 @@ class DanmakuAutoMatcherTest {
 
         val matcher = DanmakuAutoMatcher(repo)
         val result = matcher.autoMatch(
-            AutoMatchRequest(
+            request = AutoMatchRequest(
                 mediaId = "file:///storage/emulated/0/TestDir/牧神记 第1集.mp4",
                 rawTitle = "牧神记 第1集.mp4",
                 durationSeconds = 1200L,
                 sources = listOf(platformFirst, dandanSecond),
             ),
+            onSearchStarted = { source, keyword -> startedEvent = source.id to keyword },
         ) as DanmakuAutoMatchResult.Network
 
         assertEquals(platformFirst.id, result.source.id)
+        assertEquals(platformFirst.id to "牧神记", startedEvent)
         assertEquals(listOf("search:${platformFirst.id}"), callOrder)
     }
 
     @Test
-    fun fallsBackToSecondSourceOnlyAfterFirstSourceL2AndL3BothMiss() = runTest {
+    fun doesNotCascadeToSecondSourceWhenFirstSourceMisses() = runTest {
         val callOrder = mutableListOf<String>()
         val repo = FakeDanmakuRepository(
             onMatchVideo = { source, _ ->
                 callOrder += "match:${source.id}"
-                if (source.id == dandanSecond.id) {
-                    DanmakuMatchResponse(
-                        isMatched = true,
-                        matches = listOf(
-                            DanmakuMatchCandidate(
-                                episodeId = 2002,
-                                animeId = 200,
-                                animeTitle = "牧神记",
-                                episodeTitle = "第2集",
-                            ),
-                        ),
-                    )
-                } else {
-                    null
-                }
+                null
             },
             onSearchAnime = { source, _ ->
                 callOrder += "search:${source.id}"
                 emptyList()
-            },
-            onGetEpisodes = { _, anime ->
-                listOf(EpisodeInfo(episodeId = 2002, animeId = anime.animeId, title = "第2集", episodeNumber = 2))
             },
         )
 
@@ -111,13 +99,38 @@ class DanmakuAutoMatcherTest {
                 durationSeconds = 1200L,
                 sources = listOf(customFirst, dandanSecond),
             ),
-        ) as DanmakuAutoMatchResult.Network
-
-        assertEquals(dandanSecond.id, result.source.id)
-        assertEquals(
-            listOf("match:${customFirst.id}", "search:${customFirst.id}", "match:${dandanSecond.id}"),
-            callOrder,
         )
+
+        assertNull(result)
+        assertEquals(listOf("match:${customFirst.id}", "search:${customFirst.id}"), callOrder)
+        assertTrue(callOrder.none { it.contains(dandanSecond.id) })
+    }
+
+    @Test
+    fun returnsPartialSearchResultsWhenEpisodesDoNotMatch() = runTest {
+        val repo = FakeDanmakuRepository(
+            onSearchAnime = { _, _ ->
+                listOf(AnimeMatch(animeId = 100, title = "大王饶命 第三季", episodeCount = 16))
+            },
+            onGetEpisodes = { _, _ ->
+                // 仅收录第 1 集，缺少第 9 集
+                listOf(EpisodeInfo(episodeId = 1001, animeId = 100, title = "第1集", episodeNumber = 1))
+            },
+        )
+
+        val matcher = DanmakuAutoMatcher(repo)
+        val result = matcher.autoMatch(
+            AutoMatchRequest(
+                mediaId = "file:///storage/emulated/0/TestDir/大王饶命.S03E09.2160p.mp4",
+                rawTitle = "大王饶命.S03E09.2160p.mp4",
+                durationSeconds = 1200L,
+                sources = listOf(customFirst, dandanSecond),
+            ),
+        ) as DanmakuAutoMatchResult.PartialSearch
+
+        assertEquals(customFirst.id, result.source.id)
+        assertEquals(1, result.searchResults.size)
+        assertEquals("大王饶命 第三季", result.searchResults.first().title)
     }
 
     private class FakeDanmakuRepository(

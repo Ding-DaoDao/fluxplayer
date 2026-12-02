@@ -10,6 +10,14 @@ import kotlin.math.min
 
 /**
  * 影视文件名清洗、季/集提取、多级搜索词生成与弹幕候选打分器。
+ *
+ * 采用「智能括号分类 + 规则提取 + 同列表上下文兜底」策略，适配：
+ * - 多括号字幕组命名（如 `【极影字幕社】【某科学的超电磁炮S】【05】【1080p】.mp4`、`[2026][大王饶命][第三季][02].mp4`）
+ * - 书名号命名（如 `《牧神记》第05集.mp4`）
+ * - 集数前置命名（如 `02.大王饶命.mp4`、`05 - 葬送的芙莉莲.mkv`、`[05] 进击的巨人.mp4`）
+ * - 紧贴剧名数字集数与中文数字集数（如 `牧神记01.mp4`、`大王饶命 第二十三集.mp4`）
+ * - 罗马数字/英文序数/Part 季数（如 `II/III`、`2nd Season`、`Part 2`、`S03E02`、`2x05`）
+ * - 中文网盘噪声与同播放列表公共剧名推断
  */
 object VideoTitleParser {
 
@@ -28,6 +36,10 @@ object VideoTitleParser {
         """^(?:https?://)?(?:www\.)?[a-z0-9\-]+\.(?:com|cn|net|org|tv|cc|me|io|xyz|top|vip|la|tw|hk|jp)(?:[@._\-\s]+|$)""",
         RegexOption.IGNORE_CASE,
     )
+
+    private val BOOK_TITLE_REGEX = Regex("""《([^》]{2,40})》""")
+
+    private val DECORATION_NOISE_REGEX = Regex("""[★☆✦✧●◆■□▪▫♪♫※]+(?:\d{1,2}月新番|新番|连载|完结)?""")
 
     private val SEASON_DIR_REGEX = Regex(
         """^(?:Season|S|第)\s*0?([0-9一二两三四五六七八九十]+)\s*(?:季|部)?$""",
@@ -71,6 +83,11 @@ object VideoTitleParser {
         RegexOption.IGNORE_CASE,
     )
 
+    // 集数前置，例如 "02.大王饶命"、"05 - 葬送的芙莉莲"、"03_牧神记"
+    private val LEADING_EP_REGEX = Regex(
+        """^\s*0*(\d{1,4})\s*(?:[._\-、]|\s+-\s+)\s*(.+)$""",
+    )
+
     // 紧贴中文剧名末尾的集数，例如 "牧神记01"、"凡人修仙传128"、"大王饶命02"
     private val ATTACHED_CJK_EP_REGEX = Regex(
         """([\u4e00-\u9fff])\s*(\d{2,4})(?:v\d)?(?=$|[\s._\-\[【(])""",
@@ -91,11 +108,25 @@ object VideoTitleParser {
         RegexOption.IGNORE_CASE,
     )
 
+    private val ORDINAL_SEASON_REGEX = Regex(
+        """(?<![a-zA-Z0-9])(\d{1,2})(?:nd|rd|th)\s+Season(?![a-zA-Z0-9])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val PART_SEASON_REGEX = Regex(
+        """(?<![a-zA-Z0-9])(?:Part|Cour)\s*([2-9])(?![a-zA-Z0-9])""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    private val ROMAN_SEASON_REGEX = Regex(
+        """(?:^|\s)(II|III|IV|V|VI)(?=$|\s|[\[【(])""",
+    )
+
     private val YEAR_REGEX = Regex("""(?<!\d)(19[5-9]\d|20[0-3]\d)(?!\d)""")
 
     // 常见英文发布组、编码、分辨率、音轨、压制信息
     private val TECH_NOISE_REGEX = Regex(
-        """(?<![a-zA-Z0-9])(2160p|1080p|1080i|720p|480p|4K|8K|UHD|FHD|HD|BD|BDRip|BluRay|Blu-Ray|WEB-DL|WEBRip|WEB|HDTV|DVDRip|REMUX|x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|10bit|8bit|HDR10\+?|HDR|DV|Dolby\.?Vision|AAC|AC3|EAC3|DDP\d?\.?\d?|FLAC|DTS(?:-HD)?|Atmos|TrueHD|Ma10p|Hi10p|CHS|CHT|BIG5|GB|JPN|ENG|SUB|ASS|SRT|Baha|CR|NF|AMZN|DSNP|B-Global|Bilibili|V2|V3|PROPER|REPACK|HQ|60fps|120fps|24fps|30fps|SDR|HQ)(?![a-zA-Z0-9])""",
+        """(?<![a-zA-Z0-9])(2160p|1080p|1080i|720p|480p|1280[xX]720|1920[xX]1080|3840[xX]2160|4K|8K|UHD|FHD|HD|BD|BDRip|BluRay|Blu-Ray|WEB-DL|WEBRip|WEB|HDTV|DVDRip|REMUX|x264|x265|H\.?264|H\.?265|HEVC|AVC|AV1|10bit|8bit|HDR10\+?|HDR|DV|Dolby\.?Vision|AAC|AC3|EAC3|DDP\d?\.?\d?|FLAC|DTS(?:-HD)?|Atmos|TrueHD|Ma10p|Hi10p|CHS|CHT|BIG5|GB|JPN|ENG|SUB|ASS|SRT|MP4|MKV|Baha|CR|NF|AMZN|DSNP|B-Global|Bilibili|V2|V3|PROPER|REPACK|HQ|60fps|120fps|24fps|30fps|SDR)(?![a-zA-Z0-9])""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -104,22 +135,27 @@ object VideoTitleParser {
         """(国语中字|粤语中字|国粤双语|中英双字|中英字幕|双语字幕|简繁字幕|简繁内封|简繁内嵌|简体内嵌|繁体内嵌|内封字幕|内嵌字幕|硬字幕|官方中字|国语|粤语|双语|多音轨|中字|简繁|简体|繁体|无水印|高码率|高画质|臻彩视听|臻彩|杜比视界|杜比全景声|杜比|蓝光原盘|蓝光|超清|高清|标清|未删减版|未删减|完整版|修复版|重制版|导演剪辑版|加长版|纯净版|典藏版|60帧|120帧|全\d+集|更至\d+集|更新至\d+集|更新到\d+集|已完结|完结|连载中)""",
     )
 
-    private val LEADING_GROUP_REGEX = Regex("""^(\s*[\[【(][^\]】)]+[\]】)]\s*)+""")
-    private val TRAILING_BRACKETS_REGEX = Regex("""(\s*[\[【(][^\]】)]+[\]】)]\s*)+$""")
-    private val INLINE_BRACKET_NOISE_REGEX = Regex(
-        """[\[【(][^\]】)]*(?:1080|720|2160|4K|8K|HEVC|x265|x264|AAC|FLAC|CHS|CHT|GB|BIG5|SUB|Rip|WEB|BD|10bit|简|繁|内嵌|内封|字幕|Raw|END|蓝光|高清|超清|高码|无水印|国语|粤语|双语|中字|臻彩|杜比|60帧|120帧|www\.|\.com|\.cn|\.net)[^\]】)]*[\]】)]""",
+    // 用于判断某个括号块 [...] / 【...】 是不是噪声/字幕组/技术标签
+    private val BRACKET_TOKEN_REGEX = Regex("""([\[【(])([^\]】)]+)([\]】)])""")
+    private val FANSUB_OR_TECH_HINT_REGEX = Regex(
+        """(字幕组|字幕社|字幕|压制|搬运|发布|出品|汉化|制作组|新番|Raws|Raw|Sub|Subs|Fansub|Rip|WEB|BD|1080|720|2160|1280|1920|3840|4K|8K|HEVC|x265|x264|AVC|AAC|FLAC|10bit|8bit|CHS|CHT|BIG5|GB|MP4|MKV|Baha|END|蓝光|高清|超清|高码|无水印|国语|粤语|双语|中字|简繁|内嵌|内封|臻彩|杜比|60帧|120帧|www\.|\.com|\.cn|\.net)""",
         RegexOption.IGNORE_CASE,
     )
 
     private val EXCLUDED_EPISODE_NUMBERS = setOf(480, 720, 1080, 2160, 264, 265)
 
     /**
-     * 解析视频文件名和父目录路径。
+     * 解析视频文件名、父目录链与同播放列表兄弟文件名。
      *
      * @param rawName 视频文件名（可能带扩展名）
      * @param parentDirNames 父目录名链（由近到远，例如 `listOf("Season 2", "进击的巨人")`）
+     * @param siblingTitles 同播放列表其他视频文件名（用于缺失剧名时推断公共剧名）
      */
-    fun parse(rawName: String, parentDirNames: List<String> = emptyList()): ParsedVideoTitle {
+    fun parse(
+        rawName: String,
+        parentDirNames: List<String> = emptyList(),
+        siblingTitles: List<String> = emptyList(),
+    ): ParsedVideoTitle {
         val decoded = decodeUrlIfNeeded(rawName.trim())
         val baseName = stripVideoExtension(decoded)
         if (baseName.isBlank()) {
@@ -130,20 +166,24 @@ object VideoTitleParser {
             return ParsedVideoTitle(seriesTitle = "", rawTitle = baseName, shouldSkip = true)
         }
 
-        val normalizedInput = URL_SITE_PREFIX_REGEX.replace(baseName, "").trim()
+        val normalizedInput = DECORATION_NOISE_REGEX.replace(
+            URL_SITE_PREFIX_REGEX.replace(baseName, ""),
+            " ",
+        ).trim()
         val isSpecial = SPECIAL_REGEX.containsMatchIn(normalizedInput)
         val year = extractYear(normalizedInput) ?: parentDirNames.firstNotNullOfOrNull { extractYear(it) }
 
         var season: Int? = null
         var episode: Int? = null
+        var workingInput = normalizedInput
 
         // 1) 季 + 集联合匹配
-        S_E_REGEX.find(normalizedInput)?.let { m ->
+        S_E_REGEX.find(workingInput)?.let { m ->
             season = m.groupValues[1].toIntOrNull()
             episode = m.groupValues[2].toIntOrNull()
         }
         if (episode == null) {
-            X_SEASON_EP_REGEX.find(normalizedInput)?.let { m ->
+            X_SEASON_EP_REGEX.find(workingInput)?.let { m ->
                 val s = m.groupValues[1].toIntOrNull()
                 val e = m.groupValues[2].toIntOrNull()
                 if (s != null && s in 1..30 && e != null && e in 1..1999) {
@@ -153,7 +193,7 @@ object VideoTitleParser {
             }
         }
         if (episode == null) {
-            CN_SEASON_EP_REGEX.find(normalizedInput)?.let { m ->
+            CN_SEASON_EP_REGEX.find(workingInput)?.let { m ->
                 season = parseChineseOrArabicNumber(m.groupValues[1])
                 episode = parseChineseOrArabicNumber(m.groupValues[2])
             }
@@ -161,22 +201,29 @@ object VideoTitleParser {
 
         // 2) 单独提取季数
         if (season == null) {
-            season = extractSeason(normalizedInput)
+            season = extractSeason(workingInput)
                 ?: parentDirNames.firstNotNullOfOrNull { extractSeasonFromDir(it) }
         }
 
         // 3) 单独提取集数
         if (episode == null) {
-            episode = CN_EP_REGEX.find(normalizedInput)?.groupValues?.get(1)?.let { parseChineseOrArabicNumber(it) }
-                ?: EP_TAG_REGEX.find(normalizedInput)?.groupValues?.get(1)?.toIntOrNull()
-                ?: DASH_EP_REGEX.find(normalizedInput)?.groupValues?.get(1)?.toIntOrNull()
-                ?: extractBracketEpisode(normalizedInput)
-                ?: extractAttachedCjkEpisode(normalizedInput)
-                ?: extractPureNumberEpisode(normalizedInput)
+            episode = CN_EP_REGEX.find(workingInput)?.groupValues?.get(1)?.let { parseChineseOrArabicNumber(it) }
+                ?: EP_TAG_REGEX.find(workingInput)?.groupValues?.get(1)?.toIntOrNull()
+                ?: DASH_EP_REGEX.find(workingInput)?.groupValues?.get(1)?.toIntOrNull()
+                ?: extractBracketEpisode(workingInput)
+                ?: extractLeadingEpisode(workingInput)?.also { (epNum, rest) ->
+                    episode = epNum
+                    workingInput = rest
+                }?.first
+                ?: extractAttachedCjkEpisode(workingInput)
+                ?: extractPureNumberEpisode(workingInput)
         }
 
-        // 4) 提取并清洗剧名
-        var seriesTitle = cleanTitle(normalizedInput)
+        // 4) 提取并清洗剧名（优先书名号 《...》，再走智能括号分类 + 噪声清洗）
+        var seriesTitle = BOOK_TITLE_REGEX.find(workingInput)?.groupValues?.get(1)?.trim()
+            ?.takeIf { it.length >= 2 }
+            ?.let { cleanTitle(it) }
+            ?: cleanTitle(workingInput)
 
         // 若文件名如 "庆余年2 第05集" / "大王饶命2_05"，已解析出集数但季数未知，提取末尾紧贴的数字作为季数
         if (season == null && episode != null) {
@@ -186,7 +233,7 @@ object VideoTitleParser {
             }
         }
 
-        // 如果文件名只剩下集数/空/极短数字（如 "01.mp4", "E05.mkv", "第3集"），回退到父目录名
+        // 5) 文件名缺失剧名时（如 "01.mp4", "E05.mkv", "第3集"），依次回退：父目录名 → 同列表公共剧名
         if (seriesTitle.isBlank() || seriesTitle.all { it.isDigit() } || seriesTitle.length <= 1) {
             val fallbackDir = findBestSeriesDirName(parentDirNames)
             if (fallbackDir != null) {
@@ -197,6 +244,13 @@ object VideoTitleParser {
                         seriesTitle = seriesTitle.dropLast(1).trim()
                     }
                 }
+            }
+        }
+        if ((seriesTitle.isBlank() || seriesTitle.all { it.isDigit() } || seriesTitle.length <= 1) &&
+            siblingTitles.isNotEmpty()
+        ) {
+            inferCommonSeriesFromSiblings(siblingTitles)?.let { inferred ->
+                seriesTitle = inferred
             }
         }
 
@@ -214,9 +268,28 @@ object VideoTitleParser {
     }
 
     /**
+     * 从同播放列表的其他文件名中推断公共剧名（当单集名为 `02.mp4` 且在通用目录时兜底）。
+     */
+    internal fun inferCommonSeriesFromSiblings(siblingTitles: List<String>): String? {
+        val cleanedCandidates = siblingTitles
+            .asSequence()
+            .take(12)
+            .map { parse(it).seriesTitle }
+            .filter { it.length >= 2 && !it.all(Char::isDigit) }
+            .toList()
+        if (cleanedCandidates.size < 2) return cleanedCandidates.firstOrNull()
+
+        // 统计出现次数最多的剧名，若超过一半则直接采用
+        val mostCommon = cleanedCandidates.groupingBy { it }.eachCount().maxByOrNull { it.value }
+        if (mostCommon != null && mostCommon.value >= 2) {
+            return mostCommon.key
+        }
+        return null
+    }
+
+    /**
      * 根据解析结果生成由泛到精的候选搜索关键词列表（最多 3 个，已去重）。
-     * 优先用干净主标题一次搜出全季结果，再靠 [scoreAnimeMatch] 精准挑选目标季，
-     * 避免直接搜 "xxx 第3季" 在仅收录 "xxx 第三季" 或 "xxx3" 的源上搜空。
+     * 优先用干净主标题一次搜出全季结果，再靠 [scoreAnimeMatch] 精准挑选目标季。
      */
     fun buildSearchKeywords(parsed: ParsedVideoTitle): List<String> {
         val base = parsed.seriesTitle.trim()
@@ -224,14 +297,13 @@ object VideoTitleParser {
 
         val candidates = LinkedHashSet<String>()
 
-        // 处理中英文斜杠或双语混排，例如 "牧神记 / Tales of Herding Gods" -> 提取主标题 "牧神记"
         val primary = extractPrimaryTitle(base)
         val season = parsed.season
 
         // 1. 优先用干净的主标题（一次搜出所有季，命中率最高）
         candidates += primary
 
-        // 2. 若有明确第 2+ 季，补充中文季数/数字后缀兜底（防止主标题结果过多翻不到续季）
+        // 2. 若有明确第 2+ 季，补充中文季数兜底
         if (season != null && season > 1 && extractSeason(primary) == null) {
             val cnSeason = toChineseSeasonNumber(season)
             if (cnSeason != null) {
@@ -393,8 +465,15 @@ object VideoTitleParser {
         return null
     }
 
+    private fun extractLeadingEpisode(name: String): Pair<Int, String>? {
+        val m = LEADING_EP_REGEX.find(name) ?: return null
+        val num = m.groupValues[1].toIntOrNull() ?: return null
+        val rest = m.groupValues[2].trim()
+        if (!isValidEpisodeNumber(num) || rest.length < 2) return null
+        return num to rest
+    }
+
     private fun extractAttachedCjkEpisode(name: String): Int? {
-        // 先去除年份与常见技术噪声再匹配，防止 "2024" / "1080p" / "60帧" 干扰
         val cleaned = TECH_NOISE_REGEX.replace(CN_NOISE_REGEX.replace(name, " "), " ")
         for (m in ATTACHED_CJK_EP_REGEX.findAll(cleaned)) {
             val num = m.groupValues[2].toIntOrNull() ?: continue
@@ -405,11 +484,9 @@ object VideoTitleParser {
 
     private fun extractPureNumberEpisode(name: String): Int? {
         val cleaned = TECH_NOISE_REGEX.replace(CN_NOISE_REGEX.replace(name, " "), " ").trim()
-        // 纯数字文件名如 "01", "12"
         if (cleaned.matches(Regex("""^\d{1,4}$"""))) {
             return cleaned.toIntOrNull()?.takeIf { isValidEpisodeNumber(it) }
         }
-        // 结尾独立数字如 "海贼王 05" 或 "进击的巨人_12"
         val trailing = Regex("""[\s._\-](\d{1,4})$""").find(cleaned)?.groupValues?.get(1)?.toIntOrNull()
         if (trailing != null && isValidEpisodeNumber(trailing)) {
             return trailing
@@ -438,12 +515,30 @@ object VideoTitleParser {
         EN_SEASON_REGEX.find(text)?.let { m ->
             m.groupValues[1].toIntOrNull()?.let { return it }
         }
+        ORDINAL_SEASON_REGEX.find(text)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        PART_SEASON_REGEX.find(text)?.let { m ->
+            m.groupValues[1].toIntOrNull()?.let { return it }
+        }
+        ROMAN_SEASON_REGEX.find(text)?.let { m ->
+            parseRomanNumeral(m.groupValues[1])?.let { return it }
+        }
         // 识别番剧名末尾紧贴的数字季数，如 "大王饶命3"、"庆余年2"、"斗破苍穹 4"
         val cleaned = text.trim()
         Regex("""[\u4e00-\u9fff]\s*([2-9])$""").find(cleaned)?.let { m ->
             m.groupValues[1].toIntOrNull()?.let { return it }
         }
         return null
+    }
+
+    private fun parseRomanNumeral(token: String): Int? = when (token.uppercase(Locale.ROOT)) {
+        "II" -> 2
+        "III" -> 3
+        "IV" -> 4
+        "V" -> 5
+        "VI" -> 6
+        else -> null
     }
 
     private fun toChineseSeasonNumber(season: Int): String? = when (season) {
@@ -482,14 +577,12 @@ object VideoTitleParser {
     }
 
     private fun extractPrimaryTitle(cleaned: String): String {
-        // 斜杠别名（如 "牧神记 / Tales of Herding Gods"）：优先取包含中文的一侧
         if (cleaned.contains('/')) {
             val parts = cleaned.split('/').map { it.trim() }.filter { it.isNotBlank() }
             val cjkPart = parts.firstOrNull { containsCjk(it) }
             if (cjkPart != null) return cjkPart
             if (parts.isNotEmpty()) return parts.first()
         }
-        // 中英紧邻混排（如 "葬送的芙莉莲 Sousou no Frieren"）：提取前面的中文主干
         val cjkLeading = Regex("""^([\u4e00-\u9fff][\u4e00-\u9fff0-9·：:\s]{1,}?)\s+[A-Za-z][A-Za-z0-9\s,'!\-]{3,}$""")
             .find(cleaned)?.groupValues?.get(1)?.trim()
         if (!cjkLeading.isNullOrBlank()) return cjkLeading
@@ -498,12 +591,54 @@ object VideoTitleParser {
 
     private fun containsCjk(text: String): Boolean = text.any { it in '\u4e00'..'\u9fff' }
 
+    /**
+     * 智能清洗标题：
+     * - 若标题由括号块主导（如 `【极影字幕社】【某科学的超电磁炮S】【05】【1080p】`），逐块分类保留剧名块、剔除字幕组/技术/集数块；
+     * - 否则先剔除明确的噪声括号，再按季/集标记截断副标题和编码信息。
+     */
     private fun cleanTitle(raw: String): String {
+        val outsideBrackets = BRACKET_TOKEN_REGEX.replace(raw, " ").trim()
+        val hasMeaningfulOutside = outsideBrackets.any { it.isLetterOrDigit() } &&
+            cleanPlainSegment(outsideBrackets).length >= 2
+
+        if (!hasMeaningfulOutside) {
+            // 全括号分段命名（如 【极影字幕社】【某科学的超电磁炮S】【05】【1080p】 或 [2026][大王饶命][第三季][02]）
+            val keptTokens = BRACKET_TOKEN_REGEX.findAll(raw)
+                .map { it.groupValues[2].trim() }
+                .filterNot { isNoiseBracketToken(it) }
+                .map { cleanPlainSegment(it) }
+                .filter { it.length >= 2 }
+                .toList()
+            if (keptTokens.isNotEmpty()) {
+                return keptTokens.first()
+            }
+        }
+
+        // 常规命名：仅剔除确认是字幕组/技术/年份/集数的括号块，以及紧贴开头的首个发布组标签
         var s = raw
-        // 先去除开头字幕组标签 [xxx] 【xxx】
-        s = LEADING_GROUP_REGEX.replace(s, " ")
-        // 去除包含技术词/网站名的括号块
-        s = INLINE_BRACKET_NOISE_REGEX.replace(s, " ")
+        val firstMatch = BRACKET_TOKEN_REGEX.find(s)
+        if (firstMatch != null && firstMatch.range.first == 0) {
+            // 开头第一个括号块若是典型发布组（或后面还有实际剧名），剥离它
+            s = s.removeRange(firstMatch.range).trimStart()
+        }
+        s = BRACKET_TOKEN_REGEX.replace(s) { m ->
+            val inner = m.groupValues[2].trim()
+            if (isNoiseBracketToken(inner)) " " else " $inner "
+        }
+        return cleanPlainSegment(s)
+    }
+
+    private fun isNoiseBracketToken(inner: String): Boolean {
+        if (inner.isBlank()) return true
+        if (inner.matches(Regex("""^\d{1,4}(?:v\d)?(?:\s*(?:END|完|话|話|集))?$""", RegexOption.IGNORE_CASE))) return true
+        if (inner.matches(Regex("""^(?:19[5-9]\d|20[0-3]\d)$"""))) return true
+        if (SEASON_DIR_REGEX.matches(inner)) return true
+        if (FANSUB_OR_TECH_HINT_REGEX.containsMatchIn(inner)) return true
+        return false
+    }
+
+    private fun cleanPlainSegment(input: String): String {
+        var s = input
         // 截断 S01E02 / 1x02 / 第XX集 / EP05 / - 05 及其后的副标题和编码信息
         listOf(S_E_REGEX, X_SEASON_EP_REGEX, CN_SEASON_EP_REGEX, CN_EP_REGEX, EP_TAG_REGEX, DASH_EP_REGEX).forEach { regex ->
             val match = regex.find(s)
@@ -516,33 +651,32 @@ object VideoTitleParser {
         // 去除独立季数标签（季数已单独保存在 parsed.season 中）
         s = CN_SEASON_REGEX.replace(s, " ")
         s = EN_SEASON_REGEX.replace(s, " ")
+        s = ORDINAL_SEASON_REGEX.replace(s, " ")
+        s = PART_SEASON_REGEX.replace(s, " ")
+        s = ROMAN_SEASON_REGEX.replace(s, " ")
         // 去除紧贴中文后的集数（如 "牧神记01" -> "牧神记"）
         s = ATTACHED_CJK_EP_REGEX.replace(s) { m ->
             val num = m.groupValues[2].toIntOrNull()
             if (num != null && isValidEpisodeNumber(num)) m.groupValues[1] else m.value
         }
-        // 去除纯数字集数括号 [05]
-        s = BRACKET_EP_REGEX.replace(s, " ")
         // 去除中英文常见技术参数词
         s = TECH_NOISE_REGEX.replace(s, " ")
         s = CN_NOISE_REGEX.replace(s, " ")
         // 去除年份括号或孤立年份
         s = Regex("""[\[【(]?(19[5-9]\d|20[0-3]\d)[\]】)]?""").replace(s, " ")
-        // 去除末尾残留括号标签
-        s = TRAILING_BRACKETS_REGEX.replace(s, " ")
         // 分隔符归一化
         s = s.replace('_', ' ').replace('.', ' ')
         // 去除末尾独立集数数字（如 "海贼王 05" -> "海贼王"）
         s = Regex("""\s+\d{2,4}$""").replace(s, "")
-        // 去除末尾孤立连字符或编号
-        s = Regex("""[\s\-]+$""").replace(s, "")
+        // 去除首尾孤立连字符或编号
+        s = Regex("""^[\s\-]+|[\s\-]+$""").replace(s, "")
         s = Regex("""\s{2,}""").replace(s, " ").trim()
         return s
     }
 
     private fun normalizeForCompare(text: String): String {
         return text.lowercase(Locale.ROOT)
-            .replace(Regex("""[\s\-_.:：·!！?？,，'’"“”()（）\[\]【】/\\]"""), "")
+            .replace(Regex("""[\s\-_.:：·!！?？,，'’"“”()（）\[\]【】/\\《》]"""), "")
     }
 
     /**

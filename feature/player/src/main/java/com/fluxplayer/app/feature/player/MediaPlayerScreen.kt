@@ -477,6 +477,21 @@ fun MediaPlayerScreen(
     DisposableEffect(player) {
         var lastTrackedIndex = player.currentMediaItemIndex
 
+        fun collectSiblingTitles(excludeIndex: Int): List<String> {
+            val count = player.mediaItemCount
+            if (count <= 1) return emptyList()
+            val result = mutableListOf<String>()
+            for (i in 0 until count) {
+                if (i == excludeIndex) continue
+                val t = player.getMediaItemAt(i).mediaMetadata.title?.toString().orEmpty()
+                if (t.isNotBlank()) {
+                    result += t
+                    if (result.size >= 10) break
+                }
+            }
+            return result
+        }
+
         fun triggerAutoDanmaku(item: androidx.media3.common.MediaItem?, indexStep: Int) {
             val target = item ?: player.currentMediaItem ?: return
             val mediaId = target.mediaId.ifBlank { target.localConfiguration?.uri?.toString().orEmpty() }
@@ -489,6 +504,7 @@ fun MediaPlayerScreen(
                 rawTitle = title,
                 durationMs = durationMs,
                 indexStep = indexStep,
+                siblingTitles = collectSiblingTitles(player.currentMediaItemIndex),
             )
         }
 
@@ -517,6 +533,7 @@ fun MediaPlayerScreen(
                         rawTitle = updatedTitle,
                         durationMs = durationMs,
                         indexStep = 0,
+                        siblingTitles = collectSiblingTitles(player.currentMediaItemIndex),
                     )
                 }
             }

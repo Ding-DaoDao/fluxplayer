@@ -130,6 +130,48 @@ class VideoTitleParserTest {
     }
 
     @Test
+    fun parseMultiBracketFansubAndBookTitleAndLeadingEpisode() {
+        val multiBracket = VideoTitleParser.parse("【极影字幕社】★7月新番【某科学的超电磁炮S】【05】【GB_MP4】【1280X720】.mp4")
+        assertFalse(multiBracket.shouldSkip)
+        assertEquals("某科学的超电磁炮S", multiBracket.seriesTitle)
+        assertEquals(5, multiBracket.episode)
+
+        val yearBracket = VideoTitleParser.parse("[2026][大王饶命][第三季][02].mp4")
+        assertFalse(yearBracket.shouldSkip)
+        assertEquals("大王饶命", yearBracket.seriesTitle)
+        assertEquals(3, yearBracket.season)
+        assertEquals(2, yearBracket.episode)
+
+        val bookTitle = VideoTitleParser.parse("《牧神记》第05集 4K.mp4")
+        assertFalse(bookTitle.shouldSkip)
+        assertEquals("牧神记", bookTitle.seriesTitle)
+        assertEquals(5, bookTitle.episode)
+
+        val leadingEp = VideoTitleParser.parse("02.大王饶命.mp4")
+        assertFalse(leadingEp.shouldSkip)
+        assertEquals("大王饶命", leadingEp.seriesTitle)
+        assertEquals(2, leadingEp.episode)
+
+        val romanSeason = VideoTitleParser.parse("进击的巨人 III - 04.mkv")
+        assertFalse(romanSeason.shouldSkip)
+        assertEquals("进击的巨人", romanSeason.seriesTitle)
+        assertEquals(3, romanSeason.season)
+        assertEquals(4, romanSeason.episode)
+    }
+
+    @Test
+    fun infersCommonSeriesFromPlaylistSiblingsWhenFilenameIsNumeric() {
+        val parsed = VideoTitleParser.parse(
+            rawName = "02.mp4",
+            parentDirNames = emptyList(),
+            siblingTitles = listOf("大王饶命_01.mp4", "大王饶命_03.mp4", "大王饶命_04.mp4"),
+        )
+        assertFalse(parsed.shouldSkip)
+        assertEquals("大王饶命", parsed.seriesTitle)
+        assertEquals(2, parsed.episode)
+    }
+
+    @Test
     fun skipsCameraAndScreenRecordingFiles() {
         assertTrue(VideoTitleParser.parse("VID_20250101_123456.mp4").shouldSkip)
         assertTrue(VideoTitleParser.parse("Screenrecorder-2025-05-01.mp4").shouldSkip)

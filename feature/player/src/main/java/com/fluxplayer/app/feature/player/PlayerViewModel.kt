@@ -496,6 +496,7 @@ class PlayerViewModel @Inject constructor(
         rawTitle: String,
         durationMs: Long,
         indexStep: Int,
+        siblingTitles: List<String> = emptyList(),
     ) {
         if (isExiting || mediaId.isBlank()) return
         if (mediaId == lastAutoMatchedMediaId && danmakuForCurrentEpisode.value) return
@@ -563,6 +564,7 @@ class PlayerViewModel @Inject constructor(
             rawTitle = rawTitle,
             durationMs = durationMs,
             prefs = prefs,
+            siblingTitles = siblingTitles,
         )
     }
 
@@ -572,6 +574,7 @@ class PlayerViewModel @Inject constructor(
         rawTitle: String,
         durationMs: Long,
         prefs: PlayerPreferences,
+        siblingTitles: List<String> = emptyList(),
     ) {
         danmakuLoadTask.launch(
             load = {
@@ -593,15 +596,19 @@ class PlayerViewModel @Inject constructor(
                     val parsedHint = VideoTitleParser.parse(
                         effectiveTitle,
                         VideoTitleParser.extractParentDirNames(parentPath),
+                        siblingTitles,
                     )
                     // 首次进入时若 rawTitle 尚未由 MediaItemEnricher 补齐，且未能解析出有效剧名，
                     // 先静默等待 onMediaMetadataChanged / STATE_READY 补齐真实标题再匹配。
                     if (rawTitle.isBlank() && parsedHint.seriesTitle.isBlank()) {
                         return@withContext AutoLoadPayload.AwaitingTitle
                     }
-                    val enabledCount = DanmakuSource.filterValid(prefs.danmakuSources).count { it.enabled }
+                    val enabledSources = DanmakuSource.filterValid(prefs.danmakuSources).filter { it.enabled }
+                    val primarySourceName = enabledSources
+                        .firstOrNull { it.id == prefs.autoMatchPreferredSourceId }
+                        ?.name
+                        ?: enabledSources.firstOrNull()?.name.orEmpty()
 
-                    // 如果高优先级自定义源搜到了但下载/解析为空，自动降级继续尝试下一个优先源
                     var validatedNetworkPayload: AutoLoadPayload.Network? = null
                     val matchResult = danmakuAutoMatcher.autoMatch(
                         request = AutoMatchRequest(
@@ -613,7 +620,11 @@ class PlayerViewModel @Inject constructor(
                             durationSeconds = durationSec,
                             sources = prefs.danmakuSources,
                             preferredSourceId = prefs.autoMatchPreferredSourceId,
+                            siblingTitles = siblingTitles,
                         ),
+                        onSearchStarted = { source, keyword ->
+                            notifier.info("正在用「${source.name}」搜索弹幕：$keyword…")
+                        },
                         onValidateNetworkCandidate = { candidate ->
                             try {
                                 val (uri, list) = downloadDanmaku(context, candidate.source, candidate.episode)
@@ -622,7 +633,7 @@ class PlayerViewModel @Inject constructor(
                             } catch (e: Exception) {
                                 Log.w(
                                     TAG,
-                                    "Auto-match download failed on source=${candidate.source.id}, falling back to next source",
+                                    "Auto-match download failed on source=${candidate.source.id}",
                                     e,
                                 )
                                 false
@@ -630,7 +641,8 @@ class PlayerViewModel @Inject constructor(
                         },
                     ) ?: return@withContext AutoLoadPayload.NotFound(
                         parsedKeyword = parsedHint.seriesTitle,
-                        enabledSourceCount = enabledCount,
+                        enabledSourceCount = enabledSources.size,
+                        primarySourceName = primarySourceName,
                     )
 
                     when (matchResult) {
@@ -640,7 +652,8 @@ class PlayerViewModel @Inject constructor(
                             val list = DanmakuParser.loadFromUri(context, uri)
                                 ?.takeIf { it.isNotEmpty() } ?: return@withContext AutoLoadPayload.NotFound(
                                 parsedKeyword = parsedHint.seriesTitle,
-                                enabledSourceCount = enabledCount,
+                                enabledSourceCount = enabledSources.size,
+                                primarySourceName = primarySourceName,
                             )
                             val selection = file.parentFile?.let { dir ->
                                 DanmakuSelectionContext.LocalFile(
@@ -659,6 +672,9 @@ class PlayerViewModel @Inject constructor(
                                 AutoLoadPayload.Network(uri = uri, list = list, match = matchResult)
                             }
                         }
+                        is DanmakuAutoMatchResult.PartialSearch -> {
+                            AutoLoadPayload.Partial(matchResult)
+                        }
                     }
                 }
             },
@@ -670,7 +686,7 @@ class PlayerViewModel @Inject constructor(
                     is AutoLoadPayload.NotFound -> {
                         Log.d(
                             TAG,
-                            "Auto-match missed: mediaId=$mediaId keyword='${payload.parsedKeyword}' enabledSources=${payload.enabledSourceCount}",
+                            "Auto-match missed: mediaId=$mediaId source='${payload.primarySourceName}' keyword='${payload.parsedKeyword}' enabledSources=${payload.enabledSourceCount}",
                         )
                         _danmakuDownloadState.value = DanmakuDownloadState.Idle
                         _activeDanmakuSourceId.value = null
@@ -682,10 +698,26 @@ class PlayerViewModel @Inject constructor(
                         }
                         val msg = when {
                             payload.enabledSourceCount == 0 -> "未启用任何弹幕源，无法自动匹配"
+                            payload.primarySourceName.isNotBlank() && payload.parsedKeyword.isNotBlank() ->
+                                "「${payload.primarySourceName}」未匹配到弹幕（${payload.parsedKeyword}）"
                             payload.parsedKeyword.isNotBlank() -> "未自动匹配到弹幕（${payload.parsedKeyword}）"
                             else -> "未自动匹配到合适弹幕"
                         }
                         notifier.info(msg)
+                    }
+                    is AutoLoadPayload.Partial -> {
+                        val p = payload.partial
+                        val searchState = DanmakuDownloadState.SearchResult(p.searchResults, p.source)
+                        currentSource = p.source
+                        _danmakuSearchKeyword.value = p.searchKeyword
+                        lastSearchResults = searchState
+                        lastAnimeInfo = null
+                        danmakuResultCache[p.source.id] = searchState
+                        _danmakuSourceResultCounts.update { it + (p.source.id to p.searchResults.size) }
+                        _activeDanmakuSourceId.value = p.source.id
+                        _danmakuDownloadState.value = searchState
+                        danmakuContext = null
+                        notifier.info("「${p.source.name}」未自动定集，已保留搜索结果（${p.searchKeyword}）")
                     }
                     is AutoLoadPayload.Local -> {
                         publishDanmaku(payload.uri, payload.list, autoLoaded = true)
@@ -771,6 +803,11 @@ class PlayerViewModel @Inject constructor(
         data class NotFound(
             val parsedKeyword: String,
             val enabledSourceCount: Int,
+            val primarySourceName: String = "",
+        ) : AutoLoadPayload
+
+        data class Partial(
+            val partial: DanmakuAutoMatchResult.PartialSearch,
         ) : AutoLoadPayload
 
         data class Local(

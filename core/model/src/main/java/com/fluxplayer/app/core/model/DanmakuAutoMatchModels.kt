@@ -59,4 +59,11 @@ sealed interface DanmakuAutoMatchResult {
         val searchResults: List<AnimeMatch> = emptyList(),
         val matchStage: String,
     ) : DanmakuAutoMatchResult
+
+    /** 仅搜到候选动漫列表但未能自动定集/下载失败（保留结果到搜索面板供手动点选） */
+    data class PartialSearch(
+        val source: DanmakuSource,
+        val searchKeyword: String,
+        val searchResults: List<AnimeMatch>,
+    ) : DanmakuAutoMatchResult
 }
