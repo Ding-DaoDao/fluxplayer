@@ -11,6 +11,27 @@
     <string name="playlist">播放列表</string>
     <!-- 弹幕设置 -->
     <string name="danmaku_settings_title">弹幕设置</string>
+    <string name="danmaku_setting_delay">延迟显示</string>
+    <string name="danmaku_setting_font_size">字体大小</string>
+    <string name="danmaku_setting_stroke_width">描边大小</string>
+    <string name="danmaku_setting_spacing">间距大小</string>
+    <string name="danmaku_setting_font">弹幕字体</string>
+    <string name="danmaku_font_default">默认</string>
+    <string name="danmaku_font_normal">常规</string>
+    <string name="danmaku_font_serif">衬线</string>
+    <string name="danmaku_font_monospace">等宽</string>
+    <string name="danmaku_font_custom">自定义字体</string>
+    <string name="danmaku_font_import">导入本地字体 (.ttf / .otf)</string>
+    <string name="danmaku_font_import_failed">字体文件无效或加载失败</string>
+    <string name="danmaku_filter_section">弹幕筛选</string>
+    <string name="danmaku_filter_scroll">浮动弹幕</string>
+    <string name="danmaku_filter_top">顶部弹幕</string>
+    <string name="danmaku_filter_bottom">底部弹幕</string>
+    <string name="danmaku_block_keywords_empty">未设置</string>
+    <string name="danmaku_block_keywords_count">%1$d 个</string>
+    <string name="danmaku_reset_setting">重置 %1$s</string>
+    <string name="danmaku_decrease_setting">减小 %1$s</string>
+    <string name="danmaku_increase_setting">增大 %1$s</string>
     <string name="danmaku_setting_opacity">不透明度</string>
     <string name="danmaku_setting_density">弹幕密度</string>
     <string name="danmaku_setting_time_offset">时间轴偏移</string>

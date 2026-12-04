@@ -1,5 +1,6 @@
 package com.fluxplayer.app.feature.player.danmaku
 
+import android.graphics.Typeface
 import android.util.Log
 import android.view.View
 import androidx.compose.runtime.Composable
@@ -14,8 +15,55 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import com.fluxplayer.app.core.model.DanmakuConfig
+import com.fluxplayer.app.core.model.DanmakuFont
+import java.io.File
 
 private const val TAG = "DanmakuOverlay"
+private const val BASE_TRACK_SPACING_DP = 8f
+
+private fun resolveDanmakuTypeface(font: DanmakuFont, customFontPath: String?): Typeface = when (font) {
+    DanmakuFont.DEFAULT -> Typeface.DEFAULT_BOLD
+    DanmakuFont.NORMAL -> Typeface.DEFAULT
+    DanmakuFont.SERIF -> Typeface.SERIF
+    DanmakuFont.MONOSPACE -> Typeface.MONOSPACE
+    DanmakuFont.CUSTOM -> {
+        val file = customFontPath?.let(::File)
+        if (file != null && file.isFile) {
+            runCatching { Typeface.createFromFile(file) }.getOrDefault(Typeface.DEFAULT_BOLD)
+        } else {
+            Typeface.DEFAULT_BOLD
+        }
+    }
+}
+
+private fun applyDanmakuConfig(
+    view: DanmakuView,
+    config: DanmakuConfig,
+    density: Float,
+    updateTypeface: Boolean,
+) {
+    view.danmakuOpacity = config.opacity
+    view.speedMultiplier = config.speed
+    view.timeOffsetMs = config.timeOffsetMs.toLong()
+    view.strokeWidthDp = config.strokeWidth
+    view.spacingScale = config.spacingScale
+    view.trackSpacingPx = (BASE_TRACK_SPACING_DP * config.spacingScale * density).toInt()
+    view.targetFps = config.targetFps
+    view.bottomMargin = (config.bottomSafeAreaPx * density).toInt()
+    view.maxActiveDanmaku = config.maxDanmakuCount
+    view.displayDensity = density
+    view.danmakuDensity = config.density
+    view.blockKeywords = config.blockKeywords
+    view.displayMode = config.displayMode
+    view.displayAreaRatio = config.displayAreaRatio
+    view.baseFontSizePx = config.fontSize * density
+    view.showScrollDanmaku = config.showScrollDanmaku
+    view.showTopDanmaku = config.showTopDanmaku
+    view.showBottomDanmaku = config.showBottomDanmaku
+    if (updateTypeface) {
+        view.danmakuTypeface = resolveDanmakuTypeface(config.fontFamily, config.customFontPath)
+    }
+}
 
 /**
  * 弹幕叠加层 Composable。
@@ -49,19 +97,8 @@ fun DanmakuOverlay(
         factory = { ctx ->
             val d = ctx.resources.displayMetrics.density
             val view = DanmakuView(ctx).apply {
-                danmakuOpacity = config.opacity
-                speedMultiplier = config.speed
-                bottomMargin = (config.bottomSafeAreaPx * d).toInt()
-                maxActiveDanmaku = config.maxDanmakuCount
-                this.displayDensity = d
-                this.danmakuDensity = config.density
-                this.blockKeywords = config.blockKeywords
-                displayMode = config.displayMode
-                timeOffsetMs = config.timeOffsetMs.toLong()
-                trackSpacingPx = (config.trackSpacingDp * d).toInt()
-                targetFps = config.targetFps
-                baseFontSizePx = config.fontSize * d
-                setZOrderOnTop(true)
+                applyDanmakuConfig(this, config, d, updateTypeface = true)
+                setZOrderMediaOverlay(true)
             }
 
             val ctrl = DanmakuController(view, onMediaItemTransitioned = onMediaItemTransitioned)
@@ -95,18 +132,10 @@ fun DanmakuOverlay(
         },
         update = { view ->
             if (lastAppliedConfig != config) {
-                view.danmakuOpacity = config.opacity
-                view.speedMultiplier = config.speed
-                view.timeOffsetMs = config.timeOffsetMs.toLong()
-                view.trackSpacingPx = (config.trackSpacingDp * density).toInt()
-                view.targetFps = config.targetFps
-                view.bottomMargin = (config.bottomSafeAreaPx * density).toInt()
-                view.maxActiveDanmaku = config.maxDanmakuCount
-                view.displayDensity = density
-                view.danmakuDensity = config.density
-                view.blockKeywords = config.blockKeywords
-                view.displayMode = config.displayMode
-                view.baseFontSizePx = config.fontSize * density
+                val typefaceChanged = lastAppliedConfig == null ||
+                    lastAppliedConfig?.fontFamily != config.fontFamily ||
+                    lastAppliedConfig?.customFontPath != config.customFontPath
+                applyDanmakuConfig(view, config, density, updateTypeface = typefaceChanged)
                 lastAppliedConfig = config
                 // 配置变化后重新计算轨道
                 view.post { view.reconfigure() }

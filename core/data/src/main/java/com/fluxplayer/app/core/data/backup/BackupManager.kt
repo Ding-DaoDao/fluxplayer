@@ -28,6 +28,7 @@ import com.fluxplayer.app.core.model.AlipanBackupConfig
 import com.fluxplayer.app.core.model.BackupData
 import com.fluxplayer.app.core.model.BackupWebDavConfig
 import com.fluxplayer.app.core.model.Cloud189BackupConfig
+import com.fluxplayer.app.core.model.DanmakuFont
 import com.fluxplayer.app.core.model.MediaStateBackup
 import com.fluxplayer.app.core.model.OpenListBackupConfig
 import com.fluxplayer.app.core.model.Pan123BackupConfig
@@ -40,6 +41,7 @@ import com.fluxplayer.app.core.tingshu.SourceHost
 import com.fluxplayer.app.core.tingshu.TingshuRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayInputStream
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -90,11 +92,13 @@ class BackupManager @Inject constructor(
     private suspend fun createArchive(): BackupArchive {
         val tingshu = TingshuRepository.get(context)
         val cloudExport = CloudAccountStore.exportDataForBackup(context)
+        val rawPlayerPrefs = playerPreferencesDataSource.preferences.first()
+        val (exportPlayerPrefs, danmakuFontFiles) = exportDanmakuFontForBackup(rawPlayerPrefs)
         // 备份包只装"重建不回来"的内容：设置、登录凭证、听书书库与播放记录。
         // 所有网盘多账号凭证已由 cloudAccounts 统一承载，不再重复写入旧版单账号字段。
         val data = BackupData(
             appPreferences = audiobookProgressRepository.exportTo(appPreferencesDataSource.preferences.first()),
-            playerPreferences = playerPreferencesDataSource.preferences.first(),
+            playerPreferences = exportPlayerPrefs,
             webDavServers = webDavServersDataSource.webDavServers.first(),
             openListConfig = readOpenListConfig(),
             backupWebDavConfig = backupWebDavDataSource.config.first().copy(
@@ -116,7 +120,11 @@ class BackupManager @Inject constructor(
             // 书源配置落盘时是本机加密的，这里导出明文，换设备恢复才有意义。
             listeningSourceConfig = SourceHost.exportConfig().takeIf { it.isNotEmpty() },
         )
-        return BackupArchive(data, warnings = cloudExport.skippedAccounts)
+        return BackupArchive(
+            data = data,
+            warnings = cloudExport.skippedAccounts,
+            danmakuFontFiles = danmakuFontFiles,
+        )
     }
 
     /**
@@ -132,7 +140,8 @@ class BackupManager @Inject constructor(
             backup.onlineListeningLibrary?.let { TingshuRepository.get(context).restoreLibrary(it) }
             audiobookProgressRepository.restore(backup.appPreferences)
             appPreferencesDataSource.updateOrThrow { AudiobookProgressRepository.withoutLegacyProgress(backup.appPreferences) }
-            playerPreferencesDataSource.updateOrThrow { backup.playerPreferences }
+            val restoredPlayerPrefs = restoreDanmakuFontFromBackup(backup.playerPreferences, archive.danmakuFontFiles)
+            playerPreferencesDataSource.updateOrThrow { restoredPlayerPrefs }
             restorePlaybackHistory(backup.playbackHistory)
             restoreMediaStates(backup.mediaStates)
             backup.searchHistory?.let { restoreSearchHistory(it) }
@@ -180,6 +189,47 @@ class BackupManager @Inject constructor(
             // 否则从历史记录重新播放时会直接报 source error。
             playbackCacheManager.clearCloudEntries()
         }
+    }
+
+    /** 若用户导入了本地自定义弹幕字体（且不超过体积上限），将其打入备份包并记录文件名以便跨设备恢复。 */
+    private fun exportDanmakuFontForBackup(
+        prefs: com.fluxplayer.app.core.model.PlayerPreferences,
+    ): Pair<com.fluxplayer.app.core.model.PlayerPreferences, Map<String, ByteArray>> {
+        val path = prefs.danmakuConfig.customFontPath
+        if (prefs.danmakuConfig.fontFamily != DanmakuFont.CUSTOM || path.isNullOrBlank()) {
+            return prefs to emptyMap()
+        }
+        val file = File(path)
+        if (!file.isFile || file.length() <= 0L || file.length() > MAX_DANMAKU_FONT_BACKUP_BYTES) {
+            return prefs to emptyMap()
+        }
+        val bytes = runCatching { file.readBytes() }.getOrNull() ?: return prefs to emptyMap()
+        val updated = prefs.copy(
+            danmakuConfig = prefs.danmakuConfig.copy(customFontPath = file.name),
+        )
+        return updated to mapOf(file.name to bytes)
+    }
+
+    /** 将备份包中的自定义弹幕字体解包到本机目录，并更新为当前设备上的真实路径。 */
+    private fun restoreDanmakuFontFromBackup(
+        prefs: com.fluxplayer.app.core.model.PlayerPreferences,
+        fontFiles: Map<String, ByteArray>,
+    ): com.fluxplayer.app.core.model.PlayerPreferences {
+        if (fontFiles.isEmpty()) return prefs
+        val dir = File(context.filesDir, DANMAKU_FONTS_DIR).apply { mkdirs() }
+        val restoredPaths = mutableMapOf<String, String>()
+        fontFiles.forEach { (name, bytes) ->
+            val target = File(dir, name)
+            runCatching {
+                target.writeBytes(bytes)
+                restoredPaths[name] = target.absolutePath
+            }.onFailure { Log.w(TAG, "恢复自定义弹幕字体失败：$name", it) }
+        }
+        val savedPath = prefs.danmakuConfig.customFontPath ?: return prefs
+        val matched = restoredPaths[savedPath] ?: restoredPaths[File(savedPath).name] ?: return prefs
+        return prefs.copy(
+            danmakuConfig = prefs.danmakuConfig.copy(customFontPath = matched),
+        )
     }
 
     /** 按 URI 合并播放历史：本机已有更新的记录时保留本机，避免旧备份把进度回退。 */
@@ -641,6 +691,8 @@ class BackupManager @Inject constructor(
 
         /** 单个备份携带的播放记录上限；更早的历史保留在原设备，不随包迁移。 */
         private const val MAX_BACKUP_HISTORY_ITEMS = 500
+        private const val DANMAKU_FONTS_DIR = "danmaku_fonts"
+        private const val MAX_DANMAKU_FONT_BACKUP_BYTES = 16L * 1024 * 1024
 
         private const val ALIPAN_PREFS = "alipan"
         private const val CLOUD189_PREFS = "cloud189"

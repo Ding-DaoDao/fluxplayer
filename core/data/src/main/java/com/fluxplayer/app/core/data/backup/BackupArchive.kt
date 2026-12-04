@@ -21,6 +21,7 @@ data class BackupArchive(
     val openListFiles: Map<String, ByteArray> = emptyMap(),
     val coverFiles: Map<String, ByteArray> = emptyMap(),
     val warnings: List<String> = emptyList(),
+    val danmakuFontFiles: Map<String, ByteArray> = emptyMap(),
 )
 
 data class BackupExportResult(
@@ -45,10 +46,17 @@ internal object BackupArchiveCodec {
 
     fun encode(archive: BackupArchive): ByteArray {
         validate(archive.data)
-        require(archive.openListFiles.size + archive.coverFiles.size < MAX_ENTRIES) { "备份文件条目过多" }
+        require(
+            archive.openListFiles.size + archive.coverFiles.size + archive.danmakuFontFiles.size < MAX_ENTRIES,
+        ) { "备份文件条目过多" }
         val configBytes = json.encodeToString(BackupData.serializer(), archive.data).toByteArray(Charsets.UTF_8)
         require(configBytes.size <= MAX_JSON_BYTES) { "备份配置过大" }
-        require(configBytes.size.toLong() + archive.openListFiles.values.sumOf { it.size.toLong() } + archive.coverFiles.values.sumOf { it.size.toLong() } <= MAX_ARCHIVE_BYTES) { "备份文件过大" }
+        require(
+            configBytes.size.toLong() +
+                archive.openListFiles.values.sumOf { it.size.toLong() } +
+                archive.coverFiles.values.sumOf { it.size.toLong() } +
+                archive.danmakuFontFiles.values.sumOf { it.size.toLong() } <= MAX_ARCHIVE_BYTES,
+        ) { "备份文件过大" }
         return ByteArrayOutputStream().use { output ->
             ZipOutputStream(output).use { zip ->
                 // 归档主体是纯 JSON，压到最紧能把体积再砍一半；封面等已不再入包。
@@ -68,6 +76,12 @@ internal object BackupArchiveCodec {
                     zip.write(bytes)
                     zip.closeEntry()
                 }
+                archive.danmakuFontFiles.forEach { (name, bytes) ->
+                    validateFileName(name)
+                    zip.putNextEntry(ZipEntry("danmaku_fonts/$name"))
+                    zip.write(bytes)
+                    zip.closeEntry()
+                }
             }
             output.toByteArray()
         }
@@ -83,6 +97,7 @@ internal object BackupArchiveCodec {
         var data: BackupData? = null
         val files = linkedMapOf<String, ByteArray>()
         val covers = linkedMapOf<String, ByteArray>()
+        val danmakuFonts = linkedMapOf<String, ByteArray>()
         var totalBytes = 0
         var count = 0
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
@@ -108,12 +123,23 @@ internal object BackupArchiveCodec {
                         require(name !in files) { "备份文件包含重复的 OpenList 数据" }
                         files[name] = content
                     }
+                    !entry.isDirectory && entry.name.startsWith("danmaku_fonts/") -> {
+                        val name = entry.name.removePrefix("danmaku_fonts/")
+                        validateFileName(name)
+                        require(name !in danmakuFonts) { "备份包含重复的弹幕字体文件" }
+                        danmakuFonts[name] = content
+                    }
                 }
                 zip.closeEntry()
                 entry = zip.nextEntry
             }
         }
-        return BackupArchive(requireNotNull(data) { "备份文件中没有 backup.json" }, files, covers)
+        return BackupArchive(
+            data = requireNotNull(data) { "备份文件中没有 backup.json" },
+            openListFiles = files,
+            coverFiles = covers,
+            danmakuFontFiles = danmakuFonts,
+        )
     }
 
     fun validate(data: BackupData) {

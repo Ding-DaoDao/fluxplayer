@@ -87,4 +87,46 @@ class DanmakuTrackAllocatorTest {
         assertFalse(allocator.hasPending())
         assertEquals(0, allocator.allocateScrollTrack(150f, 1000f, 200f, 600L))
     }
+
+    @Test
+    fun reconfigureUsesDisplayAreaRatioWhenProvided() {
+        val allocator = DanmakuTrackAllocator()
+
+        allocator.reconfigure(viewWidth = 1080f, viewHeight = 1000f, fontSize = 30f, displayAreaRatio = 0f)
+        assertEquals(0, allocator.trackCount)
+
+        allocator.reconfigure(viewWidth = 1080f, viewHeight = 1000f, fontSize = 30f, displayAreaRatio = 0.35f)
+        val tracks35 = allocator.trackCount
+
+        allocator.reconfigure(viewWidth = 1080f, viewHeight = 1000f, fontSize = 30f, displayAreaRatio = 1.0f)
+        val tracks100 = allocator.trackCount
+
+        assertTrue(tracks35 >= 1)
+        assertTrue(tracks100 > tracks35)
+    }
+
+    @Test
+    fun longDanmakuCanEnterTrackOncePrevLeavesRightEdgePlusGap() {
+        val allocator = DanmakuTrackAllocator()
+        allocator.reconfigure(viewWidth = 1000f, viewHeight = 500f, fontSize = 30f, displayMode = 1)
+
+        val first = Danmaku(timeMs = 0L, text = "short")
+        val longNext = Danmaku(timeMs = 1000L, text = "a very long danmaku text")
+
+        assertEquals(0, allocator.allocateScrollTrack(100f, 1000f, 200f, 0L, first))
+        // 推进 1.0 秒，第一条弹幕左移 200px，右边缘在 900px，距右边界仅 100px (< 同行最小间距 120px)，不应过于紧凑入轨
+        var now = 0L
+        repeat(10) {
+            now += 100L
+            allocator.moveTrackItems(speedPxPerSec = 200f, deltaMs = 100f, currentTimeMs = now)
+        }
+        assertEquals(-1, allocator.allocateScrollTrack(600f, 1000f, 200f, now))
+
+        // 再推进 0.2 秒（共 1.2 秒），右边缘移至 860px，留出 140px (>= 120px)，长弹幕应可直接入轨
+        repeat(2) {
+            now += 100L
+            allocator.moveTrackItems(speedPxPerSec = 200f, deltaMs = 100f, currentTimeMs = now)
+        }
+        assertEquals(0, allocator.allocateScrollTrack(600f, 1000f, 200f, now, longNext))
+    }
 }

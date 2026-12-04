@@ -51,6 +51,41 @@ class BackupArchiveTest {
     }
 
     @Test
+    fun zipRoundTripPreservesFullDanmakuConfigAndCustomFontFile() {
+        val customConfig = com.fluxplayer.app.core.model.DanmakuConfig(
+            enabled = true,
+            opacity = 0.8f,
+            fontSize = 26,
+            strokeWidth = 2.0f,
+            spacingScale = 1.2f,
+            displayArea = 0.45f,
+            speed = 1.3f,
+            timeOffsetMs = -1500,
+            fontFamily = com.fluxplayer.app.core.model.DanmakuFont.CUSTOM,
+            customFontPath = "my_font.ttf",
+            showScrollDanmaku = true,
+            showTopDanmaku = false,
+            showBottomDanmaku = true,
+            density = 0.75f,
+            blockKeywords = listOf("剧透", "广告"),
+            targetFps = 90,
+        )
+        val backupData = data.copy(
+            playerPreferences = data.playerPreferences.copy(danmakuConfig = customConfig),
+        )
+        val fontBytes = byteArrayOf(0, 1, 0, 0, 12, 34)
+        val encoded = BackupArchiveCodec.encode(
+            BackupArchive(
+                data = backupData,
+                danmakuFontFiles = mapOf("my_font.ttf" to fontBytes),
+            ),
+        )
+        val restored = BackupArchiveCodec.decode(ByteArrayInputStream(encoded))
+        assertEquals(customConfig, restored.data.playerPreferences.danmakuConfig)
+        assertArrayEquals(fontBytes, restored.danmakuFontFiles.getValue("my_font.ttf"))
+    }
+
+    @Test
     fun legacyJsonWithBomIsRejected() {
         val encoded = "\uFEFF" + json.encodeToString(BackupData.serializer(), data.copy(version = 1))
         assertTrue(runCatching { BackupArchiveCodec.decode(ByteArrayInputStream(encoded.toByteArray(Charsets.UTF_8))) }.isFailure)

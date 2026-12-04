@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
 import android.util.AttributeSet
 import android.util.Log
 import android.view.Choreographer
@@ -59,8 +60,36 @@ class DanmakuView @JvmOverloads constructor(
     /** 屏蔽关键词列表 */
     var blockKeywords: List<String> = emptyList()
 
-    /** 显示模式：0=不显示, 1-8=轨道数, 9=满屏 */
+    /** 显示模式：0=不显示, 1-8=轨道数, 9=满屏（兼容旧配置） */
     var displayMode: Int = 5
+
+    /** 显示区域比例（0.0~1.0），非空时优先于 displayMode */
+    var displayAreaRatio: Float? = null
+
+    /** 描边宽度（dp），0 表示不描边 */
+    var strokeWidthDp: Float = 1.5f
+
+    /** 间距比例（0.0~2.0，默认 1.0） */
+    var spacingScale: Float = 1.0f
+
+    /** 弹幕类型筛选开关 */
+    var showScrollDanmaku: Boolean = true
+    var showTopDanmaku: Boolean = true
+    var showBottomDanmaku: Boolean = true
+
+    /** 弹幕字体 */
+    var danmakuTypeface: Typeface = Typeface.DEFAULT_BOLD
+        set(value) {
+            if (field == value) return
+            field = value
+            measurePaint.typeface = value
+            paintCache.clear()
+            strokePaintCache.clear()
+            for (active in activeDanmaku) {
+                active.textWidth = measureTextWidth(active.danmaku.text, active.danmaku.fontSize)
+            }
+            requestRender()
+        }
 
     /** 时间轴偏移（ms），负=提前，正=延后 */
     var timeOffsetMs: Long = 0L
@@ -98,6 +127,7 @@ class DanmakuView @JvmOverloads constructor(
 
     private val trackAllocator = DanmakuTrackAllocator()
     private val paintCache = HashMap<Float, Paint>()
+    private val strokePaintCache = HashMap<Float, Paint>()
     private val reusableMetrics = Paint.FontMetrics()
     private val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         isAntiAlias = true
@@ -109,9 +139,13 @@ class DanmakuView @JvmOverloads constructor(
         val height: Int,
         val fontSize: Float,
         val spacing: Int,
+        val spacingScale: Float,
+        val strokeWidthDp: Float,
         val bottom: Int,
         val mode: Int,
+        val areaRatio: Float?,
         val density: Float,
+        val typeface: Typeface,
     )
 
     private var lastLayoutConfig: LayoutConfig? = null
@@ -126,7 +160,7 @@ class DanmakuView @JvmOverloads constructor(
     // ── 初始化 ─────────────────────────────────────────────
     init {
         holder.addCallback(this)
-        setZOrderOnTop(true)
+        setZOrderMediaOverlay(true)
         holder.setFormat(android.graphics.PixelFormat.TRANSPARENT)
     }
 
@@ -185,7 +219,7 @@ class DanmakuView @JvmOverloads constructor(
         val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
         val viewW = width.toFloat()
 
-        if (displayMode <= 0) return
+        if (!isDisplayEnabled() || !isModeEnabled(danmaku.mode)) return
         if (danmaku.mode != Danmaku.MODE_SCROLL) {
             addFixedDanmaku(danmaku.copy(timeMs = timelineTimeMs(currentTimeMs)), timelineTimeMs(currentTimeMs))
             requestRender()
@@ -198,7 +232,6 @@ class DanmakuView @JvmOverloads constructor(
             scrollSpeedPxPerSec,
             timelineTimeMs(currentTimeMs),
             pendingDanmaku = danmaku,
-            canOccupy = { fixedLaneAvailable(trackY(it), danmaku.fontSize) },
         )
         if (track < 0) return
         val active = ActiveDanmaku(
@@ -327,18 +360,23 @@ class DanmakuView @JvmOverloads constructor(
         const val DENSITY_HASH_MASK = 0xFFFF
         const val DENSITY_HASH_NORMALIZER = 65535f
         const val TRACK_TEXT_VERTICAL_OFFSET = 0.2f
-        const val SHADOW_RADIUS = 3f
-        const val SHADOW_DX = 1.5f
-        const val SHADOW_DY = 1.5f
+        const val DEFAULT_RAW_FONT_SIZE = 25f
+        const val STROKE_WIDTH_MULTIPLIER = 1.5f
+        const val DARK_COLOR_LUMINANCE_THRESHOLD = 64
         const val FPS_LOG_INTERVAL_MS = 5000L
         const val EXHAUST_LOG_FRAME_MOD = 60
         const val STATS_LOG_FRAME_MOD = 300
     }
 
-    /** 计算某轨道的文字基线 y 坐标（顶部 padding + 轨道偏移 + 垂直微调） */
-    private fun trackY(track: Int): Float =
-        trackAllocator.topPadding + track * trackAllocator.trackHeight +
-            trackAllocator.trackHeight * TRACK_TEXT_VERTICAL_OFFSET
+    /** 描边单侧外扩像素（Canvas STROKE 居中绘制，外扩一半） */
+    private fun strokeHalfPx(): Float =
+        if (strokeWidthDp > 0f) strokeWidthDp * displayDensity * STROKE_WIDTH_MULTIPLIER * 0.5f else 0f
+
+    /** 计算某轨道的文字基线 y 坐标（紧靠顶部，同时完整包住字形 top 与描边外扩，杜绝顶部裁切） */
+    private fun trackY(track: Int): Float {
+        getOrCreatePaint(DEFAULT_RAW_FONT_SIZE, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
+        return trackAllocator.topPadding + strokeHalfPx() - reusableMetrics.top + track * trackAllocator.trackHeight
+    }
 
     /** 偏移量表示弹幕实际显示时间的增量：正数延后，负数提前。 */
     private fun timelineTimeMs(playerTimeMs: Long): Long = when {
@@ -347,41 +385,41 @@ class DanmakuView @JvmOverloads constructor(
         else -> playerTimeMs - timeOffsetMs
     }
 
-    /** 固定弹幕占据的垂直区域不能与滚动轨道重叠。 */
-    private fun fixedLaneAvailable(y: Float, fontSize: Float): Boolean {
-        getOrCreatePaint(fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
-        val ascent = reusableMetrics.ascent
-        val descent = reusableMetrics.descent
-        return activeDanmaku.none { active ->
-            if (active.mode == Danmaku.MODE_SCROLL) return@none false
-            getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
-            y + descent > active.y + reusableMetrics.ascent &&
-                y + ascent < active.y + reusableMetrics.descent
-        }
+    private fun isDisplayEnabled(): Boolean =
+        displayAreaRatio?.let { it > 0f } ?: (displayMode > 0)
+
+    private fun isModeEnabled(mode: Int): Boolean = when (mode) {
+        Danmaku.MODE_SCROLL -> showScrollDanmaku
+        Danmaku.MODE_TOP -> showTopDanmaku
+        Danmaku.MODE_BOTTOM -> showBottomDanmaku
+        else -> showScrollDanmaku
     }
 
-    /** 固定弹幕水平居中，顶部向下分配，底部在安全区上方向上分配。 */
+    /** 固定弹幕水平居中，顶部向下分配，底部在安全区上方向上分配（与滚动弹幕独立分层，互不阻塞）。 */
     private fun addFixedDanmaku(danmaku: Danmaku, nowMs: Long): Boolean {
-        if (trackAllocator.trackCount == 0 ||
+        if (!isDisplayEnabled() ||
             nowMs - danmaku.timeMs >= ActiveDanmaku.FIXED_DURATION_MS
         ) return false
         getOrCreatePaint(danmaku.fontSize, danmaku.color, danmakuOpacity).getFontMetrics(reusableMetrics)
-        val ascent = reusableMetrics.ascent
-        val descent = reusableMetrics.descent
-        val laneHeight = max(trackAllocator.trackHeight, descent - ascent)
+        val strokePad = strokeHalfPx()
+        val topExtent = reusableMetrics.top - strokePad
+        val bottomExtent = reusableMetrics.bottom + strokePad
+        val laneHeight = max(trackAllocator.trackHeight, bottomExtent - topExtent)
         val top = trackAllocator.topPadding.toFloat()
         val bottom = height.toFloat() - bottomMargin
-        for (slot in 0 until trackAllocator.trackCount) {
+        val maxSlots = max(trackAllocator.trackCount, 1)
+        for (slot in 0 until maxSlots) {
             val y = if (danmaku.mode == Danmaku.MODE_BOTTOM) {
-                bottom - descent - slot * laneHeight
+                bottom - bottomExtent - slot * laneHeight
             } else {
-                top - ascent + slot * laneHeight
+                top - topExtent + slot * laneHeight
             }
-            if (y + ascent < top || y + descent > bottom) continue
+            if (y + topExtent < top || y + bottomExtent > bottom) continue
             val occupied = activeDanmaku.any { active ->
+                if (active.mode == Danmaku.MODE_SCROLL) return@any false
                 getOrCreatePaint(active.danmaku.fontSize, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
-                y + descent > active.y + reusableMetrics.ascent &&
-                    y + ascent < active.y + reusableMetrics.descent
+                y + bottomExtent > active.y + reusableMetrics.top - strokePad &&
+                    y + topExtent < active.y + reusableMetrics.bottom + strokePad
             }
             if (occupied) continue
             val textWidth = measureTextWidth(danmaku.text, danmaku.fontSize)
@@ -392,7 +430,7 @@ class DanmakuView @JvmOverloads constructor(
                     textWidth = textWidth,
                     y = y,
                     mode = danmaku.mode,
-                ).also { it.x = ((width - textWidth) / 2f).coerceAtLeast(0f) },
+                ).also { it.x = ((width - textWidth) / 2f).coerceAtLeast(strokePad) },
             )
             return true
         }
@@ -446,7 +484,7 @@ class DanmakuView @JvmOverloads constructor(
             }
 
             try {
-                if (displayMode <= 0) continue
+                if (!isDisplayEnabled() || !isModeEnabled(danmaku.mode)) continue
                 if (danmaku.mode != Danmaku.MODE_SCROLL) {
                     if (addFixedDanmaku(danmaku, adjustedTimeMs)) scrollEmittedThisFrame++
                     continue
@@ -460,7 +498,7 @@ class DanmakuView @JvmOverloads constructor(
                     adjustedTimeMs,
                     pendingDanmaku = danmaku,
                     canOccupy = { track ->
-                        fixedLaneAvailable(trackY(track), danmaku.fontSize) && activeDanmaku.none {
+                        activeDanmaku.none {
                             it.mode == Danmaku.MODE_SCROLL && it.trackIndex == track &&
                                 kotlin.math.abs(it.startTimeMs - danmaku.timeMs) < 100L
                         }
@@ -490,7 +528,7 @@ class DanmakuView @JvmOverloads constructor(
      * 每帧最多 3 条，防止帧率下降。
      */
     private fun drainPendingDanmaku(viewW: Float) {
-        if (!trackAllocator.hasPending() || activeDanmaku.size >= maxActiveDanmaku) return
+        if (!showScrollDanmaku || !trackAllocator.hasPending() || activeDanmaku.size >= maxActiveDanmaku) return
 
         val adjustedTimeMs = timelineTimeMs(currentTimeMs)
         var drained = 0
@@ -500,7 +538,6 @@ class DanmakuView @JvmOverloads constructor(
                 scrollSpeedPxPerSec,
                 adjustedTimeMs,
                 viewW,
-                canOccupy = { track, pending -> fixedLaneAvailable(trackY(track), pending.danmaku.fontSize) },
             ) ?: break
 
             val (track, pending) = result
@@ -525,7 +562,15 @@ class DanmakuView @JvmOverloads constructor(
         if (activeDanmaku.isEmpty() && surfaceCleared) return
         var canvas: Canvas? = null
         try {
-            canvas = holder.lockCanvas()
+            canvas = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                try {
+                    holder.lockHardwareCanvas()
+                } catch (_: Exception) {
+                    holder.lockCanvas()
+                }
+            } else {
+                holder.lockCanvas()
+            }
             if (canvas == null) return
             renderCanvas(canvas)
         } catch (e: Exception) {
@@ -550,13 +595,117 @@ class DanmakuView @JvmOverloads constructor(
     }
 
     private fun drawDanmaku(canvas: Canvas, ad: ActiveDanmaku) {
-        val paint = getOrCreatePaint(ad.danmaku.fontSize, ad.danmaku.color, danmakuOpacity)
-        canvas.drawText(ad.danmaku.text, ad.x, ad.y, paint)
+        val text = normalizeSingleLine(ad.danmaku.text)
+        val fillPaint = getOrCreatePaint(ad.danmaku.fontSize, ad.danmaku.color, danmakuOpacity)
+        if (strokeWidthDp <= 0f) {
+            canvas.drawText(text, ad.x, ad.y, fillPaint)
+            return
+        }
+        val strokeColor = adaptiveStrokeColor(ad.danmaku.color)
+        val strokePaint = getOrCreateStrokePaint(ad.danmaku.fontSize, strokeColor, danmakuOpacity)
+        if (!containsEmoji(text)) {
+            canvas.drawText(text, ad.x, ad.y, strokePaint)
+            canvas.drawText(text, ad.x, ad.y, fillPaint)
+            return
+        }
+        // 含彩色 Emoji 时分段绘制：普通文字加描边，Emoji 跳过描边避免出现黑块/黑边重影
+        var cursorX = ad.x
+        var index = 0
+        val length = text.length
+        while (index < length) {
+            val isEmojiRun = isEmojiClusterStart(text, index)
+            var end = if (isEmojiRun) nextEmojiClusterEnd(text, index) else index + Character.charCount(text.codePointAt(index))
+            while (end < length) {
+                val nextIsEmoji = isEmojiClusterStart(text, end)
+                if (nextIsEmoji != isEmojiRun) break
+                end = if (nextIsEmoji) nextEmojiClusterEnd(text, end) else end + Character.charCount(text.codePointAt(end))
+            }
+            if (!isEmojiRun) {
+                canvas.drawText(text, index, end, cursorX, ad.y, strokePaint)
+            }
+            canvas.drawText(text, index, end, cursorX, ad.y, fillPaint)
+            cursorX += fillPaint.measureText(text, index, end)
+            index = end
+        }
     }
 
-    /** 按 B站 规则缩放字号：raw × (density - 0.5) */
-    private fun scaleFontSize(rawSize: Float): Float =
-        rawSize * max(displayDensity - 0.5f, 1.0f)
+    private fun normalizeSingleLine(text: String): String =
+        if (text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0) {
+            text.replace('\r', ' ').replace('\n', ' ')
+        } else {
+            text
+        }
+
+    /** 深色弹幕改用白色描边，亮色弹幕使用黑色描边，保证任意颜色在视频画面上清晰可读。 */
+    private fun adaptiveStrokeColor(color: Int): Int {
+        val r = Color.red(color)
+        val g = Color.green(color)
+        val b = Color.blue(color)
+        val luminance = (r * 299 + g * 587 + b * 114) / 1000
+        return if (luminance < DARK_COLOR_LUMINANCE_THRESHOLD) Color.WHITE else Color.BLACK
+    }
+
+    private fun containsEmoji(text: String): Boolean {
+        var i = 0
+        while (i < text.length) {
+            val cp = text.codePointAt(i)
+            if (isEmojiCodePoint(cp)) return true
+            i += Character.charCount(cp)
+        }
+        return false
+    }
+
+    private fun isEmojiClusterStart(text: String, index: Int): Boolean {
+        val cp = text.codePointAt(index)
+        if (isEmojiCodePoint(cp)) return true
+        // 兼容 0-9 / # / * + FE0F + 20E3 键帽 Emoji
+        val next = index + Character.charCount(cp)
+        if (next < text.length && (text[next] == '\uFE0F' || text[next] == '\u20E3')) {
+            return true
+        }
+        return false
+    }
+
+    private fun nextEmojiClusterEnd(text: String, start: Int): Int {
+        var end = start + Character.charCount(text.codePointAt(start))
+        while (end < text.length) {
+            val cp = text.codePointAt(end)
+            when {
+                cp == 0xFE0F || cp == 0xFE0E || cp == 0x20E3 || cp in 0x1F3FB..0x1F3FF -> {
+                    end += Character.charCount(cp)
+                }
+                cp == 0x200D -> {
+                    // ZWJ 连接符，继续合并后续 Emoji
+                    end += 1
+                    if (end < text.length) {
+                        end += Character.charCount(text.codePointAt(end))
+                    }
+                }
+                else -> break
+            }
+        }
+        return end
+    }
+
+    private fun isEmojiCodePoint(cp: Int): Boolean =
+        cp in 0x1F000..0x1FAFF ||
+            cp in 0x2600..0x27BF ||
+            cp in 0x2300..0x23FF ||
+            cp in 0x2B00..0x2BFF ||
+            cp == 0x00A9 ||
+            cp == 0x00AE ||
+            cp == 0x203C ||
+            cp == 0x2049 ||
+            cp == 0x3030 ||
+            cp == 0x303D ||
+            cp == 0x3297 ||
+            cp == 0x3299
+
+    /** 以用户设置的 baseFontSizePx 为基准，按弹幕原始字号相对 25f 等比缩放 */
+    private fun scaleFontSize(rawSize: Float): Float {
+        val ratio = (rawSize / DEFAULT_RAW_FONT_SIZE).coerceIn(0.6f, 1.6f)
+        return (baseFontSizePx * ratio).coerceAtLeast(12f)
+    }
 
     private fun getOrCreatePaint(rawFontSize: Float, color: Int, opacity: Float): Paint {
         val scaledSize = scaleFontSize(rawFontSize)
@@ -565,9 +714,9 @@ class DanmakuView @JvmOverloads constructor(
             paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 isAntiAlias = true
                 isDither = true
+                style = Paint.Style.FILL
                 textSize = scaledSize
-                typeface = Typeface.DEFAULT_BOLD
-                setShadowLayer(SHADOW_RADIUS, SHADOW_DX, SHADOW_DY, Color.BLACK)
+                typeface = danmakuTypeface
             }
             paintCache[scaledSize] = paint
         }
@@ -576,9 +725,30 @@ class DanmakuView @JvmOverloads constructor(
         return paint
     }
 
+    private fun getOrCreateStrokePaint(rawFontSize: Float, strokeColor: Int, opacity: Float): Paint {
+        val scaledSize = scaleFontSize(rawFontSize)
+        var paint = strokePaintCache[scaledSize]
+        if (paint == null) {
+            paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                isAntiAlias = true
+                isDither = true
+                style = Paint.Style.STROKE
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                textSize = scaledSize
+                typeface = danmakuTypeface
+            }
+            strokePaintCache[scaledSize] = paint
+        }
+        paint.strokeWidth = strokeWidthDp * displayDensity * STROKE_WIDTH_MULTIPLIER
+        paint.color = strokeColor
+        paint.alpha = (opacity * 255).toInt().coerceIn(0, 255)
+        return paint
+    }
+
     private fun measureTextWidth(text: String, rawFontSize: Float): Float {
         measurePaint.textSize = scaleFontSize(rawFontSize)
-        return measurePaint.measureText(text)
+        return measurePaint.measureText(normalizeSingleLine(text)) + strokeHalfPx() * 2f
     }
 
     // ── 生命周期 ──────────────────────────────────────────
@@ -620,14 +790,63 @@ class DanmakuView @JvmOverloads constructor(
         val viewW = max(width, 1).toFloat()
         val viewH = max(height, 1).toFloat()
         scrollSpeedPxPerSec = (viewW / crossDurationSec) * speedMultiplier
+        val fontChanged = lastLayoutConfig?.fontSize != baseFontSizePx ||
+            lastLayoutConfig?.density != displayDensity
+        if (fontChanged) {
+            paintCache.clear()
+            strokePaintCache.clear()
+        }
+        // 实测当前字号+字体+描边的完整视觉高度，避免任何设置组合下上下行互相裁切
+        getOrCreatePaint(DEFAULT_RAW_FONT_SIZE, Color.WHITE, 1f).getFontMetrics(reusableMetrics)
+        val minLineHeightPx = (reusableMetrics.bottom - reusableMetrics.top) + strokeHalfPx() * 2f
+        val compactTopPaddingPx = (4f * displayDensity).toInt().coerceAtLeast(4)
+
         trackAllocator.bottomMargin = bottomMargin
         trackAllocator.trackSpacingPx = trackSpacingPx
-        trackAllocator.reconfigure(viewW, viewH, baseFontSizePx, displayMode)
-        val layout = LayoutConfig(width, height, baseFontSizePx, trackSpacingPx, bottomMargin, displayMode, displayDensity)
-        if (displayMode <= 0) {
+        trackAllocator.reconfigure(
+            viewWidth = viewW,
+            viewHeight = viewH,
+            fontSize = baseFontSizePx,
+            displayMode = displayMode,
+            displayAreaRatio = displayAreaRatio,
+            minLineHeightPx = minLineHeightPx,
+            topPaddingPx = compactTopPaddingPx,
+        )
+        val layout = LayoutConfig(
+            width = width,
+            height = height,
+            fontSize = baseFontSizePx,
+            spacing = trackSpacingPx,
+            spacingScale = spacingScale,
+            strokeWidthDp = strokeWidthDp,
+            bottom = bottomMargin,
+            mode = displayMode,
+            areaRatio = displayAreaRatio,
+            density = displayDensity,
+            typeface = danmakuTypeface,
+        )
+        val metricsChanged = fontChanged || lastLayoutConfig?.strokeWidthDp != strokeWidthDp
+        activeDanmaku.removeAll { active ->
+            !isModeEnabled(active.mode) ||
+                (blockKeywords.isNotEmpty() && blockKeywords.any { active.danmaku.text.contains(it, ignoreCase = true) }) ||
+                (active.mode == Danmaku.MODE_SCROLL && active.trackIndex >= trackAllocator.trackCount)
+        }
+        if (!showScrollDanmaku) {
+            trackAllocator.clear()
+        }
+        if (!isDisplayEnabled()) {
             activeDanmaku.clear()
             trackAllocator.clear()
         } else if (lastLayoutConfig != layout) {
+            // 同步更新在屏滚动弹幕的轨道基线与宽度，避免调整字号/描边/间距时错位或显示不全
+            for (active in activeDanmaku) {
+                if (active.mode == Danmaku.MODE_SCROLL && active.trackIndex >= 0) {
+                    active.y = trackY(active.trackIndex)
+                    if (metricsChanged) {
+                        active.textWidth = measureTextWidth(active.danmaku.text, active.danmaku.fontSize)
+                    }
+                }
+            }
             // 尺寸和安全区改变时重排固定弹幕，同时保留原显示起点，不延长寿命。
             val fixed = activeDanmaku.filter { it.mode != Danmaku.MODE_SCROLL }
             activeDanmaku.removeAll(fixed.toSet())

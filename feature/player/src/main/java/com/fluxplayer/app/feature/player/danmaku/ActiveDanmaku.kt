@@ -15,7 +15,7 @@ class ActiveDanmaku(
     /** 进入时间（播放时间 ms） */
     val startTimeMs: Long,
     /** 文本在 Paint 中测得的宽度（px） */
-    val textWidth: Float,
+    var textWidth: Float,
     /** y 坐标（px，相对于视图顶边缘，分配轨道时确定） */
     var y: Float = 0f,
     /** 弹幕类型 */
