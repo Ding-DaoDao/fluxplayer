@@ -112,6 +112,15 @@ class PlayerViewModel @Inject constructor(
     /** 各弹幕源的结果缓存（sourceId -> 搜索/剧集状态），切换源时即时恢复，无需重新请求 */
     private val danmakuResultCache = mutableMapOf<String, DanmakuDownloadState>()
 
+    /** 各弹幕源的搜索结果独立缓存（不被剧集页覆盖，确保从任意源的剧集页返回都能回到该源搜索结果） */
+    private val danmakuSearchResultCache = mutableMapOf<String, DanmakuDownloadState.SearchResult>()
+
+    /** 当前缓存对应的搜索关键词（仅当真正用新关键词发起搜索时才清空旧缓存，避免编辑时页面闪空） */
+    private var cachedSearchKeyword: String = ""
+
+    /** 弹幕搜索/拉取剧集协程（切源或新搜索时取消旧请求，防止慢网络串台覆盖） */
+    private var danmakuSearchJob: kotlinx.coroutines.Job? = null
+
     /** 当前正在展示结果的弹幕源 id（Idle/Ready 时为 null） */
     private val _activeDanmakuSourceId = MutableStateFlow<String?>(null)
     val activeDanmakuSourceId = _activeDanmakuSourceId.asStateFlow()
@@ -230,33 +239,56 @@ class PlayerViewModel @Inject constructor(
      * @param keyword 搜索关键词
      */
     fun searchDanmaku(context: Context, source: DanmakuSource, keyword: String) {
-        Log.d(TAG, "searchDanmaku: source=$source keyword=$keyword")
+        val trimmedKeyword = keyword.trim()
+        if (trimmedKeyword.isEmpty()) return
+        Log.d(TAG, "searchDanmaku: source=$source keyword=$trimmedKeyword")
+        danmakuSearchJob?.cancel()
+        if (trimmedKeyword != cachedSearchKeyword) {
+            danmakuResultCache.clear()
+            danmakuSearchResultCache.clear()
+            _danmakuSourceResultCounts.value = emptyMap()
+            lastSearchResults = null
+            lastAnimeInfo = null
+            cachedSearchKeyword = trimmedKeyword
+        }
         currentSource = source
+        _activeDanmakuSourceId.value = source.id
         _danmakuDownloadState.value = DanmakuDownloadState.Searching(source)
-        viewModelScope.launch(Dispatchers.IO) {
+        danmakuSearchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val animes = danmakuRepository.searchAnime(source, keyword)
-                Log.d(TAG, "searchDanmaku: found ${animes.size} results for keyword=$keyword")
+                val animes = danmakuRepository.searchAnime(source, trimmedKeyword)
+                Log.d(TAG, "searchDanmaku: found ${animes.size} results for keyword=$trimmedKeyword")
                 if (animes.isEmpty()) {
-                    _danmakuDownloadState.value = DanmakuDownloadState.Error(
-                        context.getString(R.string.danmaku_error_no_result), source,
-                    )
+                    withContext(Dispatchers.Main) {
+                        _danmakuDownloadState.value = DanmakuDownloadState.Error(
+                            message = context.getString(R.string.danmaku_error_no_result),
+                            source = source,
+                            failedKeyword = trimmedKeyword,
+                        )
+                    }
                 } else {
                     val result = DanmakuDownloadState.SearchResult(animes, source)
                     // 缓存与 UI 状态在主线程更新，避免与标签页切换的读操作竞争
                     withContext(Dispatchers.Main) {
                         lastSearchResults = result
+                        danmakuSearchResultCache[source.id] = result
                         danmakuResultCache[source.id] = result
                         _activeDanmakuSourceId.value = source.id
                         _danmakuSourceResultCounts.update { it + (source.id to animes.size) }
                         _danmakuDownloadState.value = result
                     }
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "searchDanmaku failed", e)
-                _danmakuDownloadState.value = DanmakuDownloadState.Error(
-                    e.message ?: context.getString(R.string.danmaku_error_search_failed), source,
-                )
+                withContext(Dispatchers.Main) {
+                    _danmakuDownloadState.value = DanmakuDownloadState.Error(
+                        message = e.message ?: context.getString(R.string.danmaku_error_search_failed),
+                        source = source,
+                        failedKeyword = trimmedKeyword,
+                    )
+                }
             }
         }
     }
@@ -264,11 +296,13 @@ class PlayerViewModel @Inject constructor(
     /**
      * 选择动漫并获取剧集列表。
      */
-    fun selectAnime(context: Context, anime: AnimeMatch) {
+    fun selectAnime(context: Context, anime: AnimeMatch, isRetry: Boolean = false) {
         val source = currentSource ?: return
-        Log.d(TAG, "selectAnime: animeId=${anime.animeId} title=${anime.title} source=$source")
+        Log.d(TAG, "selectAnime: animeId=${anime.animeId} title=${anime.title} source=$source isRetry=$isRetry")
+        danmakuSearchJob?.cancel()
+        _activeDanmakuSourceId.value = source.id
         _danmakuDownloadState.value = DanmakuDownloadState.Searching(source)
-        viewModelScope.launch(Dispatchers.IO) {
+        danmakuSearchJob = viewModelScope.launch(Dispatchers.IO) {
             try {
                 val episodes = danmakuRepository.getEpisodes(source, anime)
                 Log.d(TAG, "selectAnime: got ${episodes.size} episodes for anime=${anime.title}")
@@ -279,11 +313,25 @@ class PlayerViewModel @Inject constructor(
                     _activeDanmakuSourceId.value = source.id
                     _danmakuDownloadState.value = state
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "selectAnime failed", e)
-                _danmakuDownloadState.value = DanmakuDownloadState.Error(
-                    e.message ?: context.getString(R.string.danmaku_error_episodes_failed), source,
-                )
+                val errorMsg = e.message ?: context.getString(R.string.danmaku_error_episodes_failed)
+                withContext(Dispatchers.Main) {
+                    if (isRetry) {
+                        notifier.error(errorMsg)
+                        restoreParentAfterError(sourceId = source.id, preferAnime = false)
+                    } else {
+                        _danmakuDownloadState.value = DanmakuDownloadState.Error(
+                            message = errorMsg,
+                            source = source,
+                            animeTitle = anime.title,
+                            failedAnime = anime,
+                            canNavigateBack = findSearchResultFor(source.id) != null,
+                        )
+                    }
+                }
             }
         }
     }
@@ -291,11 +339,15 @@ class PlayerViewModel @Inject constructor(
     /**
      * 选择剧集并下载弹幕。
      */
-    fun selectEpisode(context: Context, episode: EpisodeInfo) {
+    fun selectEpisode(context: Context, episode: EpisodeInfo, isRetry: Boolean = false) {
         val source = currentSource ?: return
-        Log.d(TAG, "selectEpisode: episodeId=${episode.episodeId} title=${episode.title} source=${source.id} url=${episode.url}")
-        _danmakuDownloadState.value = DanmakuDownloadState.Downloading(source)
-        val animeInfo = lastAnimeInfo
+        Log.d(TAG, "selectEpisode: episodeId=${episode.episodeId} title=${episode.title} source=${source.id} url=${episode.url} isRetry=$isRetry")
+        danmakuSearchJob?.cancel()
+        val animeInfo = lastAnimeInfo?.takeIf { it.source == null || it.source?.id == source.id }
+            ?: (danmakuResultCache[source.id] as? DanmakuDownloadState.AnimeSelected)
+        val animeTitle = animeInfo?.anime?.title
+        _activeDanmakuSourceId.value = source.id
+        _danmakuDownloadState.value = DanmakuDownloadState.Downloading(source, animeTitle = animeTitle)
         danmakuLoadTask.launch(
             load = { downloadDanmaku(context, source, episode) },
             onSuccess = { (uri, list) ->
@@ -313,16 +365,82 @@ class PlayerViewModel @Inject constructor(
                 }
             },
             onFailure = { error ->
-                _danmakuDownloadState.value = DanmakuDownloadState.Error(
-                    error.message ?: context.getString(R.string.danmaku_error_unknown), source,
-                )
+                val errorMsg = error.message ?: context.getString(R.string.danmaku_error_unknown)
+                if (isRetry) {
+                    // 重试下载依旧失败时，提示错误并退回上级（剧集列表 / 搜索结果），不重置到初始未搜索页
+                    notifier.error(errorMsg)
+                    restoreParentAfterError(sourceId = source.id, preferAnime = true, fallbackAnime = animeInfo)
+                } else {
+                    _danmakuDownloadState.value = DanmakuDownloadState.Error(
+                        message = errorMsg,
+                        source = source,
+                        animeTitle = animeTitle,
+                        failedEpisode = episode,
+                        canNavigateBack = animeInfo != null || findSearchResultFor(source.id) != null,
+                    )
+                }
             },
         )
     }
 
     /**
-     * 重置弹幕搜索状态。
+     * 弹幕错误页点击「重试」：
+     * - 下载失败 → 重新下载该剧集（再次失败则自动返回上级）
+     * - 获取剧集失败 → 重新获取该动漫剧集（再次失败则自动返回搜索结果）
+     * - 搜索失败 → 重新按原关键词搜索
      */
+    fun retryDanmakuAction(context: Context) {
+        val error = _danmakuDownloadState.value as? DanmakuDownloadState.Error ?: return
+        val source = error.source ?: currentSource
+        if (source != null) {
+            currentSource = source
+        }
+        when {
+            error.failedEpisode != null -> selectEpisode(context, error.failedEpisode!!, isRetry = true)
+            error.failedAnime != null -> selectAnime(context, error.failedAnime!!, isRetry = true)
+            !error.failedKeyword.isNullOrBlank() && source != null -> searchDanmaku(context, source, error.failedKeyword!!)
+            else -> navigateDanmakuBack()
+        }
+    }
+
+    private fun findSearchResultFor(sourceId: String?): DanmakuDownloadState.SearchResult? {
+        sourceId?.let { danmakuSearchResultCache[it] }?.let { return it }
+        val cachedResult = sourceId?.let { danmakuResultCache[it] } as? DanmakuDownloadState.SearchResult
+        if (cachedResult != null) return cachedResult
+        return lastSearchResults?.takeIf { sourceId == null || it.source?.id == sourceId }
+    }
+
+    private fun restoreParentAfterError(
+        sourceId: String?,
+        preferAnime: Boolean,
+        fallbackAnime: DanmakuDownloadState.AnimeSelected? = null,
+    ) {
+        val animeState = if (preferAnime) {
+            fallbackAnime
+                ?: lastAnimeInfo?.takeIf { sourceId == null || it.source?.id == sourceId }
+                ?: sourceId?.let { danmakuResultCache[it] as? DanmakuDownloadState.AnimeSelected }
+        } else {
+            null
+        }
+        val searchState = findSearchResultFor(sourceId)
+        when {
+            animeState != null -> {
+                currentSource = animeState.source ?: currentSource
+                _activeDanmakuSourceId.value = animeState.source?.id ?: sourceId
+                _danmakuDownloadState.value = animeState
+            }
+            searchState != null -> {
+                currentSource = searchState.source ?: currentSource
+                _activeDanmakuSourceId.value = searchState.source?.id ?: sourceId
+                _danmakuDownloadState.value = searchState
+            }
+            else -> {
+                _danmakuDownloadState.value = DanmakuDownloadState.Idle
+                _activeDanmakuSourceId.value = null
+            }
+        }
+    }
+
     /**
      * 恢复到上次搜索状态（剧集列表）。
      */
@@ -338,11 +456,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun resetDanmakuSearch() {
+        danmakuSearchJob?.cancel()
         _danmakuDownloadState.value = DanmakuDownloadState.Idle
         currentSource = null
         lastAnimeInfo = null
         lastSearchResults = null
+        cachedSearchKeyword = ""
         danmakuResultCache.clear()
+        danmakuSearchResultCache.clear()
         _danmakuSourceResultCounts.value = emptyMap()
         _activeDanmakuSourceId.value = null
         danmakuContext = null
@@ -350,35 +471,35 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * 弹幕搜索弹窗内返回上一步：
-     * - AnimeSelected → 回到该源的搜索结果（优先取缓存，回退 lastSearchResults）
+     * - Error（下载失败）→ 回到剧集列表（或搜索结果）
+     * - Error（获取剧集失败）→ 回到搜索结果
+     * - AnimeSelected → 回到该源的搜索结果（优先取该源独立搜索缓存）
      * - SearchResult → 回到 Idle（缓存保留，切回该源仍可恢复结果）
      */
     fun navigateDanmakuBack() {
+        danmakuSearchJob?.cancel()
         val current = _danmakuDownloadState.value
         when {
+            current is DanmakuDownloadState.Error -> {
+                val sourceId = current.source?.id ?: currentSource?.id
+                restoreParentAfterError(
+                    sourceId = sourceId,
+                    preferAnime = current.failedEpisode != null,
+                )
+            }
             current is DanmakuDownloadState.AnimeSelected -> {
                 val sourceId = current.source?.id ?: currentSource?.id
-                val cachedResult = sourceId?.let { danmakuResultCache[it] }
-                    as? DanmakuDownloadState.SearchResult
-                val lastResults = lastSearchResults?.takeIf {
-                    sourceId == null || it.source?.id == sourceId
-                }
-                when {
-                    cachedResult != null -> _danmakuDownloadState.value = cachedResult
-                    lastResults != null -> _danmakuDownloadState.value = lastResults
-                    else -> {
-                        _danmakuDownloadState.value = DanmakuDownloadState.Idle
-                        _activeDanmakuSourceId.value = null
-                    }
-                }
-                if (_danmakuDownloadState.value !is DanmakuDownloadState.Idle) {
+                val searchState = findSearchResultFor(sourceId)
+                if (searchState != null) {
+                    _danmakuDownloadState.value = searchState
                     _activeDanmakuSourceId.value = sourceId
+                } else {
+                    _danmakuDownloadState.value = DanmakuDownloadState.Idle
                 }
             }
             current is DanmakuDownloadState.SearchResult -> {
                 _danmakuDownloadState.value = DanmakuDownloadState.Idle
                 lastSearchResults = null
-                _activeDanmakuSourceId.value = null
             }
             else -> resetDanmakuSearch()
         }
@@ -386,30 +507,34 @@ class PlayerViewModel @Inject constructor(
 
     /**
      * 切换弹幕源标签页：
-     * - 有缓存 → 立即恢复该源的结果/剧集列表（不联网）
-     * - 无缓存且有关键词 → 按当前关键词搜索
-     * - 无缓存且无关键词 → 回到 Idle
+     * - 关键词未变且有缓存 → 立即恢复该源的结果/剧集列表（不联网）
+     * - 有关键词（无缓存或关键词已变） → 立即按当前关键词搜索该源
+     * - 无关键词 → 选中该源并保持 Idle
      */
     fun selectDanmakuSource(context: Context, source: DanmakuSource) {
-        val cached = danmakuResultCache[source.id]
+        danmakuSearchJob?.cancel()
+        val keyword = _danmakuSearchKeyword.value.trim()
+        val cached = if (keyword.isNotEmpty() && keyword == cachedSearchKeyword) {
+            danmakuResultCache[source.id]
+        } else {
+            null
+        }
+        currentSource = source
+        _activeDanmakuSourceId.value = source.id
         when {
             cached != null -> {
-                currentSource = source
                 when (cached) {
                     is DanmakuDownloadState.SearchResult -> lastSearchResults = cached
                     is DanmakuDownloadState.AnimeSelected -> lastAnimeInfo = cached
                     else -> {}
                 }
-                _activeDanmakuSourceId.value = source.id
                 _danmakuDownloadState.value = cached
             }
-            _danmakuSearchKeyword.value.isNotBlank() -> {
-                searchDanmaku(context, source, _danmakuSearchKeyword.value)
+            keyword.isNotEmpty() -> {
+                searchDanmaku(context, source, keyword)
             }
             else -> {
-                currentSource = source
                 _danmakuDownloadState.value = DanmakuDownloadState.Idle
-                _activeDanmakuSourceId.value = null
             }
         }
     }
@@ -425,11 +550,6 @@ class PlayerViewModel @Inject constructor(
     fun setDanmakuSearchKeyword(keyword: String) {
         if (keyword == _danmakuSearchKeyword.value) return
         _danmakuSearchKeyword.value = keyword
-        // 关键词变化后，旧关键词的结果全部失效
-        danmakuResultCache.clear()
-        _danmakuSourceResultCounts.value = emptyMap()
-        _activeDanmakuSourceId.value = null
-        _danmakuDownloadState.value = DanmakuDownloadState.Idle
     }
 
     /**
@@ -479,7 +599,10 @@ class PlayerViewModel @Inject constructor(
         _activeDanmakuSourceId.value = null
         lastAnimeInfo = null
         lastSearchResults = null
+        cachedSearchKeyword = ""
+        danmakuSearchJob?.cancel()
         danmakuResultCache.clear()
+        danmakuSearchResultCache.clear()
         _danmakuSourceResultCounts.value = emptyMap()
     }
 
@@ -710,8 +833,10 @@ class PlayerViewModel @Inject constructor(
                         val searchState = DanmakuDownloadState.SearchResult(p.searchResults, p.source)
                         currentSource = p.source
                         _danmakuSearchKeyword.value = p.searchKeyword
+                        cachedSearchKeyword = p.searchKeyword.trim()
                         lastSearchResults = searchState
                         lastAnimeInfo = null
+                        danmakuSearchResultCache[p.source.id] = searchState
                         danmakuResultCache[p.source.id] = searchState
                         _danmakuSourceResultCounts.update { it + (p.source.id to p.searchResults.size) }
                         _activeDanmakuSourceId.value = p.source.id
@@ -730,6 +855,7 @@ class PlayerViewModel @Inject constructor(
                         // 同步搜索面板状态：点开弹幕搜索按钮直接看到本次自动匹配的源和结果
                         currentSource = m.source
                         _danmakuSearchKeyword.value = m.searchKeyword
+                        cachedSearchKeyword = m.searchKeyword.trim()
                         val searchList = m.searchResults.ifEmpty { listOf(m.anime) }
                         val searchState = DanmakuDownloadState.SearchResult(searchList, m.source)
                         val animeState = DanmakuDownloadState.AnimeSelected(
@@ -740,6 +866,7 @@ class PlayerViewModel @Inject constructor(
                         )
                         lastSearchResults = searchState
                         lastAnimeInfo = animeState
+                        danmakuSearchResultCache[m.source.id] = searchState
                         danmakuResultCache[m.source.id] = animeState
                         _danmakuSourceResultCounts.update { it + (m.source.id to searchList.size) }
                         _activeDanmakuSourceId.value = m.source.id

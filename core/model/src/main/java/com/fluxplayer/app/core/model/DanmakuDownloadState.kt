@@ -21,6 +21,7 @@ sealed interface DanmakuDownloadState {
 
     data class Downloading(
         val source: DanmakuSource? = null,
+        val animeTitle: String? = null,
     ) : DanmakuDownloadState
 
     data class Ready(
@@ -30,5 +31,10 @@ sealed interface DanmakuDownloadState {
     data class Error(
         val message: String,
         val source: DanmakuSource? = null,
+        val animeTitle: String? = null,
+        val failedEpisode: EpisodeInfo? = null,
+        val failedAnime: AnimeMatch? = null,
+        val failedKeyword: String? = null,
+        val canNavigateBack: Boolean = false,
     ) : DanmakuDownloadState
 }

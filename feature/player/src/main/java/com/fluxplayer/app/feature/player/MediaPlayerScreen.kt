@@ -1119,6 +1119,7 @@ fun MediaPlayerScreen(
                 onSelectAnime = { viewModel.selectAnime(context, it) },
                 onSelectEpisode = { viewModel.selectEpisode(context, it) },
                 onResetSearch = { viewModel.resetDanmakuSearch() },
+                onRetry = { viewModel.retryDanmakuAction(context) },
                 onNavigateBack = { viewModel.navigateDanmakuBack() },
                 onFileSelected = { file ->
                     onDanmakuLocalFileSelected?.invoke(Uri.fromFile(file))

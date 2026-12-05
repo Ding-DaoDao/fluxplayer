@@ -6,6 +6,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.provider.Settings
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -31,6 +32,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -141,6 +143,7 @@ fun DanmakuSearchSheet(
     onSelectEpisode: (EpisodeInfo) -> Unit,
     onDismiss: () -> Unit,
     onResetSearch: () -> Unit = onDismiss,
+    onRetry: () -> Unit = onResetSearch,
     onNavigateBack: () -> Unit = onResetSearch,
     onFileSelected: (File) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -206,15 +209,25 @@ fun DanmakuSearchSheet(
             Column(modifier = Modifier.fillMaxSize()) {
                 when (currentViewMode) {
                     DanmakuSearchViewMode.SEARCH -> {
-                        // ── 标题栏（合并/自适应：剧集页显示返回箭头 + 动漫名） ──
+                        // ── 标题栏（合并/自适应：剧集页、下载中/错误页保留动漫名，可返回上级时显示返回箭头） ──
                         val animeSelected = downloadState as? DanmakuDownloadState.AnimeSelected
+                        val errorState = downloadState as? DanmakuDownloadState.Error
+                        val downloadingState = downloadState as? DanmakuDownloadState.Downloading
+                        val showBackButton = animeSelected != null || errorState?.canNavigateBack == true
+                        val headerTitle = animeSelected?.anime?.title
+                            ?: downloadingState?.animeTitle
+                            ?: errorState?.animeTitle
+                            ?: "弹幕搜索"
+                        val effectiveActiveSourceId = activeSourceId
+                            ?: sources.firstOrNull { it.enabled }?.id
+                            ?: sources.firstOrNull()?.id
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (animeSelected != null) {
+                            if (showBackButton) {
                                 FluxIconButton(
                                     onClick = onNavigateBack,
                                     modifier = Modifier.size(28.dp),
@@ -234,7 +247,7 @@ fun DanmakuSearchSheet(
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Text(
-                                    text = animeSelected?.anime?.title ?: "弹幕搜索",
+                                    text = headerTitle,
                                     color = TextPrimaryColor,
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.Bold,
@@ -255,67 +268,107 @@ fun DanmakuSearchSheet(
                             }
                         }
 
-                        // ── 搜索框（紧凑型） ──
-                        Box(
+                        // ── 搜索框（紧凑型：左侧清空按钮 + 右侧搜索按钮，按当前选中源搜索） ──
+                        var keywordFieldValue by remember {
+                            mutableStateOf(TextFieldValue(currentKeyword, TextRange(currentKeyword.length)))
+                        }
+                        LaunchedEffect(currentKeyword) {
+                            if (keywordFieldValue.text != currentKeyword) {
+                                keywordFieldValue = TextFieldValue(currentKeyword, TextRange(currentKeyword.length))
+                            }
+                        }
+                        val triggerSearch = {
+                            val targetSource = sources.firstOrNull { it.id == effectiveActiveSourceId }
+                                ?: sources.firstOrNull { it.enabled }
+                                ?: sources.firstOrNull()
+                            val kw = keywordFieldValue.text.trim()
+                            if (kw.isNotEmpty() && targetSource != null) {
+                                onSearch(targetSource, kw)
+                            }
+                        }
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
                                 .height(40.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(SurfaceVariantColor),
-                            contentAlignment = Alignment.CenterStart,
+                                .background(SurfaceVariantColor)
+                                .padding(horizontal = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_search),
-                                contentDescription = null,
-                                tint = TextSecondaryColor,
-                                modifier = Modifier
-                                    .padding(start = 12.dp)
-                                    .size(16.dp),
-                            )
-                            if (currentKeyword.isEmpty()) {
-                                Text(
-                                    "搜索动漫...",
-                                    color = TextSecondaryColor.copy(alpha = 0.5f),
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(start = 36.dp),
-                                )
-                            }
-                            var keywordFieldValue by remember {
-                                mutableStateOf(TextFieldValue(currentKeyword, TextRange(currentKeyword.length)))
-                            }
-                            LaunchedEffect(currentKeyword) {
-                                if (keywordFieldValue.text != currentKeyword) {
-                                    keywordFieldValue = TextFieldValue(currentKeyword, TextRange(currentKeyword.length))
+                            if (keywordFieldValue.text.isNotEmpty()) {
+                                FluxIconButton(
+                                    onClick = {
+                                        keywordFieldValue = TextFieldValue("")
+                                        onKeywordChange("")
+                                    },
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_close),
+                                        contentDescription = "清空搜索框",
+                                        tint = TextSecondaryColor,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            } else {
+                                Box(
+                                    modifier = Modifier.size(28.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = null,
+                                        tint = TextSecondaryColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
                                 }
                             }
-                            BasicTextField(
-                                value = keywordFieldValue,
-                                onValueChange = { newValue ->
-                                    val changed = keywordFieldValue.text != newValue.text
-                                    keywordFieldValue = newValue
-                                    if (changed) onKeywordChange(newValue.text)
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 36.dp, end = 10.dp),
-                                textStyle = TextStyle(color = TextPrimaryColor, fontSize = 13.sp),
-                                singleLine = true,
-                                cursorBrush = SolidColor(AccentColor),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Text,
-                                    imeAction = ImeAction.Search,
-                                ),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        val firstSource = sources.firstOrNull { it.enabled } ?: sources.firstOrNull()
-                                        val kw = keywordFieldValue.text
-                                        if (kw.isNotBlank() && firstSource != null) {
-                                            onSearch(firstSource, kw)
-                                        }
+                            Spacer(Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart,
+                            ) {
+                                if (keywordFieldValue.text.isEmpty()) {
+                                    Text(
+                                        "搜索动漫...",
+                                        color = TextSecondaryColor.copy(alpha = 0.5f),
+                                        fontSize = 13.sp,
+                                    )
+                                }
+                                BasicTextField(
+                                    value = keywordFieldValue,
+                                    onValueChange = { newValue ->
+                                        val changed = keywordFieldValue.text != newValue.text
+                                        keywordFieldValue = newValue
+                                        if (changed) onKeywordChange(newValue.text)
                                     },
-                                ),
-                            )
+                                    modifier = Modifier.fillMaxWidth(),
+                                    textStyle = TextStyle(color = TextPrimaryColor, fontSize = 13.sp),
+                                    singleLine = true,
+                                    cursorBrush = SolidColor(AccentColor),
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = KeyboardType.Text,
+                                        imeAction = ImeAction.Search,
+                                    ),
+                                    keyboardActions = KeyboardActions(
+                                        onSearch = { triggerSearch() },
+                                    ),
+                                )
+                            }
+                            if (keywordFieldValue.text.isNotBlank()) {
+                                FluxIconButton(
+                                    onClick = triggerSearch,
+                                    modifier = Modifier.size(28.dp),
+                                ) {
+                                    Icon(
+                                        painter = painterResource(R.drawable.ic_search),
+                                        contentDescription = "搜索",
+                                        tint = AccentColor,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                }
+                            }
                         }
 
                         // ── 本地文件入口 ──
@@ -349,7 +402,7 @@ fun DanmakuSearchSheet(
                         // ── 弹幕源标签栏（支持长按拖动永久调整顺序，全程可见） ──
                         ReorderableSourceTabRow(
                             sources = sources,
-                            activeSourceId = activeSourceId,
+                            activeSourceId = effectiveActiveSourceId,
                             sourceResultCounts = sourceResultCounts,
                             onSelectSource = onSelectSource,
                             onReorderSources = onReorderSources,
@@ -437,7 +490,8 @@ fun DanmakuSearchSheet(
                                 is DanmakuDownloadState.Ready -> {}
                                 is DanmakuDownloadState.Error -> ErrorStep(
                                     message = state.message,
-                                    onRetry = onResetSearch,
+                                    onRetry = onRetry,
+                                    onNavigateBack = if (state.canNavigateBack) onNavigateBack else null,
                                 )
                             }
                         }
@@ -939,19 +993,38 @@ private fun SourceTab(
     resultCount: Int,
     modifier: Modifier = Modifier,
 ) {
+    val shape = RoundedCornerShape(8.dp)
     Row(
         modifier = modifier
             .graphicsLayer { alpha = if (source.enabled || active) 1f else 0.55f }
-            .clip(RoundedCornerShape(6.dp))
-            .background(if (active) AccentColor else AccentDimColor)
+            .clip(shape)
+            .background(if (active) AccentColor else SurfaceVariantColor)
+            .border(
+                width = if (active) 1.5.dp else 1.dp,
+                color = if (active) {
+                    MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.35f)
+                } else {
+                    DividerColor.copy(alpha = 0.5f)
+                },
+                shape = shape,
+            )
             .padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (active) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onPrimary),
+            )
+            Spacer(Modifier.width(5.dp))
+        }
         Text(
             text = source.name,
             fontSize = 11.sp,
             fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-            color = if (active) MaterialTheme.colorScheme.onPrimary else AccentColor,
+            color = if (active) MaterialTheme.colorScheme.onPrimary else TextPrimaryColor.copy(alpha = 0.85f),
             maxLines = 1,
         )
         if (resultCount > 0) {
@@ -959,13 +1032,20 @@ private fun SourceTab(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .background(if (active) AccentDimColor else AccentColor)
+                    .background(
+                        if (active) {
+                            MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.22f)
+                        } else {
+                            AccentColor.copy(alpha = 0.18f)
+                        },
+                    )
                     .padding(horizontal = 5.dp, vertical = 1.dp),
             ) {
                 Text(
                     text = resultCount.toString(),
                     fontSize = 9.sp,
-                    color = if (active) AccentColor else MaterialTheme.colorScheme.onPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (active) MaterialTheme.colorScheme.onPrimary else AccentColor,
                 )
             }
         }
@@ -992,24 +1072,49 @@ private fun DownloadingStep() {
 }
 
 @Composable
-private fun ErrorStep(message: String, onRetry: () -> Unit) {
+private fun ErrorStep(
+    message: String,
+    onRetry: () -> Unit,
+    onNavigateBack: (() -> Unit)? = null,
+) {
     Box(
         modifier = Modifier
             .fillMaxSize(),
         contentAlignment = Alignment.Center,
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 16.dp),
+        ) {
             Text("加载失败", color = ErrorColor, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Spacer(Modifier.height(4.dp))
-            Text(message, color = TextSecondaryColor, fontSize = 12.sp)
-            Spacer(Modifier.height(8.dp))
-            Button(
-                onClick = onRetry,
-                colors = ButtonDefaults.buttonColors(containerColor = AccentColor),
-                shape = RoundedCornerShape(8.dp),
-                contentPadding = ButtonDefaults.TextButtonContentPadding,
+            Text(
+                text = message,
+                color = TextSecondaryColor,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("重试", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp)
+                Button(
+                    onClick = onRetry,
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentColor),
+                    shape = RoundedCornerShape(8.dp),
+                    contentPadding = ButtonDefaults.TextButtonContentPadding,
+                ) {
+                    Text("重试", color = MaterialTheme.colorScheme.onPrimary, fontSize = 12.sp)
+                }
+                if (onNavigateBack != null) {
+                    TextButton(
+                        onClick = onNavigateBack,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text("返回上级", color = TextSecondaryColor, fontSize = 12.sp)
+                    }
+                }
             }
         }
     }
