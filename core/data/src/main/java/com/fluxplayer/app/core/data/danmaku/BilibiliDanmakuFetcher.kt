@@ -131,16 +131,13 @@ class BilibiliDanmakuFetcher(
 
     private fun fetchDanmakuProtobuf(cid: String): InputStream? {
         return try {
-            val xmlBuilder = StringBuilder()
-            xmlBuilder.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<i>\n")
-
+            val lines = mutableListOf<String>()
             val headers = mapOf(
                 "User-Agent" to PC_UA,
-                "Referer" to "https://www.bilibili.com/"
+                "Referer" to "https://www.bilibili.com/",
             )
 
-            var hasData = false
-            for (segment in 1..10) {
+            for (segment in 1..20) {
                 val segUrl = "https://api.bilibili.com/x/v2/dm/web/seg.so?oid=$cid&type=1&segment_index=$segment"
                 val segRequest = Request.Builder()
                     .url(segUrl)
@@ -162,32 +159,21 @@ class BilibiliDanmakuFetcher(
                 val entries = parseDanmakuProtobuf(segBytes)
                 if (entries.isEmpty()) break
 
-                hasData = true
                 for (dm in entries) {
-                    xmlBuilder.append("  <d p=\"")
-                        .append(dm.progress / 1000.0f)
-                        .append(",")
-                        .append(dm.mode)
-                        .append(",")
-                        .append(dm.fontsize)
-                        .append(",")
-                        .append(dm.color)
-                        .append(",0,0,0,0")
-                        .append("\">")
-                        .append(escapeXml(dm.content))
-                        .append("</d>\n")
+                    val safeText = DanmakuXmlHelper.sanitizeAndEscapeXml(dm.content)
+                    if (safeText.isEmpty()) continue
+                    val safeColor = DanmakuXmlHelper.normalizeColor(dm.color)
+                    lines.add("  <d p=\"${dm.progress / 1000.0f},${dm.mode},${dm.fontsize},$safeColor,0,0,0,0\">$safeText</d>")
                 }
             }
 
-            if (!hasData) {
+            if (lines.isEmpty()) {
                 Log.w(TAG, "Protobuf API returned no data for cid=$cid")
                 return null
             }
 
-            xmlBuilder.append("</i>")
-            val xmlBytes = xmlBuilder.toString().toByteArray(Charsets.UTF_8)
-            Log.d(TAG, "Protobuf API returned ${xmlBytes.size} bytes (XML) for cid=$cid")
-            ByteArrayInputStream(xmlBytes)
+            Log.d(TAG, "Protobuf API collected ${lines.size} items for cid=$cid")
+            DanmakuXmlHelper.buildCappedXmlStream(lines)
         } catch (e: Exception) {
             Log.e(TAG, "fetchDanmakuProtobuf failed for cid=$cid", e)
             null

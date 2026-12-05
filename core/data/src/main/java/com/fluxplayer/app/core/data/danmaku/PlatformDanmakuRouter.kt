@@ -37,6 +37,8 @@ class PlatformDanmakuRouter(
             MgtvDanmakuFetcher(),
             YoukuDanmakuFetcher(),
             QiyiDanmakuFetcher(),
+            RrspDanmakuFetcher(),
+            HxqDanmakuFetcher(),
         )
     }
 }

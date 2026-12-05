@@ -5,8 +5,11 @@ import android.net.Uri
 import android.util.Log
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.io.PushbackInputStream
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 private const val TAG = "DanmakuParser"
 
@@ -35,6 +38,9 @@ object DanmakuParser {
     /** 默认弹幕持续时长（毫秒），约 3.8 秒横穿屏幕 */
     const val DEFAULT_DURATION_MS = 3800L
 
+    /** 单集弹幕最大解析条数，超出时自动等间隔均匀抽稀，防止超大弹幕包导致内存飙升 */
+    const val MAX_DANMAKU_COUNT = 30_000
+
     /**
      * 从 content URI 加载并解析弹幕文件。
      * 自动检测文件格式（XML / JSON），路由到对应解析器。
@@ -51,9 +57,25 @@ object DanmakuParser {
         }
     }
 
-    /** 根据实际内容识别格式，兼容不含扩展名的 content URI 和 UTF-8 BOM。 */
+    /** 若流头部为 GZIP 魔数（0x1F 0x8B）则自动透明解压，否则原样返回。 */
+    internal fun unwrapGzipIfNeeded(inputStream: InputStream): InputStream {
+        val rawStream = PushbackInputStream(inputStream.buffered(), 4)
+        val b0 = rawStream.read()
+        val b1 = rawStream.read()
+        if (b1 >= 0) rawStream.unread(b1)
+        if (b0 >= 0) rawStream.unread(b0)
+        return if (b0 == 0x1F && b1 == 0x8B) {
+            GZIPInputStream(rawStream)
+        } else {
+            rawStream
+        }
+    }
+
+    /** 根据实际内容识别格式，自动透明解压 GZIP 缓存，兼容不含扩展名的 content URI 和 UTF-8 BOM。 */
     fun parseStream(inputStream: InputStream): List<Danmaku> {
-        val stream = PushbackInputStream(inputStream.buffered(), 3)
+        val effectiveStream = unwrapGzipIfNeeded(inputStream)
+
+        val stream = PushbackInputStream(effectiveStream.buffered(), 3)
         var first = stream.read()
         if (first == 0xEF) {
             val second = stream.read()
@@ -65,19 +87,41 @@ object DanmakuParser {
             first = stream.read()
         }
         if (first >= 0) stream.unread(first)
-        return when (first) {
+        val parsed = when (first) {
             '{'.code, '['.code -> DanmakuJsonParser.parse(stream)
-            '<'.code -> parseBilibiliXml(stream)
+            '<'.code -> parseBilibiliXmlInternal(stream)
             else -> error("无法识别弹幕文件格式")
         }
+        return thinIfOversized(parsed)
+    }
+
+    /** 超过 [MAX_DANMAKU_COUNT] 条时按等间隔步长均匀抽稀，保持全片时间轴分布不变。 */
+    internal fun thinIfOversized(list: List<Danmaku>, cap: Int = MAX_DANMAKU_COUNT): List<Danmaku> {
+        if (list.size <= cap || cap <= 0) return list
+        val stride = kotlin.math.ceil(list.size.toDouble() / cap.toDouble()).toInt().coerceAtLeast(2)
+        val thinned = ArrayList<Danmaku>(list.size / stride + 1)
+        var i = 0
+        while (i < list.size) {
+            thinned.add(list[i])
+            i += stride
+        }
+        Log.d(TAG, "Auto-thinned danmaku from ${list.size} to ${thinned.size} (stride=$stride)")
+        return thinned
     }
 
     /**
-     * 解析 Bilibili XML 弹幕流。
+     * 解析 Bilibili XML 弹幕流（自动兼容 GZIP 压缩缓存，内置流式动态步长降采样，解析超大文件时内存峰值不超过 2×[MAX_DANMAKU_COUNT]）。
      * 返回按 [Danmaku.timeMs] 升序排列的列表。
      */
-    fun parseBilibiliXml(inputStream: InputStream): List<Danmaku> {
+    fun parseBilibiliXml(inputStream: InputStream, maxKeep: Int = MAX_DANMAKU_COUNT): List<Danmaku> {
+        return parseBilibiliXmlInternal(unwrapGzipIfNeeded(inputStream), maxKeep)
+    }
+
+    private fun parseBilibiliXmlInternal(inputStream: InputStream, maxKeep: Int = MAX_DANMAKU_COUNT): List<Danmaku> {
         val danmakus = mutableListOf<Danmaku>()
+        val compactThreshold = if (maxKeep > 0) maxKeep * 2 else Int.MAX_VALUE
+        var stride = 1
+        var seenCount = 0
 
         try {
             val factory = XmlPullParserFactory.newInstance()
@@ -92,7 +136,13 @@ object DanmakuParser {
                         eventType = parser.next()
                         continue
                     }
+                    val keepThis = (seenCount % stride) == 0
+                    seenCount++
                     val text = parser.nextText().trim()
+                    if (!keepThis) {
+                        eventType = parser.next()
+                        continue
+                    }
 
                     val parts = pAttr.split(",")
                     if (parts.size >= 4) {
@@ -115,13 +165,28 @@ object DanmakuParser {
                                     },
                                     fontSize = fontSize,
                                     color = color,
-                                    index = danmakus.size,
+                                    index = seenCount - 1,
                                 ),
                             )
 
+                            // 达到内存阈值时原地折半抽稀并加倍采样步长，限制瞬时内存占用
+                            if (danmakus.size >= compactThreshold) {
+                                var writeIdx = 0
+                                var readIdx = 0
+                                while (readIdx < danmakus.size) {
+                                    danmakus[writeIdx++] = danmakus[readIdx]
+                                    readIdx += 2
+                                }
+                                danmakus.subList(writeIdx, danmakus.size).clear()
+                                stride *= 2
+                            }
+
                             if (danmakus.size <= 3 || danmakus.size % 5000 == 0) {
-                                Log.d(TAG, "  #${danmakus.size}: t=${timeMs}ms mode=$mode " +
-                                        "size=$fontSize text=${text.take(20)}")
+                                Log.d(
+                                    TAG,
+                                    "  #${danmakus.size}: t=${timeMs}ms mode=$mode " +
+                                        "size=$fontSize text=${text.take(20)}",
+                                )
                             }
                         } catch (_: NumberFormatException) {
                             // 跳过格式错误的条目
@@ -136,7 +201,7 @@ object DanmakuParser {
 
         // 按时间排序
         danmakus.sortBy { it.timeMs }
-        Log.d(TAG, "Parsed ${danmakus.size} danmaku items, sorted by time")
+        Log.d(TAG, "Parsed ${danmakus.size} danmaku items (seen=$seenCount, stride=$stride), sorted by time")
         return danmakus
     }
 
@@ -160,11 +225,19 @@ object DanmakuParser {
                 append("</d>\n")
             }
 
-            val existing = runCatching {
-                context.contentResolver.openInputStream(uri)?.use {
-                    it.bufferedReader(Charsets.UTF_8).readText()
-                }
-            }.getOrNull().orEmpty()
+            val rawBytes = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }.getOrNull()
+            val isGzip = rawBytes != null && rawBytes.size >= 2 &&
+                (rawBytes[0].toInt() and 0xFF) == 0x1F &&
+                (rawBytes[1].toInt() and 0xFF) == 0x8B
+            val existing = when {
+                rawBytes == null -> ""
+                isGzip -> runCatching {
+                    GZIPInputStream(ByteArrayInputStream(rawBytes)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }.getOrNull().orEmpty()
+                else -> rawBytes.toString(Charsets.UTF_8)
+            }
             val updated = if (existing.isBlank()) {
                 "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<i>\n$line</i>\n"
             } else {
@@ -186,7 +259,12 @@ object DanmakuParser {
                 }
             }
             context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
-                out.write(updated.toByteArray(Charsets.UTF_8))
+                val utf8 = updated.toByteArray(Charsets.UTF_8)
+                if (isGzip) {
+                    GZIPOutputStream(out).use { it.write(utf8) }
+                } else {
+                    out.write(utf8)
+                }
             }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to append danmaku to file", e)

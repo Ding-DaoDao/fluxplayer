@@ -6,6 +6,9 @@ import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -76,23 +79,60 @@ class TencentDanmakuFetcher(
         return null
     }
 
-    private fun fetchDanmakuByVid(vid: String, referer: String): InputStream? {
-        val segmentNames = fetchSegmentNames(vid) ?: return null
-        if (segmentNames.isEmpty()) {
-            Log.w(TAG, "fetchDanmakuByVid: no segments for vid=$vid")
+    private suspend fun fetchDanmakuByVid(vid: String, referer: String): InputStream? {
+        var resolvedVid = vid
+        var segmentNames = fetchSegmentNames(resolvedVid)
+        if (segmentNames == null) {
+            // 电影/聚合链接传入的可能是 cid 而非 vid，尝试反查真实 vid
+            val realVid = resolveVidFromCid(vid)
+            if (realVid != null && realVid != vid) {
+                Log.d(TAG, "fetchDanmakuByVid: resolved cid=$vid -> realVid=$realVid")
+                resolvedVid = realVid
+                segmentNames = fetchSegmentNames(resolvedVid)
+            }
+        }
+        if (segmentNames.isNullOrEmpty()) {
+            Log.w(TAG, "fetchDanmakuByVid: no segments for vid=$resolvedVid")
             return null
         }
         Log.d(TAG, "fetchDanmakuByVid: ${segmentNames.size} segments, first=${segmentNames.first()}")
 
-        val sb = StringBuilder()
-        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-        sb.append("<i>\n")
-        for (xmlLine in fetchSegments(vid, segmentNames, referer)) {
-            sb.append(xmlLine).append("\n")
-        }
-        sb.append("</i>\n")
+        val lines = fetchSegmentsConcurrent(resolvedVid, segmentNames, referer)
+        return DanmakuXmlHelper.buildCappedXmlStream(lines)
+    }
 
-        return ByteArrayInputStream(sb.toString().toByteArray(Charsets.UTF_8))
+    private fun resolveVidFromCid(cid: String): String? {
+        return try {
+            val url = "https://pbaccess.video.qq.com/trpc.videosearch.search_cgi.http/load_playsource_list_info" +
+                "?pageNum=0&id=$cid&dataType=2&pageContext=need_async%3Dtrue&scene=2&platform=2" +
+                "&appId=10718&site=qq&vappid=34382579&vsecret=e496b057758aeb04b3a2d623c952a1c47e04ffb0a01e19cf" +
+                "&g_tk=&g_vstk=&g_actk="
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", PC_UA)
+                .header("Referer", "https://v.qq.com/")
+                .get()
+                .build()
+            val body = client.newCall(request).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            } ?: return null
+            JSONObject(body)
+                .optJSONObject("data")
+                ?.optJSONObject("normalList")
+                ?.optJSONArray("itemList")
+                ?.optJSONObject(0)
+                ?.optJSONObject("videoInfo")
+                ?.optJSONArray("firstBlockSites")
+                ?.optJSONObject(0)
+                ?.optJSONArray("episodeInfoList")
+                ?.optJSONObject(0)
+                ?.optString("id", "")
+                ?.takeIf { it.isNotBlank() }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun fetchSegmentNames(vid: String): List<String>? {
@@ -160,39 +200,52 @@ class TencentDanmakuFetcher(
         }
     }
 
-    private fun fetchSegments(vid: String, names: List<String>, referer: String): List<String> {
+    private suspend fun fetchSegmentsConcurrent(vid: String, names: List<String>, referer: String): List<String> {
         val results = mutableListOf<String>()
-        for (name in names) {
-            try {
-                val url = "https://dm.video.qq.com/barrage/segment/$vid/$name"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", PC_UA)
-                    .header("Referer", referer)
-                    .get()
-                    .build()
-
-                val body = client.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) response.body?.string() else null
-                }
-                if (body != null && body.isNotBlank() && body != "null") {
-                    val json = JSONObject(body)
-                    val barrageList = json.optJSONArray("barrage_list")
-                    if (barrageList != null) {
-                        for (i in 0 until barrageList.length()) {
-                            val item = barrageList.optJSONObject(i) ?: continue
-                            val line = formatBarrageItem(item)
-                            if (line != null) results.add(line)
-                        }
+        for (batch in names.chunked(CONCURRENT_SEGMENT_BATCH)) {
+            val batchLines = coroutineScope {
+                batch.map { name ->
+                    async(Dispatchers.IO) {
+                        fetchSingleSegment(vid, name, referer)
                     }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.w(TAG, "fetchSegment $name failed", e)
+                }.awaitAll()
+            }
+            for (segLines in batchLines) {
+                results.addAll(segLines)
             }
         }
         return results
+    }
+
+    private fun fetchSingleSegment(vid: String, name: String, referer: String): List<String> {
+        return try {
+            val url = "https://dm.video.qq.com/barrage/segment/$vid/$name"
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", PC_UA)
+                .header("Referer", referer)
+                .get()
+                .build()
+
+            val body = client.newCall(request).execute().use { response ->
+                if (response.isSuccessful) response.body?.string() else null
+            } ?: return emptyList()
+            if (body.isBlank() || body == "null") return emptyList()
+
+            val json = JSONObject(body)
+            val barrageList = json.optJSONArray("barrage_list") ?: return emptyList()
+            val lines = ArrayList<String>(barrageList.length())
+            for (i in 0 until barrageList.length()) {
+                val item = barrageList.optJSONObject(i) ?: continue
+                formatBarrageItem(item)?.let(lines::add)
+            }
+            lines
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "fetchSegment $name failed", e)
+            emptyList()
+        }
     }
 
     private fun formatBarrageItem(item: JSONObject): String? {
@@ -200,13 +253,13 @@ class TencentDanmakuFetcher(
         if (timeOffset < 0) return null
 
         val timepoint = timeOffset / 1000.0
-        val content = item.optString("content", "")
-        if (content.isBlank() || containsInvalidChars(content)) return null
+        val safeText = DanmakuXmlHelper.sanitizeAndEscapeXml(item.optString("content", ""))
+        if (safeText.isEmpty()) return null
 
         val contentStyle = item.optString("content_style", "")
-        val color = parseColor(contentStyle)
+        val color = DanmakuXmlHelper.normalizeColor(parseColor(contentStyle))
 
-        return "  <d p=\"$timepoint,1,25,$color,0\">${escapeXml(content)}</d>"
+        return "  <d p=\"$timepoint,1,25,$color,0\">$safeText</d>"
     }
 
     private fun parseColor(contentStyle: String): Int {
@@ -680,7 +733,8 @@ class TencentDanmakuFetcher(
     }
 
     companion object {
-        private const val MAX_SEGMENTS = 100
+        private const val MAX_SEGMENTS = 400
+        private const val CONCURRENT_SEGMENT_BATCH = 12
         private const val PC_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         private const val TAG = "TencentDanmakuFetcher"
     }

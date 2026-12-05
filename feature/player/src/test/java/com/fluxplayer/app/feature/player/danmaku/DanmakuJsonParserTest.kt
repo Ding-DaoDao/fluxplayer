@@ -65,4 +65,42 @@ class DanmakuJsonParserTest {
         }.isFailure
         assertTrue(failed)
     }
+
+    @Test
+    fun parseStreamTransparentlyDecompressesGzip() {
+        val json = """[{"time":2.5,"text":"gzip-danmaku","color":16777215}]"""
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bos).use { it.write(json.toByteArray(Charsets.UTF_8)) }
+
+        val result = DanmakuParser.parseStream(ByteArrayInputStream(bos.toByteArray()))
+        assertEquals(1, result.size)
+        assertEquals("gzip-danmaku", result[0].text)
+        assertEquals(2500L, result[0].timeMs)
+    }
+
+    @Test
+    fun unwrapGzipIfNeededHandlesBothGzipAndPlainXml() {
+        val xml = """<?xml version="1.0" encoding="UTF-8"?><i><d p="12.5,1,25,16777215,0,0,0,0">gzip-xml</d></i>"""
+        val bos = java.io.ByteArrayOutputStream()
+        java.util.zip.GZIPOutputStream(bos).use { it.write(xml.toByteArray(Charsets.UTF_8)) }
+
+        val unwrappedGzip = DanmakuParser.unwrapGzipIfNeeded(ByteArrayInputStream(bos.toByteArray()))
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        assertEquals(xml, unwrappedGzip)
+
+        val unwrappedPlain = DanmakuParser.unwrapGzipIfNeeded(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
+            .bufferedReader(Charsets.UTF_8)
+            .use { it.readText() }
+        assertEquals(xml, unwrappedPlain)
+    }
+
+    @Test
+    fun thinIfOversizedCapsAndPreservesTimelineCoverage() {
+        val list = List(50_000) { idx -> Danmaku(timeMs = idx * 10L, text = "dm-$idx") }
+        val thinned = DanmakuParser.thinIfOversized(list, cap = 30_000)
+        assertEquals(25_000, thinned.size)
+        assertEquals("dm-0", thinned.first().text)
+        assertEquals("dm-49998", thinned.last().text)
+    }
 }

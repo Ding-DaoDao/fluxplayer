@@ -1053,8 +1053,12 @@ class PlayerViewModel @Inject constructor(
                 ?: error(context.getString(R.string.danmaku_error_download_failed))
             val file = java.io.File(requireNotNull(uri.path))
             check(file.exists()) { context.getString(R.string.danmaku_error_cache_missing) }
-            val list = file.inputStream().use { DanmakuParser.parseBilibiliXml(it) }
-            check(list.isNotEmpty()) { context.getString(R.string.danmaku_error_parse_failed) }
+            val list = file.inputStream().use { DanmakuParser.parseStream(it) }
+            if (list.isEmpty()) {
+                // 清理空或损坏缓存，避免重试时再次命中坏文件
+                runCatching { file.delete() }
+                error(context.getString(R.string.danmaku_error_parse_failed))
+            }
             uri to list
         }
 

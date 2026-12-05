@@ -68,6 +68,8 @@ data class PlayerPreferences(
         DanmakuSource.MGTV,
         DanmakuSource.YOUKU,
         DanmakuSource.QIYI,
+        DanmakuSource.RRSP,
+        DanmakuSource.HXQ,
     ),
     // 本地弹幕路径
     val localDanmakuPath: String = "/storage/emulated/0/Video",

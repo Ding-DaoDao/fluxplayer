@@ -7,8 +7,12 @@ import com.fluxplayer.app.core.model.AnimeMatch
 import com.fluxplayer.app.core.model.EpisodeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -436,7 +440,7 @@ class YoukuDanmakuFetcher(
         return try {
             val pathSegments = url.split("/")
             val lastSeg = pathSegments.lastOrNull() ?: return null
-            val videoId = lastSeg.removeSuffix(".html").removePrefix("id_")
+            val videoId = lastSeg.substringBefore("?").removeSuffix(".html").removePrefix("id_")
             if (videoId.isBlank()) {
                 Log.w(TAG, "cannot extract videoId from $url")
                 return null
@@ -467,90 +471,26 @@ class YoukuDanmakuFetcher(
             Log.d(TAG, "fetchDanmaku: maxMat=$maxMat")
 
             val cookies = "_m_h5_tk=${tkEnc["_m_h5_tk"]};_m_h5_tk_enc=${tkEnc["_m_h5_tk_enc"]};"
-            val xmlBuilder = StringBuilder()
-            xmlBuilder.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<i>\n")
+            val tk = tkEnc["_m_h5_tk"] ?: ""
+            val tkPart = if (tk.length > 32) tk.substring(0, 32) else tk
+            val lines = mutableListOf<String>()
 
-            var hasData = false
-
-            for (mat in 0 until maxMat) {
-                try {
-                    val now = System.currentTimeMillis()
-                    val msg = JSONObject().apply {
-                        put("ctime", now)
-                        put("ctype", 10004)
-                        put("cver", "v1.0")
-                        put("guid", cna)
-                        put("mat", mat)
-                        put("mcount", 1)
-                        put("pid", 0)
-                        put("sver", "3.1.0")
-                        put("type", 1)
-                        put("vid", videoId)
-                    }
-                    val msgStr = msg.toString()
-                    val msgB64 = Base64.encodeToString(msgStr.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-                    msg.put("msg", msgB64)
-                    msg.put("sign", ykMsgSign(msgB64))
-                    val dataStr = msg.toString()
-
-                    val t = System.currentTimeMillis().toString()
-                    val tk = tkEnc["_m_h5_tk"] ?: ""
-                    val tkPart = if (tk.length > 32) tk.substring(0, 32) else tk
-                    val sign = ykTSign(tkPart, t, APP_KEY, dataStr)
-
-                    Log.d(TAG, "fetchDanmaku: mat=$mat t=$t sign=${sign.take(8)}...")
-
-                    val apiUrl = "https://acs.youku.com/h5/mopen.youku.danmu.list/1.0/?jsv=2.5.6&appKey=24679788&t=$t&sign=$sign&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&timeout=20000&jsonpIncPrefix=utility"
-                    val req = Request.Builder()
-                        .url(apiUrl)
-                        .header("User-Agent", PC_UA)
-                        .header("Referer", "https://v.youku.com")
-                        .header("Cookie", cookies)
-                        .header("Content-Type", "application/x-www-form-urlencoded")
-                        .post(("data=$dataStr").toRequestBody(null))
-                        .build()
-
-                    val respBody = client.newCall(req).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.string() else null
-                    }
-                    if (respBody != null) {
-                        val resultJson = JSONObject(respBody)
-                        val dataObj = resultJson.optJSONObject("data")
-                        if (dataObj != null) {
-                            val danmuInfo = dataObj.optString("result", "")
-                            if (danmuInfo != null) {
-                                val danmuResult = JSONObject(danmuInfo)
-                                if (danmuResult.optString("code", "") != "-1") {
-                                    val danmuData = JSONObject(danmuResult.optString("data", "{}"))
-                                    val danmuArray = danmuData.optJSONArray("result")
-                                    if (danmuArray != null) {
-                                        for (i in 0 until danmuArray.length()) {
-                                            val dm = danmuArray.optJSONObject(i) ?: continue
-                                            val line = formatYoukuBarrage(dm)
-                                            if (line != null) {
-                                                xmlBuilder.append(line)
-                                                hasData = true
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+            // 每批 8 分钟并发拉取，大幅缩短优酷弹幕下载耗时
+            for (batch in (0 until maxMat).chunked(8)) {
+                val batchResults = coroutineScope {
+                    batch.map { mat ->
+                        async(Dispatchers.IO) {
+                            fetchYoukuMat(videoId, cna, cookies, tkPart, mat)
                         }
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
+                    }.awaitAll()
+                }
+                for (matLines in batchResults) {
+                    lines.addAll(matLines)
                 }
             }
 
-            xmlBuilder.append("</i>")
-            Log.d(TAG, "fetchDanmaku: hasData=$hasData")
-            if (!hasData) {
-                Log.w(TAG, "no danmaku data")
-                return null
-            }
-
-            ByteArrayInputStream(xmlBuilder.toString().toByteArray(Charsets.UTF_8))
+            Log.d(TAG, "fetchDanmaku: collected ${lines.size} lines")
+            DanmakuXmlHelper.buildCappedXmlStream(lines)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -559,33 +499,100 @@ class YoukuDanmakuFetcher(
         }
     }
 
+    private fun fetchYoukuMat(
+        videoId: String,
+        cna: String,
+        cookies: String,
+        tkPart: String,
+        mat: Int,
+    ): List<String> {
+        return try {
+            val now = System.currentTimeMillis()
+            val msg = JSONObject().apply {
+                put("ctime", now)
+                put("ctype", 10004)
+                put("cver", "v1.0")
+                put("guid", cna)
+                put("mat", mat)
+                put("mcount", 1)
+                put("pid", 0)
+                put("sver", "3.1.0")
+                put("type", 1)
+                put("vid", videoId)
+            }
+            val msgStr = msg.toString()
+            val msgB64 = Base64.encodeToString(msgStr.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+            msg.put("msg", msgB64)
+            msg.put("sign", ykMsgSign(msgB64))
+            val dataStr = msg.toString()
+
+            val t = System.currentTimeMillis().toString()
+            val sign = ykTSign(tkPart, t, APP_KEY, dataStr)
+
+            val apiUrl = "https://acs.youku.com/h5/mopen.youku.danmu.list/1.0/?jsv=2.5.6&appKey=24679788&t=$t&sign=$sign&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&timeout=20000&jsonpIncPrefix=utility"
+            val formBody = FormBody.Builder()
+                .add("data", dataStr)
+                .build()
+            val req = Request.Builder()
+                .url(apiUrl)
+                .header("User-Agent", PC_UA)
+                .header("Referer", "https://v.youku.com")
+                .header("Cookie", cookies)
+                .post(formBody)
+                .build()
+
+            val respBody = client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) resp.body?.string() else null
+            } ?: return emptyList()
+
+            val dataObj = JSONObject(respBody).optJSONObject("data") ?: return emptyList()
+            val danmuInfo = dataObj.optString("result", "")
+            if (danmuInfo.isBlank()) return emptyList()
+            val danmuResult = JSONObject(danmuInfo)
+            if (danmuResult.optString("code", "") == "-1") return emptyList()
+            val danmuData = danmuResult.optJSONObject("data") ?: return emptyList()
+            val danmuArray = danmuData.optJSONArray("result") ?: return emptyList()
+
+            val result = ArrayList<String>(danmuArray.length())
+            for (i in 0 until danmuArray.length()) {
+                val dm = danmuArray.optJSONObject(i) ?: continue
+                formatYoukuBarrage(dm)?.let(result::add)
+            }
+            result
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun formatYoukuBarrage(item: JSONObject): String? {
         val playat = item.optLong("playat", -1L)
         if (playat < 0) return null
 
         val timepoint = playat / 1000.0
-        val content = item.optString("content", "")
-        if (content.isBlank() || containsInvalidChars(content)) return null
+        val safeText = DanmakuXmlHelper.sanitizeAndEscapeXml(item.optString("content", ""))
+        if (safeText.isEmpty()) return null
 
-        var color = 0xFFFFFF
+        var color = DanmakuXmlHelper.DEFAULT_WHITE_COLOR
         try {
             val propertisStr = item.optString("propertis", "{}")
             val propertis = JSONObject(propertisStr)
             if (!propertis.isNull("color")) {
                 val rawColor = propertis.opt("color")
                 if (rawColor is Number) {
-                    color = rawColor.toInt()
+                    color = DanmakuXmlHelper.normalizeColor(rawColor.toInt())
                 } else if (rawColor is String) {
                     val match = Regex("""(\d+)""").find(rawColor)
                     if (match != null) {
-                        color = match.groupValues[1].toInt()
+                        color = DanmakuXmlHelper.normalizeColor(match.groupValues[1].toInt())
                     }
                 }
             }
         } catch (_: Exception) {
         }
 
-        return "  <d p=\"$timepoint,1,25,$color,0\">${escapeXml(content)}</d>\n"
+        return "  <d p=\"$timepoint,1,25,$color,0\">$safeText</d>"
     }
 
     private fun getCna(): String {
@@ -612,32 +619,35 @@ class YoukuDanmakuFetcher(
     }
 
     private fun getTkEnc(): Map<String, String>? {
-        return try {
-            val req = Request.Builder()
-                .url("https://acs.youku.com/h5/mtop.com.youku.aplatform.weakget/1.0/?jsv=2.5.1&appKey=24679788")
-                .header("Content-Type", "application/json")
-                .header("User-Agent", PC_UA)
-                .get()
-                .build()
-            client.newCall(req).execute().use { resp ->
-                val result = mutableMapOf<String, String>()
-                for (cookie in resp.headers("Set-Cookie")) {
-                    val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
-                    when {
-                        trimmed.startsWith("_m_h5_tk=") ->
-                            result["_m_h5_tk"] = trimmed.removePrefix("_m_h5_tk=")
-                        trimmed.startsWith("_m_h5_tk_enc=") ->
-                            result["_m_h5_tk_enc"] = trimmed.removePrefix("_m_h5_tk_enc=")
+        repeat(3) {
+            try {
+                val req = Request.Builder()
+                    .url("https://acs.youku.com/h5/mtop.com.youku.aplatform.weakget/1.0/?jsv=2.5.1&appKey=24679788")
+                    .header("Content-Type", "application/json")
+                    .header("User-Agent", PC_UA)
+                    .get()
+                    .build()
+                client.newCall(req).execute().use { resp ->
+                    val result = mutableMapOf<String, String>()
+                    for (cookie in resp.headers("Set-Cookie")) {
+                        val trimmed = cookie.split(";").firstOrNull()?.trim() ?: ""
+                        when {
+                            trimmed.startsWith("_m_h5_tk=") ->
+                                result["_m_h5_tk"] = trimmed.removePrefix("_m_h5_tk=")
+                            trimmed.startsWith("_m_h5_tk_enc=") ->
+                                result["_m_h5_tk_enc"] = trimmed.removePrefix("_m_h5_tk_enc=")
+                        }
+                    }
+                    if (result.containsKey("_m_h5_tk") && result.containsKey("_m_h5_tk_enc")) {
+                        return result
                     }
                 }
-                if (!result.containsKey("_m_h5_tk") || !result.containsKey("_m_h5_tk_enc")) null
-                else result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            null
         }
+        return null
     }
 
     private fun getVideoDuration(videoId: String): Long {
@@ -649,12 +659,17 @@ class YoukuDanmakuFetcher(
                 .get()
                 .build()
             client.newCall(req).execute().use { resp ->
-                if (resp.isSuccessful) {
-                    val body = resp.body?.string()
-                    if (body != null) {
-                        JSONObject(body).optLong("duration", 0L)
-                    } else 0L
-                } else 0L
+                if (!resp.isSuccessful) return 0L
+                val body = resp.body?.string() ?: return 0L
+                val json = JSONObject(body)
+                // 优酷接口返回的 duration 常为浮点字符串（如 "2705.50"），optLong 会直接返回 0
+                val rawDouble = json.optDouble("duration", Double.NaN)
+                val parsed = if (rawDouble.isFinite() && rawDouble > 0.0) {
+                    rawDouble
+                } else {
+                    json.optString("duration", "").trim().toDoubleOrNull() ?: 0.0
+                }
+                kotlin.math.ceil(parsed).toLong().coerceAtLeast(0L)
             }
         } catch (e: CancellationException) {
             throw e

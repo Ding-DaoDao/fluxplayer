@@ -533,10 +533,7 @@ class QiyiDanmakuFetcher(
 
         val pageCount = if (duration > 0) maxOf(1, (duration / 300.0).roundToInt()) else 1
 
-        val xmlBuilder = StringBuilder()
-        xmlBuilder.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<i>\n")
-
-        // 并发下载所有分页弹幕（参考海阔视界 batchExecute 多线程模式）
+        // 并发下载所有分页弹幕（单片失败自动重试 3 次，避免偶发 5 分钟分片丢失）
         val pageResults = coroutineScope {
             (1..pageCount).map { page ->
                 async(Dispatchers.IO) {
@@ -545,79 +542,73 @@ class QiyiDanmakuFetcher(
             }.awaitAll()
         }
 
-        var hasData = false
-        for (pageXml in pageResults) {
-            if (pageXml != null) {
-                xmlBuilder.append(pageXml)
-                hasData = true
-            }
+        val lines = mutableListOf<String>()
+        for (pageLines in pageResults) {
+            lines.addAll(pageLines)
         }
-
-        xmlBuilder.append("</i>")
-        if (!hasData) return null
-
-        val bytes = xmlBuilder.toString().toByteArray(Charsets.UTF_8)
-        return ByteArrayInputStream(bytes)
+        return DanmakuXmlHelper.buildCappedXmlStream(lines)
     }
 
     /**
-     * 下载单个分页的弹幕数据并格式化为 XML 片段。
+     * 下载单个分页的弹幕数据并格式化为 XML 片段（最多重试 3 次）。
      * 每个分页覆盖约 5 分钟时长（300 秒）。
      */
-    private fun fetchDanmakuPage(
+    private suspend fun fetchDanmakuPage(
         referer: String,
         tvid: String,
         prefix1: String,
         prefix2: String,
         params: String,
-        page: Int
-    ): String? {
-        return try {
-            val segUrl = "https://cmts.iqiyi.com/bullet/$prefix1/$prefix2/${tvid}_300_$page.z?$params"
-            val segReq = Request.Builder()
-                .url(segUrl)
-                .header("User-Agent", PC_UA)
-                .header("Referer", referer)
-                .get()
-                .build()
-            val segBytes = client.newCall(segReq).execute().use { segResp ->
-                if (!segResp.isSuccessful) return null
-                segResp.body?.bytes() ?: return null
-            }
-            if (segBytes.isEmpty()) return null
-
-            val decompressed = zlibDecompress(segBytes) ?: return null
-            val contents = extractXmlTags(decompressed, "content")
-            val showTimes = extractXmlTags(decompressed, "showTime")
-            val colors = extractXmlTags(decompressed, "color")
-
-            val pageBuilder = StringBuilder()
-            for (j in contents.indices) {
-                val dmContent = contents.getOrNull(j) ?: continue
-                if (dmContent.isBlank()) continue
-                if (containsInvalidChars(dmContent)) continue
-
-                val showTime = showTimes.getOrNull(j)
-                val timepoint = showTime?.toDoubleOrNull() ?: 0.0
-
-                val hexColor = colors.getOrNull(j) ?: "FFFFFF"
-                val color = try {
-                    hexColor.toInt(16)
-                } catch (e: Exception) {
-                    16777215
+        page: Int,
+    ): List<String> {
+        val segUrl = "https://cmts.iqiyi.com/bullet/$prefix1/$prefix2/${tvid}_300_$page.z?$params"
+        var decompressed: String? = null
+        repeat(3) { attempt ->
+            try {
+                val segReq = Request.Builder()
+                    .url(segUrl)
+                    .header("User-Agent", PC_UA)
+                    .header("Referer", referer)
+                    .get()
+                    .build()
+                val segBytes = client.newCall(segReq).execute().use { segResp ->
+                    if (!segResp.isSuccessful) return@use null
+                    segResp.body?.bytes()
                 }
-
-                pageBuilder.append("  <d p=\"$timepoint,1,25,$color,0\">")
-                pageBuilder.append(escapeXml(dmContent))
-                pageBuilder.append("</d>\n")
+                if (segBytes != null && segBytes.size >= 2) {
+                    decompressed = zlibDecompress(segBytes)
+                    if (decompressed != null) return@repeat
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "fetchDanmakuPage page=$page attempt=${attempt + 1} failed: ${e.message}")
             }
-
-            if (pageBuilder.isEmpty()) null else pageBuilder.toString()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            null
+            if (attempt < 2) {
+                kotlinx.coroutines.delay(500L * (attempt + 1))
+            }
         }
+        val xml = decompressed ?: return emptyList()
+        val contents = extractXmlTags(xml, "content")
+        val showTimes = extractXmlTags(xml, "showTime")
+        val colors = extractXmlTags(xml, "color")
+
+        val pageLines = ArrayList<String>(contents.size)
+        for (j in contents.indices) {
+            val dmContent = DanmakuXmlHelper.sanitizeAndEscapeXml(contents.getOrNull(j) ?: continue)
+            if (dmContent.isEmpty()) continue
+
+            val showTime = showTimes.getOrNull(j)
+            val timepoint = showTime?.toDoubleOrNull() ?: 0.0
+
+            val hexColor = colors.getOrNull(j) ?: "FFFFFF"
+            val color = DanmakuXmlHelper.normalizeColor(
+                hexColor.toIntOrNull(16) ?: DanmakuXmlHelper.DEFAULT_WHITE_COLOR,
+            )
+
+            pageLines.add("  <d p=\"$timepoint,1,25,$color,0\">$dmContent</d>")
+        }
+        return pageLines
     }
 
     private fun extractJsonField(html: String, fieldName: String, nextField: String): Any? {

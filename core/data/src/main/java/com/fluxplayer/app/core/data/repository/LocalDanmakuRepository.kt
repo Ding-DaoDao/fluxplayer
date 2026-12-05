@@ -104,9 +104,9 @@ class LocalDanmakuRepository @Inject constructor(
      * 优先使用 EpisodeInfo.url（API 返回的链接），否则根据 sourceId 推断。
      */
     private fun buildPlatformEpisodeUrl(source: DanmakuSource, episode: EpisodeInfo): String {
-        // 优先用 API 返回的完整 URL
+        // 优先用 API 返回的完整 URL（含 http://、https:// 以及 rrsp://、hxq:// 等自定义协议）
         val apiUrl = episode.url
-        if (!apiUrl.isNullOrBlank() && (apiUrl.startsWith("http://") || apiUrl.startsWith("https://"))) {
+        if (!apiUrl.isNullOrBlank() && apiUrl.contains("://")) {
             return apiUrl
         }
 

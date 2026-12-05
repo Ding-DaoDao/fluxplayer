@@ -10,6 +10,7 @@ import com.fluxplayer.app.core.model.DanmakuSource
 import com.fluxplayer.app.core.model.EpisodeInfo
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -39,6 +40,11 @@ class DanmakuApiClient(
 
     companion object {
         private const val TAG = "DanmakuApiClient"
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        private const val FALLBACK_DD_APP_ID = "ddplayandroidv3"
+        private const val FALLBACK_DD_APP_SECRET = "pDa60YtGYCGKBpw28KfMe5iFiZuooF6V"
+        private const val MAX_ATTEMPTS = 3
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         private val DEFAULT_CLIENT = SharedHttpClient.newBuilder()
@@ -123,17 +129,8 @@ class DanmakuApiClient(
         return try {
             val apiPath = "/api/v2/search/anime"
             val url = buildUrl(source, apiPath, mapOf("keyword" to keyword))
-            val request = buildRequest(source, apiPath, url).get().build()
-            client.newCall(request).execute().use { response ->
-
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "searchAnime HTTP ${response.code} for keyword=$keyword")
-                    return emptyList()
-                }
-
-                val body = response.body?.string() ?: return emptyList()
-                parseSearchResult(body)
-            }
+            val body = executeGetWithRetry(source, apiPath, url)?.body ?: return emptyList()
+            parseSearchResult(body)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -158,17 +155,8 @@ class DanmakuApiClient(
         return try {
             val apiPath = "/api/v2/bangumi/$animeId"
             val url = buildUrl(source, apiPath)
-            val request = buildRequest(source, apiPath, url).get().build()
-            client.newCall(request).execute().use { response ->
-
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "getEpisodes HTTP ${response.code} for animeId=$animeId")
-                    return emptyList()
-                }
-
-                val body = response.body?.string() ?: return emptyList()
-                parseEpisodes(body, animeId)
-            }
+            val body = executeGetWithRetry(source, apiPath, url)?.body ?: return emptyList()
+            parseEpisodes(body, animeId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -192,38 +180,31 @@ class DanmakuApiClient(
     private suspend fun downloadDanmakuImpl(source: DanmakuSource, episodeId: Int): InputStream? {
         return try {
             val apiPath = "/api/v2/comment/$episodeId"
-            val url = buildUrl(source, apiPath, mapOf("withRelated" to "true"))
-            val request = buildRequest(source, apiPath, url).get().build()
-            client.newCall(request).execute().use { response ->
+            val relatedUrl = buildUrl(source, apiPath, mapOf("withRelated" to "true", "chConvert" to "1"))
+            // 优先拉取含第三方关联源的弹幕；若关联源导致超时/5xx，自动降级为仅拉主库弹幕
+            val fetched = executeGetWithRetry(source, apiPath, relatedUrl)
+                ?: executeGetWithRetry(
+                    source,
+                    apiPath,
+                    buildUrl(source, apiPath, mapOf("withRelated" to "false", "chConvert" to "1")),
+                )
+                ?: return null
 
-                if (!response.isSuccessful) {
-                    Log.w(TAG, "downloadDanmaku HTTP ${response.code} for episodeId=$episodeId")
-                    return null
-                }
+            val contentType = fetched.contentType
+            val bodyStr = fetched.body
+            Log.d(TAG, "downloadDanmaku: episodeId=$episodeId contentType=$contentType len=${bodyStr.length}")
 
-                // 检查 Content-Type：XML 直接返回流；JSON 需先解析再转 XML
-                val contentType = response.header("Content-Type", "") ?: ""
-                Log.d(TAG, "downloadDanmaku: episodeId=$episodeId contentType=$contentType")
-
-                return if (contentType.contains("xml", ignoreCase = true) ||
-                    contentType.contains("text", ignoreCase = true)
-                ) {
-                    val body = response.body?.string()
-                    Log.d(TAG, "XML response body[:500]: ${body?.take(500)}")
-                    body?.byteInputStream(Charsets.UTF_8)
-                } else {
-                    // JSON 响应 — 尝试将其转为 Bilibili XML 格式
-                    val bodyStr = response.body?.string()
-                    Log.d(TAG, "JSON response body[:500]: ${bodyStr?.take(500)}")
-                    if (bodyStr != null && bodyStr.trimStart().startsWith("{")) {
-                        val xmlText = convertJsonToXml(bodyStr)
-                        Log.d(TAG, "Converted XML[:500]:\n${xmlText.take(500)}")
-                        xmlText.byteInputStream(Charsets.UTF_8)
-                    } else {
-                        // 已经是 XML 文本
-                        bodyStr?.byteInputStream(Charsets.UTF_8)
-                    }
-                }
+            if (contentType.contains("xml", ignoreCase = true) ||
+                (contentType.contains("text", ignoreCase = true) && !bodyStr.trimStart().startsWith("{"))
+            ) {
+                if (bodyStr.isBlank()) null else bodyStr.byteInputStream(Charsets.UTF_8)
+            } else if (bodyStr.trimStart().startsWith("{")) {
+                val xmlText = convertJsonToXml(bodyStr) ?: return null
+                xmlText.byteInputStream(Charsets.UTF_8)
+            } else if (bodyStr.isNotBlank()) {
+                bodyStr.byteInputStream(Charsets.UTF_8)
+            } else {
+                null
             }
         } catch (e: CancellationException) {
             throw e
@@ -231,6 +212,55 @@ class DanmakuApiClient(
             Log.e(TAG, "downloadDanmaku failed for episodeId=$episodeId", e)
             null
         }
+    }
+
+    private data class HttpTextResponse(
+        val contentType: String,
+        val body: String,
+    )
+
+    /**
+     * 带退避重试与鉴权兜底的 GET 请求：
+     * - 网络抖动 / 429 / 5xx 自动重试（最多 3 次）
+     * - 内置弹弹Play 源遇到 401/403（如设备时钟偏差导致签名失效）时自动切换至 AppSecret 鉴权兜底
+     */
+    private suspend fun executeGetWithRetry(
+        source: DanmakuSource,
+        apiPath: String,
+        url: String,
+    ): HttpTextResponse? {
+        var useFallbackAuth = false
+        for (attempt in 0 until MAX_ATTEMPTS) {
+            try {
+                val request = buildRequest(source, apiPath, url, useFallbackAuth).get().build()
+                client.newCall(request).execute().use { response ->
+                    val code = response.code
+                    if (response.isSuccessful) {
+                        val body = response.body?.string() ?: return null
+                        return HttpTextResponse(
+                            contentType = response.header("Content-Type", "") ?: "",
+                            body = body,
+                        )
+                    }
+                    Log.w(TAG, "GET $apiPath HTTP $code (attempt=${attempt + 1}, fallbackAuth=$useFallbackAuth)")
+                    if ((code == 401 || code == 403) && source.id == DanmakuSource.DANDANPLAY.id && !useFallbackAuth) {
+                        useFallbackAuth = true
+                        continue
+                    }
+                    if (code != 429 && code < 500) {
+                        return null
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "GET $apiPath failed (attempt=${attempt + 1}): ${e.message}")
+            }
+            if (attempt + 1 < MAX_ATTEMPTS) {
+                delay(350L * (attempt + 1))
+            }
+        }
+        return null
     }
 
     // ── 内部方法 ──────────────────────────────────────────
@@ -247,10 +277,17 @@ class DanmakuApiClient(
         source: DanmakuSource,
         apiPath: String,
         url: String,
+        useFallbackSecretAuth: Boolean = false,
     ): Request.Builder {
-        val builder = Request.Builder().url(url)
+        val builder = Request.Builder()
+            .url(url)
+            .header("User-Agent", USER_AGENT)
+            .header("Accept", "application/json")
 
-        if (source.appId.isNotBlank() && source.token.isNotBlank()) {
+        if (useFallbackSecretAuth && source.id == DanmakuSource.DANDANPLAY.id) {
+            builder.addHeader("X-AppId", FALLBACK_DD_APP_ID)
+            builder.addHeader("X-AppSecret", FALLBACK_DD_APP_SECRET)
+        } else if (source.appId.isNotBlank() && source.token.isNotBlank()) {
             val timestamp = System.currentTimeMillis() / 1000
             val signature = generateSignature(
                 source.appId,
@@ -410,7 +447,7 @@ class DanmakuApiClient(
      *
      * 部分自建 API 可能返回 JSON 格式如 {"comments": [...], "danmaku": [...]}
      */
-    private fun convertJsonToXml(jsonStr: String): String {
+    private fun convertJsonToXml(jsonStr: String): String? {
         val root = JSONObject(jsonStr)
         Log.d(TAG, "convertJsonToXml: root keys=${root.names()?.toString()}")
 
@@ -434,16 +471,23 @@ class DanmakuApiClient(
             }
 
         Log.d(TAG, "convertJsonToXml: commentsArray=${commentsArray?.length()} items")
+        if (commentsArray == null || commentsArray.length() == 0) {
+            return null
+        }
 
         return buildString {
             appendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
             appendLine("<i>")
-            if (commentsArray != null) {
-                for (i in 0 until commentsArray.length()) {
-                    val item = commentsArray.optJSONObject(i) ?: continue
-                    val line = formatCommentAsXml(item, root.optString("timeUnit", root.optString("time_unit", "")))
-                    appendLine(line)
+            val total = commentsArray.length()
+            val stride = DanmakuXmlHelper.computeStride(total)
+            val unit = root.optString("timeUnit", root.optString("time_unit", ""))
+            var i = 0
+            while (i < total) {
+                val item = commentsArray.optJSONObject(i)
+                if (item != null) {
+                    appendLine(formatCommentAsXml(item, unit))
                 }
+                i += stride
             }
             appendLine("</i>")
         }
@@ -476,9 +520,10 @@ class DanmakuApiClient(
             ?: item.optInt("size", -1).takeIf { it > 0 }
             ?: packed?.fontSize?.toInt()
             ?: 25
-        val color = DanmakuJsonMetadata.colorFrom(item, "color", "c", "colour")
+        val rawColor = DanmakuJsonMetadata.colorFrom(item, "color", "c", "colour")
             ?: packed?.color
-            ?: 0xFFFFFF
+            ?: DanmakuXmlHelper.DEFAULT_WHITE_COLOR
+        val color = DanmakuXmlHelper.normalizeColor(rawColor)
         val text = item.optString("text", "")
             .ifEmpty { item.optString("content", "") }
             .ifEmpty { item.optString("m", "") }
@@ -497,7 +542,7 @@ class DanmakuApiClient(
             append(',')
             append(color)
             append(",0,0,0,0\">")
-            append(escapeXml(text))
+            append(DanmakuXmlHelper.sanitizeAndEscapeXml(text))
             append("</d>")
         }
     }

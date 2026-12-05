@@ -79,26 +79,44 @@ data class DanmakuSource(
             enabled = false,
         )
 
+        /** 人人视频弹幕平台源（美剧/英剧） */
+        val RRSP = DanmakuSource(
+            id = "platform:rrsp",
+            name = "人人弹幕",
+            baseUrl = "",
+            type = DanmakuSourceType.PLATFORM,
+            enabled = false,
+        )
+
+        /** 韩小圈弹幕平台源（韩剧/韩综） */
+        val HXQ = DanmakuSource(
+            id = "platform:hxq",
+            name = "韩小圈弹幕",
+            baseUrl = "",
+            type = DanmakuSourceType.PLATFORM,
+            enabled = false,
+        )
+
         /** 所有平台源列表 */
-        val PLATFORM_SOURCES = listOf(BILIBILI, TENCENT, MGTV, YOUKU, QIYI)
+        val PLATFORM_SOURCES = listOf(BILIBILI, TENCENT, MGTV, YOUKU, QIYI, RRSP, HXQ)
 
         /** 判断是否为平台源 */
         fun isPlatformSource(source: DanmakuSource): Boolean {
             return source.type == DanmakuSourceType.PLATFORM
         }
 
-        /** 过滤掉已删除/废弃的弹幕源，并注入内置源的凭证 */
+        /** 过滤并补全内置平台源，同时注入内置源最新凭证 */
         fun filterValid(sources: List<DanmakuSource>): List<DanmakuSource> {
-            val removedIds = setOf("platform:rrsp")
-            return sources
-                .filter { it.id !in removedIds }
-                .map { s ->
-                    if (s.id == DANDANPLAY.id) {
-                        s.copy(appId = DANDANPLAY.appId, token = DANDANPLAY.token)
-                    } else {
-                        s
-                    }
+            val normalized = sources.map { s ->
+                if (s.id == DANDANPLAY.id) {
+                    s.copy(appId = DANDANPLAY.appId, token = DANDANPLAY.token)
+                } else {
+                    s
                 }
+            }
+            val existingIds = normalized.mapTo(HashSet()) { it.id }
+            val missingBuiltIn = PLATFORM_SOURCES.filter { it.id !in existingIds }
+            return normalized + missingBuiltIn
         }
     }
 }
