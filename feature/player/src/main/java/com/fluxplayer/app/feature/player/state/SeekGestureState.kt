@@ -55,15 +55,17 @@ class SeekGestureState(
     private var seekStartX = 0f
 
     fun onSeek(value: Long) {
+        if (player.duration == C.TIME_UNSET) return
         if (!isSeeking) {
             isSeeking = true
             seekStartPosition = player.currentPosition
             player.setIsScrubbingModeEnabled(true)
         }
 
-        seekAmount = (value - seekStartPosition!!).coerceIn(
-            minimumValue = 0 - seekStartPosition!!,
-            maximumValue = player.duration - seekStartPosition!!,
+        val startPos = seekStartPosition ?: player.currentPosition
+        seekAmount = (value - startPos).coerceIn(
+            minimumValue = 0 - startPos,
+            maximumValue = player.duration - startPos,
         )
 
         if (value > player.currentPosition) {

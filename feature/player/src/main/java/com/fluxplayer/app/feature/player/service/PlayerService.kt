@@ -17,6 +17,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.Player.DISCONTINUITY_REASON_AUTO_TRANSITION
 import androidx.media3.common.Player.DISCONTINUITY_REASON_REMOVE
 import androidx.media3.common.Player.DISCONTINUITY_REASON_SEEK
+import androidx.media3.common.Timeline
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
@@ -138,6 +139,10 @@ class PlayerService : MediaSessionService() {
     /** 媒体项元数据增强助手 */
     private lateinit var mediaItemEnricher: MediaItemEnricher
 
+    /** 下一集预加载助手 */
+    private lateinit var nextEpisodePreloader: NextEpisodePreloader
+
+    @Volatile
     private var loadedPlayerPreferences = PlayerPreferences()
     private val playerPreferences: PlayerPreferences
         get() = loadedPlayerPreferences
@@ -208,6 +213,7 @@ class PlayerService : MediaSessionService() {
             super.onMediaItemTransition(mediaItem, reason)
             mediaSession?.setMediaButtonPreferences(notificationButtons())
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
+            nextEpisodePreloader.cancel()
             isMediaItemReady = false
             // 听书章节始终自动连播；视频会话按"自动连播"偏好（此处运行在主线程）
             // MediaSession 暴露的是 Player 接口，pauseAtEndOfMediaItems 是 ExoPlayer 专属属性
@@ -383,8 +389,19 @@ class PlayerService : MediaSessionService() {
             )
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) {
+            super.onTimelineChanged(timeline, reason)
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                mediaSession?.player?.let { nextEpisodePreloader.onPlaylistChanged(it) }
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             super.onPlaybackStateChanged(playbackState)
+
+            if (playbackState == Player.STATE_IDLE) {
+                nextEpisodePreloader.cancel()
+            }
 
             if (isAudioSession && playbackState == Player.STATE_ENDED) {
                 AudioSleepTimer.cancel()
@@ -400,10 +417,10 @@ class PlayerService : MediaSessionService() {
             }
 
             if (playbackState == Player.STATE_READY) {
-                mediaSession?.player?.let {
+                mediaSession?.player?.let { player ->
                     serviceScope.launch {
                         mediaRepository.updateMediumLastPlayedTime(
-                            uri = it.currentMediaItem?.mediaId ?: return@launch,
+                            uri = player.currentMediaItem?.mediaId ?: return@launch,
                             lastPlayedTime = System.currentTimeMillis(),
                         )
                     }
@@ -434,16 +451,13 @@ class PlayerService : MediaSessionService() {
             }
 
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
-                if (mediaSession?.player?.repeatMode != Player.REPEAT_MODE_OFF) {
+                if (mediaSession?.player?.repeatMode == Player.REPEAT_MODE_ONE) {
                     mediaSession?.player?.seekTo(0)
                     mediaSession?.player?.play()
-                    return
                 }
-                mediaSession?.run {
-                    player.clearMediaItems()
-                    player.stop()
-                }
-                stopSelf()
+                // autoplay == false（含 REPEAT_MODE_OFF / REPEAT_MODE_ALL）时停留在当前集末尾，
+                // 不清空播放列表、不停止服务，方便用户重播或手动切换下一集。
+                return
             }
         }
 
@@ -451,11 +465,20 @@ class PlayerService : MediaSessionService() {
             super.onRenderedFirstFrame()
             val player = mediaSession?.player ?: return
             val currentMediaItem = player.currentMediaItem ?: return
+            val duration = player.duration
+            val index = player.currentMediaItemIndex
             // Update the media metadata duration so that it will be used later in position discontinuity handling
-            player.replaceMediaItem(
-                player.currentMediaItemIndex,
-                currentMediaItem.copy(durationMs = player.duration.coerceAtLeast(0)),
-            )
+            if (
+                duration > 0L &&
+                duration != C.TIME_UNSET &&
+                index in 0 until player.mediaItemCount &&
+                currentMediaItem.mediaMetadata.durationMs != duration
+            ) {
+                player.replaceMediaItem(
+                    index,
+                    currentMediaItem.copy(durationMs = duration),
+                )
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -808,6 +831,7 @@ class PlayerService : MediaSessionService() {
                     if (stopMediaItem != null) {
                         persistence.recordHistory(stopMediaItem, stopPosition)
                     }
+                    nextEpisodePreloader.cancel()
                     mediaSession?.run {
                         player.clearMediaItems()
                         player.stop()
@@ -871,6 +895,14 @@ class PlayerService : MediaSessionService() {
                 it.updateCacheSettings(playerPreferences.playbackCacheMaxSize.bytes)
             }
         }
+
+        nextEpisodePreloader = NextEpisodePreloader(
+            scope = serviceScope,
+            cloudUriResolver = cloudUriResolver,
+            cacheKeyRegistry = cacheKeyRegistry,
+            mediaSourceFactory = mediaSourceFactory,
+            isPlaybackCacheEnabled = { playerPreferences.playbackCacheEnabled },
+        )
 
         val player = createExoPlayer(playerPreferences.decoderPriority)
         configurePlayer(player)
@@ -984,9 +1016,24 @@ class PlayerService : MediaSessionService() {
                             maxSize.bytes,
                         )
                     } else {
+                        nextEpisodePreloader.cancel()
                         mediaSourceFactory.disableCache()
                     }
                 }
+        }
+
+        // 下一集预加载：仅在视频播放中轮询，暂停/停止/销毁时自动取消
+        serviceScope.launch {
+            isPlayingFlow.collectLatest { playing ->
+                if (!playing) return@collectLatest
+                while (true) {
+                    val currentPlayer = mediaSession?.player
+                    if (currentPlayer != null && !isAudioSession) {
+                        nextEpisodePreloader.onProgressTick(currentPlayer)
+                    }
+                    delay(NextEpisodePreloader.TICK_INTERVAL_MS)
+                }
+            }
         }
 
         // 睡眠定时（按分钟）倒计时与听书周期任务：仅在播放中或定时激活时运行，暂停且无定时挂起不空转。
@@ -1155,6 +1202,14 @@ class PlayerService : MediaSessionService() {
         }
 
         artworkLoadJob?.cancel()
+        mediaSourceFactory.disableCache()
+        if (::nextEpisodePreloader.isInitialized) {
+            kotlinx.coroutines.runBlocking {
+                kotlinx.coroutines.withTimeoutOrNull(300L) {
+                    nextEpisodePreloader.cancelAndJoin()
+                }
+            }
+        }
         updateVolumeBoost(false, 0)
         mediaSession?.run {
             player.clearMediaItems()
@@ -1331,6 +1386,9 @@ class PlayerService : MediaSessionService() {
             val session = mediaSession ?: return@launch
             if (session.player !== currentPlayer) return@launch
             updateVolumeBoost(false, 0)
+            if (::nextEpisodePreloader.isInitialized) {
+                nextEpisodePreloader.cancel()
+            }
             currentPlayer.removeListener(playbackStateListener)
             currentPlayer.stop()
 

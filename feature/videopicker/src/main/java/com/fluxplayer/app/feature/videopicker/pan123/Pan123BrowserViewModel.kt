@@ -3,6 +3,7 @@ package com.fluxplayer.app.feature.videopicker.pan123
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
+import com.fluxplayer.app.feature.videopicker.DownloadNotificationHelper
 import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import android.app.Application
 import android.content.ClipboardManager
@@ -790,6 +791,7 @@ class Pan123BrowserViewModel @Inject constructor(
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
             cloudDownloadRepository.downloadCloudSelection(
+                appContext = getApplication(),
                 features = features,
                 files = files,
                 headers = { url -> downloadClient.buildDownloadHeaders(url) },
@@ -805,9 +807,11 @@ class Pan123BrowserViewModel @Inject constructor(
         val res = _uiState.value.items.getOrNull(index) ?: return
 
         val fileItem = cachedFileItems.find { it.fileId == res.path } ?: return
+        val appContext = getApplication<Application>()
         val downloadOwner = com.fluxplayer.app.core.common.CloudAccountIdentity.active("pan123")
         val downloadClient = apiClient
         downloadJob?.cancel()
+        val notificationId = DownloadNotificationHelper.nextNotificationId()
         downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("pan123" to downloadOwner))) {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {
@@ -820,6 +824,7 @@ class Pan123BrowserViewModel @Inject constructor(
                     fileItem.downloadUrl.isNotBlank() ->
                         fileItem.downloadUrl
                     else -> {
+                        DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, "下载地址为空")
                         downloadContext.ensureActive()
                         notifier.error("获取下载链接失败: 下载地址为空")
                         return@launch
@@ -828,6 +833,13 @@ class Pan123BrowserViewModel @Inject constructor(
 
                 downloadContext.ensureActive()
                 _downloadProgress.value = DownloadProgressData(fileName = res.name, progress = 0f)
+                DownloadNotificationHelper.showProgress(
+                    context = appContext,
+                    notificationId = notificationId,
+                    fileName = res.name,
+                    downloadedBytes = 0L,
+                    totalBytes = 0L,
+                )
 
                 // 解析最终CDN下载地址并构建正确的下载Headers
                 // JS流程: HEAD跟随重定向 → 提取ref参数 → AES解密 → 得到Referer
@@ -845,6 +857,13 @@ class Pan123BrowserViewModel @Inject constructor(
                             fileName = event.fileName, progress = event.progress,
                             downloadedBytes = event.downloadedBytes, totalBytes = event.totalBytes,
                         )
+                        DownloadNotificationHelper.showProgress(
+                            context = appContext,
+                            notificationId = notificationId,
+                            fileName = event.fileName,
+                            downloadedBytes = event.downloadedBytes,
+                            totalBytes = event.totalBytes,
+                        )
                     },
                 )
                 downloadContext.ensureActive()
@@ -853,11 +872,19 @@ class Pan123BrowserViewModel @Inject constructor(
                     downloadedBytes = completed.size, totalBytes = completed.size,
                     completedFilePath = completed.filePath,
                 )
+                DownloadNotificationHelper.showCompleted(
+                    context = appContext,
+                    notificationId = notificationId,
+                    filePath = completed.filePath,
+                    fileName = completed.fileName,
+                )
                 downloadContext.ensureActive()
                 notifier.success("下载完成: ${completed.fileName}")
             } catch (e: kotlinx.coroutines.CancellationException) {
+                DownloadNotificationHelper.cancel(appContext, notificationId)
                 throw e
             } catch (e: Exception) {
+                DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, e.message)
                 downloadContext.ensureActive()
                 notifier.error("下载失败: ${e.message}")
                 downloadContext.ensureActive()

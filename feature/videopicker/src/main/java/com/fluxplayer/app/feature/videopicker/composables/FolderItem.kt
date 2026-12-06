@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -42,6 +43,7 @@ import com.fluxplayer.app.core.ui.R
 import com.fluxplayer.app.core.ui.components.NextSegmentedListItem
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.core.ui.theme.NextPlayerTheme
+import com.fluxplayer.app.core.ui.theme.mediaCard
 
 @Composable
 fun FolderItem(
@@ -94,6 +96,10 @@ private fun FolderListItem(
         modifier = modifier,
         selected = selected,
         contentPadding = PaddingValues(8.dp),
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+        ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
         onClick = onClick,
@@ -108,6 +114,14 @@ private fun FolderListItem(
                         .width(min(90.dp, LocalConfiguration.current.screenWidthDp.dp * 0.3f))
                         .aspectRatio(20 / 17f),
                 )
+
+                if (selected) {
+                    SelectionCheckBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(4.dp),
+                    )
+                }
 
                 if (preferences.showDurationField) {
                     InfoChip(
@@ -185,13 +199,17 @@ private fun FolderGridItem(
         modifier = modifier.width(IntrinsicSize.Min),
         selected = selected,
         contentPadding = PaddingValues(8.dp),
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
+        ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
         onClick = onClick,
         onLongClick = onLongClick,
         content = {
             Column(
-                modifier = modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
@@ -204,6 +222,14 @@ private fun FolderGridItem(
                             .width(min(90.dp, LocalConfiguration.current.screenWidthDp.dp * 0.3f))
                             .aspectRatio(20 / 17f),
                     )
+
+                    if (selected) {
+                        SelectionCheckBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(4.dp),
+                        )
+                    }
 
                     if (preferences.showDurationField) {
                         InfoChip(

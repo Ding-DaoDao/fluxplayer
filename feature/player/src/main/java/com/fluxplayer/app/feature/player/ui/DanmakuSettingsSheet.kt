@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -441,9 +442,10 @@ private fun DanmakuSubPageBackRow(onBack: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .clickable(onClick = onBack)
-            .padding(vertical = 6.dp),
+            .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -504,7 +506,7 @@ private fun DanmakuStepperRow(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .clickable(enabled = !isDefault, onClick = onReset)
                     .semantics { contentDescription = resetDesc },
@@ -522,18 +524,18 @@ private fun DanmakuStepperRow(
             }
 
             Surface(
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.height(32.dp),
+                    modifier = Modifier.height(40.dp),
                 ) {
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .width(40.dp)
-                            .height(32.dp)
+                            .width(44.dp)
+                            .height(40.dp)
                             .clickable(enabled = canDecrease, onClick = onDecrease)
                             .semantics { contentDescription = decDesc },
                     ) {
@@ -551,14 +553,14 @@ private fun DanmakuStepperRow(
                     Box(
                         modifier = Modifier
                             .width(1.dp)
-                            .height(16.dp)
+                            .height(18.dp)
                             .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     )
                     Box(
                         contentAlignment = Alignment.Center,
                         modifier = Modifier
-                            .width(40.dp)
-                            .height(32.dp)
+                            .width(44.dp)
+                            .height(40.dp)
                             .clickable(enabled = canIncrease, onClick = onIncrease)
                             .semantics { contentDescription = incDesc },
                     ) {

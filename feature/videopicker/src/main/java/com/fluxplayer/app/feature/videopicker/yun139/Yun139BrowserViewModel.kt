@@ -3,6 +3,7 @@ package com.fluxplayer.app.feature.videopicker.yun139
 import com.fluxplayer.app.core.common.CloudAccountIdentity
 import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
+import com.fluxplayer.app.feature.videopicker.DownloadNotificationHelper
 import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import android.app.Application
 import android.content.Context
@@ -691,6 +692,7 @@ class Yun139BrowserViewModel @Inject constructor(
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
             cloudDownloadRepository.downloadCloudSelection(
+                appContext = getApplication(),
                 features = features,
                 files = files,
                 headers = { Yun139AuthProvider.getDownloadHeaders() },
@@ -705,9 +707,11 @@ class Yun139BrowserViewModel @Inject constructor(
     fun downloadFile(index: Int) {
         val res = _uiState.value.items.getOrNull(index) ?: return
 
+        val appContext = getApplication<Application>()
         val downloadOwner = com.fluxplayer.app.core.common.CloudAccountIdentity.active("yun139")
         val downloadClient = apiClient
         downloadJob?.cancel()
+        val notificationId = DownloadNotificationHelper.nextNotificationId()
         downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("yun139" to downloadOwner))) {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {
@@ -716,6 +720,13 @@ class Yun139BrowserViewModel @Inject constructor(
                     onSuccess = { url ->
                         downloadContext.ensureActive()
                         _downloadProgress.value = DownloadProgressData(fileName = res.name, progress = 0f)
+                        DownloadNotificationHelper.showProgress(
+                            context = appContext,
+                            notificationId = notificationId,
+                            fileName = res.name,
+                            downloadedBytes = 0L,
+                            totalBytes = 0L,
+                        )
 
                         val completed = cloudDownloadRepository.download(
                             url = url,
@@ -728,6 +739,13 @@ class Yun139BrowserViewModel @Inject constructor(
                                     fileName = event.fileName, progress = event.progress,
                                     downloadedBytes = event.downloadedBytes, totalBytes = event.totalBytes,
                                 )
+                                DownloadNotificationHelper.showProgress(
+                                    context = appContext,
+                                    notificationId = notificationId,
+                                    fileName = event.fileName,
+                                    downloadedBytes = event.downloadedBytes,
+                                    totalBytes = event.totalBytes,
+                                )
                             },
                         )
                         downloadContext.ensureActive()
@@ -736,17 +754,26 @@ class Yun139BrowserViewModel @Inject constructor(
                             downloadedBytes = completed.size, totalBytes = completed.size,
                             completedFilePath = completed.filePath,
                         )
+                        DownloadNotificationHelper.showCompleted(
+                            context = appContext,
+                            notificationId = notificationId,
+                            filePath = completed.filePath,
+                            fileName = completed.fileName,
+                        )
                         downloadContext.ensureActive()
                         notifier.success("下载完成: ${completed.fileName}")
                     },
                     onFailure = { e ->
+                        DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, e.message)
                         downloadContext.ensureActive()
                         notifier.error("获取下载链接失败: ${e.message}")
                     },
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
+                DownloadNotificationHelper.cancel(appContext, notificationId)
                 throw e
             } catch (e: Exception) {
+                DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, e.message)
                 downloadContext.ensureActive()
                 notifier.error("下载失败: ${e.message}")
                 downloadContext.ensureActive()

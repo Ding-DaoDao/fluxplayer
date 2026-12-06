@@ -137,7 +137,10 @@ class VideoZoomAndContentScaleState(
     suspend fun observe() {
         zoom = player.currentMediaItem?.mediaMetadata?.videoZoom ?: 1f
         player.listen { events ->
-            if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) {
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                offset = Offset.Zero
+                zoom = player.currentMediaItem?.mediaMetadata?.videoZoom ?: 1f
+            } else if (events.contains(Player.EVENT_MEDIA_METADATA_CHANGED)) {
                 zoom = player.currentMediaItem?.mediaMetadata?.videoZoom ?: 1f
             }
         }

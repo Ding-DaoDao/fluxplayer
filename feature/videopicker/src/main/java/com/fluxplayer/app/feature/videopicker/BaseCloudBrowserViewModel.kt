@@ -1,6 +1,7 @@
 package com.fluxplayer.app.feature.videopicker
 
 import android.app.Application
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.util.Log
@@ -21,6 +22,7 @@ import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -247,6 +249,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     val stateFlow: StateFlow<CommonStateSnapshot<TBreadcrumb>> by lazy { _stateFlow.asStateFlow() }
 
     protected var downloadJob: Job? = null
+    private var activeDownloadNotificationId: Int? = null
 
     // 以下回调由子类在构造函数中通过 initCommonState 注入
     private var readStateFn: (() -> CommonStateSnapshot<TBreadcrumb>)? = null
@@ -752,15 +755,25 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
         val files = indices.distinct().mapNotNull { readState().items.getOrNull(it) }.filterNot { it.isDirectory }
         if (files.isEmpty()) return
 
+        val appContext = getApplication<Application>()
+        activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(appContext, it) }
         downloadJob?.cancel()
+        val progressNotificationId = DownloadNotificationHelper.nextNotificationId()
+        activeDownloadNotificationId = progressNotificationId
+        val isBatch = files.size > 1
+
         downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             var completedCount = 0
+            var currentFileName = files.first().name
+            var replacedProgressNotification = false
             try {
                 for ((idx, res) in files.withIndex()) {
+                    currentFileName = res.name
                     Log.d("BaseCloudVM", "downloadFiles: ${idx + 1}/${files.size}, name=${res.name}, path=${res.path}")
                     val info = doGetDownloadInfo(res).getOrThrow()
-                    val label = if (files.size > 1) "${info.fileName} (${idx + 1}/${files.size})" else info.fileName
+                    currentFileName = info.fileName
+                    val label = if (isBatch) "${info.fileName} (${idx + 1}/${files.size})" else info.fileName
 
                     downloadContext.ensureActive()
                     _downloadProgress.value = DownloadProgressData(
@@ -768,6 +781,15 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                         progress = 0f,
                         downloadedBytes = 0L,
                         totalBytes = 0L,
+                    )
+                    DownloadNotificationHelper.showProgress(
+                        context = appContext,
+                        notificationId = progressNotificationId,
+                        fileName = info.fileName,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        currentIndex = idx + 1,
+                        totalCount = files.size,
                     )
 
                     val completed = cloudDownloadRepository.download(
@@ -778,30 +800,79 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                         onProgress = { event ->
                             downloadContext.ensureActive()
                             _downloadProgress.value = DownloadProgressData(
-                                fileName = if (files.size > 1) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
+                                fileName = if (isBatch) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
                                 progress = event.progress,
                                 downloadedBytes = event.downloadedBytes,
                                 totalBytes = event.totalBytes,
                             )
+                            DownloadNotificationHelper.showProgress(
+                                context = appContext,
+                                notificationId = progressNotificationId,
+                                fileName = event.fileName,
+                                downloadedBytes = event.downloadedBytes,
+                                totalBytes = event.totalBytes,
+                                currentIndex = idx + 1,
+                                totalCount = files.size,
+                            )
                         },
                     )
                     completedCount++
+                    val isLastFile = idx == files.lastIndex
                     downloadContext.ensureActive()
                     _downloadProgress.value = DownloadProgressData(
-                        fileName = if (files.size > 1) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
+                        fileName = if (isBatch) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
                         progress = 1f,
                         downloadedBytes = completed.size,
                         totalBytes = completed.size,
-                        completedFilePath = completed.filePath,
+                        completedFilePath = if (isLastFile) completed.filePath else null,
+                    )
+                    val completedNotificationId = if (isBatch) {
+                        DownloadNotificationHelper.nextNotificationId()
+                    } else {
+                        replacedProgressNotification = true
+                        progressNotificationId
+                    }
+                    DownloadNotificationHelper.showCompleted(
+                        context = appContext,
+                        notificationId = completedNotificationId,
+                        filePath = completed.filePath,
+                        fileName = completed.fileName,
+                        totalCount = files.size,
                     )
                 }
+                if (isBatch) {
+                    DownloadNotificationHelper.cancel(appContext, progressNotificationId)
+                }
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
                 downloadContext.ensureActive()
-                notifier.success(if (files.size > 1) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
+                notifier.success(if (isBatch) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
             } catch (e: CancellationException) {
+                if (!replacedProgressNotification) {
+                    DownloadNotificationHelper.cancel(appContext, progressNotificationId)
+                }
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
                 throw e
             } catch (e: Exception) {
                 Log.e("BaseCloudVM", "下载异常", e)
-                downloadContext.ensureActive()
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
+                if (!downloadContext.isActive) {
+                    if (!replacedProgressNotification) {
+                        DownloadNotificationHelper.cancel(appContext, progressNotificationId)
+                    }
+                    throw CancellationException("Download cancelled", e)
+                }
+                DownloadNotificationHelper.showFailed(
+                    context = appContext,
+                    notificationId = progressNotificationId,
+                    fileName = currentFileName,
+                    errorMessage = e.message,
+                )
                 val prefix = if (completedCount > 0) "已下载 $completedCount/${files.size} 个文件，" else ""
                 notifier.error("${prefix}下载失败: ${e.message}")
                 downloadContext.ensureActive()
@@ -810,9 +881,23 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
         }
     }
 
-    fun dismissDownloadProgress() {
+    fun cancelDownload() {
         _downloadProgress.value = null
+        activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(getApplication(), it) }
+        activeDownloadNotificationId = null
         downloadJob?.cancel()
+        downloadJob = null
+    }
+
+    fun dismissDownloadProgress() {
+        val isCompleted = _downloadProgress.value?.completedFilePath != null
+        _downloadProgress.value = null
+        if (!isCompleted) {
+            activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(getApplication(), it) }
+            activeDownloadNotificationId = null
+            downloadJob?.cancel()
+            downloadJob = null
+        }
     }
 
     fun openDownloadedFile(filePath: String) {
@@ -827,18 +912,31 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
                 FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
-                    file
+                    file,
                 )
             } catch (e: IllegalArgumentException) {
                 Uri.fromFile(file)
             }
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                putExtra(Intent.EXTRA_STREAM, uri)
-                type = PickerUtils.getMimeType(filePath)
+            val mimeType = PickerUtils.getMimeType(filePath)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            try {
+                context.startActivity(viewIntent)
+            } catch (_: ActivityNotFoundException) {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    type = mimeType
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(
+                    Intent.createChooser(shareIntent, "打开或分享文件")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
         } catch (e: Exception) {
             Log.e("BaseCloudVM", "打开文件失败", e)
             notifier.error("无法打开文件: ${e.message}")
@@ -1019,7 +1117,7 @@ abstract class BaseCloudBrowserViewModel<TBreadcrumb>(
     // region ==================== 登出 ====================
 
     protected fun logoutCommon() {
-        dismissDownloadProgress()
+        cancelDownload()
         dismissPicker()
         val prefs = getApplication<Application>().getSharedPreferences(prefName, 0)
         prefs.edit().clear().apply()

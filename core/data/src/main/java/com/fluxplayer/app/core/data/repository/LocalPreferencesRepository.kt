@@ -51,7 +51,7 @@ class LocalPreferencesRepository @Inject constructor(
     override suspend fun resetPreferences() {
         // 重置偏好前完成旧进度迁移，收听记录只由独立清除操作删除。
         audiobookProgressRepository.progress.first()
-        appPreferencesDataSource.update { ApplicationPreferences() }
+        appPreferencesDataSource.update { ApplicationPreferences(glassSettingsVersion = 1) }
         playerPreferencesDataSource.update { PlayerPreferences() }
     }
 }

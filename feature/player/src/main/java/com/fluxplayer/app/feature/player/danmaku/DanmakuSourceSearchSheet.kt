@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -206,7 +209,12 @@ fun DanmakuSearchSheet(
             colors = CardDefaults.cardColors(containerColor = SurfaceColor),
             elevation = CardDefaults.cardElevation(defaultElevation = 10.dp),
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding()
+                    .imePadding(),
+            ) {
                 when (currentViewMode) {
                     DanmakuSearchViewMode.SEARCH -> {
                         // ── 标题栏（合并/自适应：剧集页、下载中/错误页保留动漫名，可返回上级时显示返回箭头） ──
@@ -230,17 +238,17 @@ fun DanmakuSearchSheet(
                             if (showBackButton) {
                                 FluxIconButton(
                                     onClick = onNavigateBack,
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(44.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_arrow_left),
                                         contentDescription = "返回",
                                         tint = TextPrimaryColor,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             } else {
-                                Spacer(Modifier.size(28.dp))
+                                Spacer(Modifier.size(44.dp))
                             }
                             Box(
                                 modifier = Modifier.weight(1f),
@@ -257,13 +265,13 @@ fun DanmakuSearchSheet(
                             }
                             FluxIconButton(
                                 onClick = onDismiss,
-                                modifier = Modifier.size(28.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_close),
                                     contentDescription = "关闭",
                                     tint = TextSecondaryColor,
-                                    modifier = Modifier.size(16.dp),
+                                    modifier = Modifier.size(18.dp),
                                 )
                             }
                         }
@@ -290,10 +298,10 @@ fun DanmakuSearchSheet(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 12.dp, vertical = 4.dp)
-                                .height(40.dp)
+                                .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(8.dp))
                                 .background(SurfaceVariantColor)
-                                .padding(horizontal = 6.dp),
+                                .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             if (keywordFieldValue.text.isNotEmpty()) {
@@ -302,18 +310,18 @@ fun DanmakuSearchSheet(
                                         keywordFieldValue = TextFieldValue("")
                                         onKeywordChange("")
                                     },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(44.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_close),
                                         contentDescription = "清空搜索框",
                                         tint = TextSecondaryColor,
-                                        modifier = Modifier.size(15.dp),
+                                        modifier = Modifier.size(16.dp),
                                     )
                                 }
                             } else {
                                 Box(
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(44.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -359,13 +367,13 @@ fun DanmakuSearchSheet(
                             if (keywordFieldValue.text.isNotBlank()) {
                                 FluxIconButton(
                                     onClick = triggerSearch,
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(44.dp),
                                 ) {
                                     Icon(
                                         painter = painterResource(R.drawable.ic_search),
                                         contentDescription = "搜索",
                                         tint = AccentColor,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                 }
                             }
@@ -519,7 +527,7 @@ fun DanmakuSearchSheet(
                                         onViewModeChange(DanmakuSearchViewMode.SEARCH)
                                     }
                                 },
-                                modifier = Modifier.size(32.dp),
+                                modifier = Modifier.size(44.dp),
                             ) {
                                 Icon(
                                     painter = painterResource(R.drawable.ic_arrow_left),

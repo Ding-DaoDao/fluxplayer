@@ -643,6 +643,30 @@ class TingshuRepository private constructor(private val context: Context) {
         }.toMap()
     }
 
+    /** 读取指定章节已保存的播放位置；未听过或已接近章尾（距结束不足 3 秒）时返回 0。 */
+    fun chapterSavedPosition(bookKey: String, episodeUrl: String): Long {
+        if (episodeUrl.isBlank()) return 0L
+        val values = runCatching { JSONObject(prefs.getString("chapters.$bookKey", "{}") ?: "{}") }.getOrNull()
+        val entry = values?.optJSONObject(episodeUrl)
+        val pos: Long
+        val dur: Long
+        if (entry != null) {
+            pos = entry.optLong("position", 0L)
+            dur = entry.optLong("duration", 0L)
+        } else {
+            val latest = progress(bookKey)
+            if (latest.episodeUrl == episodeUrl) {
+                pos = latest.position
+                dur = latest.duration
+            } else {
+                return 0L
+            }
+        }
+        if (pos <= 0L) return 0L
+        if (dur > 0L && pos >= dur - 3_000L) return 0L
+        return pos
+    }
+
     fun saveProgress(key: String, progress: ListeningProgress, playedAt: Long = System.currentTimeMillis()) = synchronized(progressLock) {
         if (!ListeningHistoryReset.accepts(playedAt, ListeningHistoryReset.cutoff(context, key))) return@synchronized
         val chapters = JSONObject(prefs.getString("chapters.$key", "{}") ?: "{}")

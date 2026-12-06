@@ -2,7 +2,6 @@ package com.fluxplayer.app.feature.player.buttons
 
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
-import androidx.compose.foundation.layout.size
 import androidx.compose.material.ripple.RippleAlpha
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalIconButton
@@ -11,16 +10,18 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.material3.RippleConfiguration
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
-import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.feature.player.LocalUseMaterialYouControls
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
@@ -38,6 +39,8 @@ fun PlayerButton(
     val interactionSource = remember { MutableInteractionSource() }
     val viewConfiguration = LocalViewConfiguration.current
     val hapticFeedback = LocalHapticFeedback.current
+    val currentOnClick by rememberUpdatedState(onClick)
+    val currentOnLongClick by rememberUpdatedState(onLongClick)
 
     LaunchedEffect(interactionSource) {
         var isLongPressClicked = false
@@ -46,7 +49,7 @@ fun PlayerButton(
                 is PressInteraction.Press -> {
                     isLongPressClicked = false
                     delay(viewConfiguration.longPressTimeoutMillis)
-                    onLongClick?.let {
+                    currentOnLongClick?.let {
                         isLongPressClicked = true
                         hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
                         it.invoke()
@@ -55,7 +58,7 @@ fun PlayerButton(
 
                 is PressInteraction.Release -> {
                     if (!isLongPressClicked) {
-                        onClick()
+                        currentOnClick()
                     }
                 }
             }
@@ -66,9 +69,9 @@ fun PlayerButton(
         FilledTonalIconButton(
             onClick = {},
             enabled = isEnabled,
-            modifier = modifier.size(40.dp),
+            modifier = modifier.minimumInteractiveComponentSize(),
             interactionSource = interactionSource,
-            content = content
+            content = content,
         )
     } else {
         CompositionLocalProvider(

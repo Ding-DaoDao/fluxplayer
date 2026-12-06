@@ -77,8 +77,7 @@ class SelectionManager(
     }
 
     fun clearSelection() {
-        selectedVideos = emptySet()
-        selectedFolders = emptySet()
+        exitSelectionMode()
     }
 
     fun enterSelectionMode() {

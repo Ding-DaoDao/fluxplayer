@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -328,11 +329,8 @@ fun FloatingNavBar(
                     highlight = {
                         Highlight.Default.copy(alpha = if (isBlurEnabled) 1f else 0f)
                     },
-                    shadow = {
-                        Shadow.Default.copy(
-                            color = Color.Black.copy(if (isLightTheme) 0.1f else 0.2f),
-                        )
-                    },
+                    // 显式关闭 drawBackdrop 默认大阴影，避免收缩动画离屏缓冲将其裁切成底部四方形块。
+                    shadow = null,
                     layerBlock = {
                         if (isBlurEnabled) {
                             val progress = dampedDragAnimation.pressProgress
@@ -344,6 +342,7 @@ fun FloatingNavBar(
                     },
                     onDrawSurface = { drawRect(containerColor) },
                 )
+                .clip(ContinuousCapsule)
                 .then(interactiveHighlight?.modifier ?: Modifier)
                 .crossAxisSize(axis, 64.dp)
                 .mainAxisFill(axis)
@@ -357,6 +356,7 @@ fun FloatingNavBar(
                     onTabSelected = onTabSelected,
                     onActionClick = onActionClick,
                     interactive = interactive,
+                    isBlurEnabled = isBlurEnabled,
                 )
             },
             verticalContent = {
@@ -368,6 +368,7 @@ fun FloatingNavBar(
                     onTabSelected = onTabSelected,
                     onActionClick = onActionClick,
                     interactive = interactive,
+                    isBlurEnabled = isBlurEnabled,
                 )
             },
         )
@@ -426,6 +427,7 @@ fun FloatingNavBar(
                         onTabSelected = onTabSelected,
                         onActionClick = onActionClick,
                         interactive = interactive,
+                        isBlurEnabled = isBlurEnabled,
                     )
                 },
                 verticalContent = {
@@ -437,6 +439,7 @@ fun FloatingNavBar(
                         onTabSelected = onTabSelected,
                         onActionClick = onActionClick,
                         interactive = interactive,
+                        isBlurEnabled = isBlurEnabled,
                     )
                 },
             )
@@ -529,6 +532,7 @@ private fun RowScope.NavSlotsRow(
     onTabSelected: (Int) -> Unit,
     onActionClick: () -> Unit,
     interactive: () -> Boolean,
+    isBlurEnabled: Boolean,
 ) {
     val currentIndex = selectedTabIndex()
     val enabled = interactive()
@@ -538,6 +542,7 @@ private fun RowScope.NavSlotsRow(
                 tab = actionItem,
                 selected = false,
                 enabled = enabled,
+                isBlurEnabled = isBlurEnabled,
                 onClick = onActionClick,
                 role = Role.Button,
                 modifier = Modifier.fillMaxHeight().weight(1f),
@@ -548,6 +553,7 @@ private fun RowScope.NavSlotsRow(
                 tab = tabs[index],
                 selected = index == currentIndex,
                 enabled = enabled,
+                isBlurEnabled = isBlurEnabled,
                 onClick = { onTabSelected(index) },
                 modifier = Modifier.fillMaxHeight().weight(1f),
             )
@@ -564,6 +570,7 @@ private fun ColumnScope.NavSlotsColumn(
     onTabSelected: (Int) -> Unit,
     onActionClick: () -> Unit,
     interactive: () -> Boolean,
+    isBlurEnabled: Boolean,
 ) {
     val currentIndex = selectedTabIndex()
     val enabled = interactive()
@@ -573,6 +580,7 @@ private fun ColumnScope.NavSlotsColumn(
                 tab = actionItem,
                 selected = false,
                 enabled = enabled,
+                isBlurEnabled = isBlurEnabled,
                 onClick = onActionClick,
                 role = Role.Button,
                 modifier = Modifier.fillMaxWidth().weight(1f),
@@ -583,6 +591,7 @@ private fun ColumnScope.NavSlotsColumn(
                 tab = tabs[index],
                 selected = index == currentIndex,
                 enabled = enabled,
+                isBlurEnabled = isBlurEnabled,
                 onClick = { onTabSelected(index) },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
@@ -595,6 +604,7 @@ private fun NavTabItem(
     tab: GlassTabItem,
     selected: Boolean,
     enabled: Boolean,
+    isBlurEnabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
     role: Role = Role.Tab,
@@ -603,12 +613,27 @@ private fun NavTabItem(
     val iconColor = if (selected) {
         MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
     }
     val textColor = if (selected) {
         MaterialTheme.colorScheme.primary
     } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
+        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+    }
+    val clickModifier = if (isBlurEnabled) {
+        Modifier.clickable(
+            enabled = enabled,
+            interactionSource = null,
+            indication = null,
+            role = role,
+            onClick = onClick,
+        )
+    } else {
+        Modifier.clickable(
+            enabled = enabled,
+            role = role,
+            onClick = onClick,
+        )
     }
     Column(
         modifier = modifier
@@ -617,13 +642,7 @@ private fun NavTabItem(
                 this.selected = selected
             }
             .clip(ContinuousCapsule)
-            .clickable(
-                enabled = enabled,
-                interactionSource = null,
-                indication = null,
-                role = role,
-                onClick = onClick,
-            )
+            .then(clickModifier)
             .graphicsLayer {
                 val currentScale = scale()
                 scaleX = currentScale
@@ -638,14 +657,14 @@ private fun NavTabItem(
             tint = iconColor,
             modifier = Modifier.size(24.dp),
         )
-        if (selected) {
-            Text(
-                text = tab.label,
-                style = MaterialTheme.typography.labelSmall,
-                color = textColor,
-                maxLines = 1,
-            )
-        }
+        Text(
+            text = tab.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
     }
 }
 

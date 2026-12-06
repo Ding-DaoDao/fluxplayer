@@ -4,7 +4,6 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -13,7 +12,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.feature.videopicker.cloudlogin.CloudWebLoginLauncher
@@ -23,7 +21,6 @@ import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
-import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 
@@ -48,7 +45,6 @@ fun QuarkBrowserTabContent(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     // 从历史页面跳转到云盘指定目录
@@ -181,21 +177,6 @@ fun QuarkBrowserTabContent(
                 onConfirm = { targetFolderId -> viewModel.moveTo(targetFolderId) },
                 onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
                 onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
-            )
-        }
-
-        // 下载进度
-        downloadProgress?.let { dp ->
-            DownloadNotificationBar(
-                progress = dp.progress,
-                fileName = dp.fileName,
-                completedFilePath = dp.completedFilePath,
-                downloadedBytes = dp.downloadedBytes,
-                totalBytes = dp.totalBytes,
-                onCancel = { viewModel.dismissDownloadProgress() },
-                onOpenFile = { path -> viewModel.openDownloadedFile(path) },
-                onDismiss = { viewModel.dismissDownloadProgress() },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
             )
         }
 

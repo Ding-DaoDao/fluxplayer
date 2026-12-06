@@ -113,7 +113,11 @@ class TingshuPlayerActivity : ComponentActivity() {
                                 },
                             )
                         },
-                        onSelectChapter = { index -> select(connected, book.key, index, 0, book.episodes.getOrNull(index)?.url) },
+                        onSelectChapter = { index ->
+                            val episodeUrl = book.episodes.getOrNull(index)?.url
+                            val savedPosition = episodeUrl?.let { repository.chapterSavedPosition(book.key, it) } ?: 0L
+                            select(connected, book.key, index, savedPosition, episodeUrl)
+                        },
                         sleepState = com.fluxplayer.app.feature.player.service.AudioSleepTimer.State(
                             remainingSeconds = state.sleepSeconds.toInt(),
                             remainingEpisodes = state.sleepEpisodes,

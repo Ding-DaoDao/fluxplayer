@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
@@ -323,6 +324,7 @@ fun AudioPlaybackScreen(
 
     // ── 播放列表弹窗 ──
     var showPlaylistSheet by remember { mutableStateOf(false) }
+    var reverseChapterOrder by remember(bookPath) { mutableStateOf(false) }
 
     // 倍速弹窗（居中 Dialog：预设 + 大数字 + 滑块 0.1 粒度，滑动即生效）
     if (showSpeedSheet) {
@@ -332,6 +334,7 @@ fun AudioPlaybackScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
                     .background(playerSurfaceContainer())
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 18.dp),
             ) {
                 // 标题栏
@@ -607,11 +610,17 @@ fun AudioPlaybackScreen(
         var query by remember(bookPath) { mutableStateOf("") }
         var chapterNumber by remember(bookPath) { mutableStateOf("") }
         var locatedIndex by remember(bookPath) { mutableStateOf<Int?>(null) }
-        val matching = remember(chapterNames, query) { matchingListeningChapters(chapterNames, query) }
+        val matching = remember(chapterNames, query, reverseChapterOrder) {
+            val base = matchingListeningChapters(chapterNames, query)
+            if (reverseChapterOrder) base.asReversed() else base
+        }
         // 播放列表滚动状态 + 已播章节（进度打点）
         val playlistListState = rememberLazyListState()
         val playedChapterIndexes = remember(localProgress) {
             localProgress.filterValues { (pos, dur) -> dur > 0 && pos > 0 }.keys
+        }
+        val displayedPlayedChapters = remember(playedChapterIndexes, reverseChapterOrder, chapterNames.size) {
+            if (reverseChapterOrder) playedChapterIndexes.map { chapterNames.lastIndex - it }.toSet() else playedChapterIndexes
         }
         val playlistScope = rememberCoroutineScope()
         val playlistCurrentIndex = selectedIndex
@@ -620,7 +629,8 @@ fun AudioPlaybackScreen(
         LaunchedEffect(showPlaylistSheet) {
             if (showPlaylistSheet) {
                 delay(300)
-                playlistListState.scrollToItem(playlistCurrentIndex.coerceIn(chapterNames.indices))
+                val targetPosition = matching.indexOf(playlistCurrentIndex).takeIf { it >= 0 } ?: 0
+                playlistListState.scrollToItem(targetPosition)
             }
         }
 
@@ -643,10 +653,15 @@ fun AudioPlaybackScreen(
                         )
                     },
                     onDismiss = { showPlaylistSheet = false },
-                    trailingAction = onRefreshDirectory?.let { refresh ->
-                        {
-                            TextButton(onClick = refresh, enabled = directoryRefreshEnabled && !directoryRefreshing) {
-                                Text(if (directoryRefreshing) "更新中…" else "更新目录")
+                    trailingAction = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = { reverseChapterOrder = !reverseChapterOrder }) {
+                                Text(if (reverseChapterOrder) "倒序" else "正序")
+                            }
+                            onRefreshDirectory?.let { refresh ->
+                                TextButton(onClick = refresh, enabled = directoryRefreshEnabled && !directoryRefreshing) {
+                                    Text(if (directoryRefreshing) "更新中…" else "更新目录")
+                                }
                             }
                         }
                     },
@@ -679,9 +694,10 @@ fun AudioPlaybackScreen(
                         onClick = {
                             val index = listeningChapterNumber(chapterNumber, chapterNames.size) ?: return@TextButton
                             query = ""
+                            val targetPosition = if (reverseChapterOrder) chapterNames.lastIndex - index else index
                             playlistScope.launch {
                                 while (playlistListState.layoutInfo.totalItemsCount != chapterNames.size) withFrameNanos { }
-                                playlistListState.scrollToItem(index)
+                                playlistListState.scrollToItem(targetPosition)
                                 locatedIndex = index
                                 delay(1800)
                                 if (locatedIndex == index) locatedIndex = null
@@ -776,7 +792,7 @@ fun AudioPlaybackScreen(
                         ChapterDragScrollbar(
                             listState = playlistListState,
                             totalCount = chapterNames.size,
-                            playedChapters = playedChapterIndexes,
+                            playedChapters = displayedPlayedChapters,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(end = 2.dp),
@@ -787,7 +803,7 @@ fun AudioPlaybackScreen(
                         Column(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
-                                .padding(end = 12.dp, bottom = 14.dp),
+                                .padding(end = 36.dp, bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             CircleNavButton(
@@ -798,7 +814,11 @@ fun AudioPlaybackScreen(
                                 text = stringResource(R.string.audio_nav_current),
                                 selected = true,
                                 onClick = {
-                                    playlistScope.launch { playlistListState.scrollToItem(playlistCurrentIndex) }
+                                    if (chapterNames.isEmpty()) return@CircleNavButton
+                                    val targetPosition = if (reverseChapterOrder) chapterNames.lastIndex - playlistCurrentIndex else playlistCurrentIndex
+                                    playlistScope.launch {
+                                        playlistListState.scrollToItem(targetPosition.coerceIn(chapterNames.indices))
+                                    }
                                 },
                             )
                             CircleNavButton(
@@ -940,18 +960,40 @@ fun AudioPlaybackScreen(
         }
 
         if (mediaState.isBuffering || loading) {
-            loadingLabel?.let { Text(it, modifier = Modifier.align(Alignment.Center).padding(top = 80.dp), color = playerOnSurface()) }
-            MediaLoadingIndicator(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .size(48.dp),
-                color = playerOnSurface(),
-                strokeWidth = 3.dp,
-            )
+            Surface(
+                modifier = Modifier.align(Alignment.Center),
+                shape = RoundedCornerShape(16.dp),
+                color = Color.Black.copy(alpha = 0.6f),
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    MediaLoadingIndicator(
+                        modifier = Modifier.size(48.dp),
+                        color = Color.White,
+                        strokeWidth = 3.dp,
+                    )
+                    loadingLabel?.let {
+                        Text(
+                            text = it,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
         }
 
         if (playbackError != null) {
-            Box(modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp)) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(20.dp),
+            ) {
                 if (playbackErrorContent != null) {
                     playbackErrorContent()
                 } else {

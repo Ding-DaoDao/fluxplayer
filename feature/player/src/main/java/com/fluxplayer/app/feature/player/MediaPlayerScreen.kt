@@ -26,11 +26,14 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -50,6 +53,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -388,6 +392,9 @@ fun MediaPlayerScreen(
         }
     }
 
+    // rememberSaveable：旋转/重建后保留已跳过标记，避免片尾重复触发
+    var lastSkippedOutroIndex by rememberSaveable { mutableStateOf(-1) }
+
     // 从 MediaItem metadata 恢复持久化的片头片尾状态（UI 标签 + 片尾检测用）
     // 注意：seek 逻辑统一由 PlayerService.playbackStateListener 处理，这里只做状态初始化
     DisposableEffect(player) {
@@ -408,6 +415,7 @@ fun MediaPlayerScreen(
         }
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                lastSkippedOutroIndex = -1
                 val key = currentIntroOutroKey(player, viewModel)
                 if (key.isNotEmpty()) {
                     val currentTs = introOutroState.getTimestamps(key)
@@ -425,8 +433,7 @@ fun MediaPlayerScreen(
     }
 
     // 播放过程中检测是否到达片尾，自动跳过（保留设置跨剧集生效）；暂停时挂起避免空转轮询
-    // rememberSaveable：旋转/重建后保留已跳过标记，避免片尾重复触发
-    var lastSkippedOutroIndex by rememberSaveable { mutableStateOf(-1) }
+    // outroMs 编码规则：-1L 未设置；< -1L 表示距片尾剩余时长（-outroMs）；> 0L 兼容旧版绝对时间戳
     LaunchedEffect(mediaPresentationState.isPlaying) {
         if (!mediaPresentationState.isPlaying) return@LaunchedEffect
         while (isActive) {
@@ -434,8 +441,16 @@ fun MediaPlayerScreen(
             val key = currentIntroOutroKey(player, viewModel)
             val ts = introOutroState.getTimestamps(key)
             val currentIndex = player.currentMediaItemIndex
-            if (ts.outroMs > 0 && currentIndex != lastSkippedOutroIndex &&
-                player.isPlaying && player.currentPosition >= ts.outroMs
+            val duration = player.duration
+            val outroStartMs = when {
+                ts.outroMs < -1L && duration > 0L && duration != androidx.media3.common.C.TIME_UNSET -> {
+                    duration + ts.outroMs
+                }
+                ts.outroMs > 0L -> ts.outroMs
+                else -> -1L
+            }
+            if (outroStartMs > 0L && currentIndex != lastSkippedOutroIndex &&
+                player.isPlaying && player.currentPosition >= outroStartMs
             ) {
                 lastSkippedOutroIndex = currentIndex
                 if (player.hasNextMediaItem()) {
@@ -452,9 +467,13 @@ fun MediaPlayerScreen(
     // 自定义倍速弹窗
     var showCustomSpeedDialog by rememberSaveable { mutableStateOf(false) }
 
-    // 同步 controls 自动隐藏状态：显示倍速相关组件时保持 controls 显示
-    LaunchedEffect(showSpeedBar, showCustomSpeedDialog) {
-        controlsVisibilityState.suppressAutoHide = showSpeedBar || showCustomSpeedDialog
+    // 同步 controls 自动隐藏状态：显示倍速相关组件或拖动进度条时保持 controls 显示
+    LaunchedEffect(showSpeedBar, showCustomSpeedDialog, seekGestureState.isSeeking) {
+        val suppress = showSpeedBar || showCustomSpeedDialog || seekGestureState.isSeeking
+        controlsVisibilityState.suppressAutoHide = suppress
+        if (!suppress && controlsVisibilityState.controlsVisible) {
+            controlsVisibilityState.showControls()
+        }
     }
 
     // 手动隐藏 controls 时（非自动隐藏），同步关闭倍速条
@@ -587,7 +606,7 @@ fun MediaPlayerScreen(
                     player = player,
                     danmakuList = danmakuList,
                     config = playerPreferences.danmakuConfig,
-                    enabled = danmakuEnabled,
+                    enabled = danmakuEnabled && !pictureInPictureState.isInPictureInPictureMode,
                     modifier = Modifier.fillMaxSize(),
                     onController = { ctrl ->
                         danmakuController = ctrl
@@ -619,6 +638,8 @@ fun MediaPlayerScreen(
 
                 AnimatedVisibility(
                     modifier = Modifier
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
                         .padding(top = 24.dp)
                         .align(Alignment.TopCenter),
                     visible = tapGestureState.isLongPressGestureInAction,
@@ -670,6 +691,13 @@ fun MediaPlayerScreen(
                                 exit = fadeOut(),
                             ) {
                                 ControlsTopView(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(
+                                            Brush.verticalGradient(
+                                                colors = listOf(Color.Black.copy(alpha = 0.65f), Color.Transparent),
+                                            ),
+                                        ),
                                     title = metadataState.title ?: "",
                                     videoInfoLine = videoInfoLine,
                                     danmakuEnabled = danmakuEnabled,
@@ -711,6 +739,7 @@ fun MediaPlayerScreen(
                                     PlayerButton(
                                         modifier = Modifier
                                             .align(Alignment.CenterStart)
+                                            .safeDrawingPadding()
                                             .padding(start = 20.dp)
                                             .size(48.dp),
                                         containerColor = Color.Black.copy(0.5f),
@@ -729,6 +758,7 @@ fun MediaPlayerScreen(
                                     PlayerButton(
                                         modifier = Modifier
                                             .align(Alignment.CenterEnd)
+                                            .safeDrawingPadding()
                                             .padding(end = 20.dp)
                                             .size(48.dp),
                                         containerColor = Color.Black.copy(0.5f),
@@ -757,14 +787,22 @@ fun MediaPlayerScreen(
                                 } else {
                                     "片头 ${timestamps.introMs.milliseconds.formatted()}"
                                 }
-                                val outroLabel = if (timestamps.outroMs < 0) {
-                                    "片尾"
-                                } else {
-                                    "片尾 ${timestamps.outroMs.milliseconds.formatted()}"
+                                val outroLabel = when {
+                                    timestamps.outroMs < -1L -> "片尾 -${(-timestamps.outroMs).milliseconds.formatted()}"
+                                    timestamps.outroMs > 0L -> "片尾 ${timestamps.outroMs.milliseconds.formatted()}"
+                                    else -> "片尾"
                                 }
 
                                 Box(modifier = Modifier.fillMaxWidth()) {
-                                    Column {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(
+                                                Brush.verticalGradient(
+                                                    colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.65f)),
+                                                ),
+                                            ),
+                                    ) {
                                         ControlsBottomView(
                                             player = player,
                                             mediaPresentationState = mediaPresentationState,
@@ -774,8 +812,18 @@ fun MediaPlayerScreen(
                                             },
                                             videoContentScale = videoZoomAndContentScaleState.videoContentScale,
                                             isPipSupported = pictureInPictureState.isPipSupported,
-                                            onSeek = seekGestureState::onSeek,
-                                            onSeekEnd = seekGestureState::onSeekEnd,
+                                            onSeek = { position ->
+                                                controlsVisibilityState.suppressAutoHide = true
+                                                seekGestureState.onSeek(position)
+                                            },
+                                            onSeekEnd = {
+                                                seekGestureState.onSeekEnd()
+                                                val suppress = showSpeedBar || showCustomSpeedDialog
+                                                controlsVisibilityState.suppressAutoHide = suppress
+                                                if (!suppress && controlsVisibilityState.controlsVisible) {
+                                                    controlsVisibilityState.showControls()
+                                                }
+                                            },
                                             onPlaylistClick = {
                                                 controlsVisibilityState.hideControls()
                                                 overlayView = OverlayView.PLAYLIST
@@ -937,9 +985,22 @@ fun MediaPlayerScreen(
                                             },
                                             outroLabel = outroLabel,
                                             onOutroClick = {
-                                                val pos = player.currentPosition
-                                                introOutroState.setOutro(key, pos)
-                                                viewModel.updateMediumIntroOutro(key, timestamps.introMs, pos)
+                                                val duration = player.duration
+                                                if (duration <= 0L || duration == androidx.media3.common.C.TIME_UNSET) {
+                                                    return@ControlsBottomView
+                                                }
+                                                val remainingMs = (duration - player.currentPosition).coerceAtLeast(0L)
+                                                if (remainingMs <= 1L) return@ControlsBottomView
+                                                val encodedOutroMs = -remainingMs
+                                                // 标记当前集不立即触发跳过，避免刚设置片尾就跳到下一集
+                                                lastSkippedOutroIndex = player.currentMediaItemIndex
+                                                introOutroState.setOutro(key, encodedOutroMs)
+                                                viewModel.updateMediumIntroOutro(key, timestamps.introMs, encodedOutroMs)
+                                                notificationState.show(
+                                                    FluxMessageEvent.Info(
+                                                        "已设置片尾跳过 -${remainingMs.milliseconds.formatted()}（长按清除）",
+                                                    ),
+                                                )
                                                 val p = player
                                                 val currentIdx = p.currentMediaItemIndex
                                                 val count = p.mediaItemCount
@@ -948,14 +1009,18 @@ fun MediaPlayerScreen(
                                                     val item = p.getMediaItemAt(i)
                                                     val updated = item.mediaItemCopy(
                                                         introMs = timestamps.introMs,
-                                                        outroMs = pos,
+                                                        outroMs = encodedOutroMs,
                                                     )
                                                     p.replaceMediaItem(i, updated)
                                                 }
                                             },
                                             onOutroLongClick = {
+                                                if (lastSkippedOutroIndex == player.currentMediaItemIndex) {
+                                                    lastSkippedOutroIndex = -1
+                                                }
                                                 introOutroState.setOutro(key, -1L)
                                                 viewModel.updateMediumIntroOutro(key, timestamps.introMs, -1L)
+                                                notificationState.show(FluxMessageEvent.Info("已清除片尾跳过"))
                                                 val p = player
                                                 val currentIdx = p.currentMediaItemIndex
                                                 val count = p.mediaItemCount
@@ -972,7 +1037,8 @@ fun MediaPlayerScreen(
                                             currentSpeed = currentSpeed,
                                             onSpeedBarToggle = {
                                                 showSpeedBar = !showSpeedBar
-                                                controlsVisibilityState.suppressAutoHide = showSpeedBar
+                                                controlsVisibilityState.suppressAutoHide =
+                                                    showSpeedBar || showCustomSpeedDialog || seekGestureState.isSeeking
                                                 controlsVisibilityState.showControls()
                                             },
                                             speedMarkFraction = if (showSpeedBar) speedMarkFraction(currentSpeed, playerPreferences.speedPresets) else null,
@@ -983,7 +1049,8 @@ fun MediaPlayerScreen(
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.BottomCenter)
-                                            .padding(bottom = 84.dp),
+                                            .navigationBarsPadding()
+                                            .padding(bottom = 96.dp),
                                     ) {
                                         // SpeedBar：倍速快捷选择条
                                         AnimatedVisibility(
@@ -1072,7 +1139,8 @@ fun MediaPlayerScreen(
                             viewModel.updateDefaultPlaybackSpeed(speed)
                         },
                         modifier = Modifier
-                            .padding(bottom = 84.dp)
+                            .navigationBarsPadding()
+                            .padding(bottom = 96.dp)
                             .clickable(
                                 interactionSource = remember { MutableInteractionSource() },
                                 indication = null,
@@ -1187,10 +1255,22 @@ fun MediaPlayerScreen(
     }
 
     BackHandler {
-        if (overlayView != null) {
-            overlayView = null
-        } else {
-            onBackClick()
+        when {
+            controlsVisibilityState.controlsLocked -> {
+                controlsVisibilityState.showControls()
+            }
+            showCustomSpeedDialog -> {
+                showCustomSpeedDialog = false
+            }
+            showSpeedBar -> {
+                showSpeedBar = false
+            }
+            overlayView != null -> {
+                overlayView = null
+            }
+            else -> {
+                onBackClick()
+            }
         }
     }
 }
@@ -1201,16 +1281,21 @@ fun InfoView(
     info: String,
     textStyle: TextStyle = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.Bold),
 ) {
-    Column(
+    Box(
         modifier = modifier.fillMaxWidth(),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = info,
             style = textStyle,
             color = Color.White,
             textAlign = TextAlign.Center,
+            modifier = Modifier
+                .background(
+                    color = Color.Black.copy(alpha = 0.65f),
+                    shape = RoundedCornerShape(12.dp),
+                )
+                .padding(horizontal = 20.dp, vertical = 10.dp),
         )
     }
 }

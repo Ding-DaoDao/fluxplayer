@@ -4,15 +4,12 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.feature.videopicker.cloudlogin.CloudWebLoginLauncher
 import com.fluxplayer.app.feature.videopicker.cloudlogin.rememberCloudLoginLaunchState
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel
-import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 
 @Composable
 fun PersonalDriveBrowserTabContent(
@@ -28,7 +25,6 @@ fun PersonalDriveBrowserTabContent(
     val loginLaunchState = rememberCloudLoginLaunchState(viewModel.provider)
     val state by viewModel.state.collectAsStateWithLifecycle()
     val history by viewModel.playbackHistory.collectAsStateWithLifecycle(initialValue = emptyList())
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val features = remember(viewModel, state.loggedIn) { viewModel.features() }
     LaunchedEffect(viewModel) { onLogoutReady(viewModel::logout) }
     LaunchedEffect(state.loggedIn, navigateToDirParam) {
@@ -54,20 +50,5 @@ fun PersonalDriveBrowserTabContent(
             onBatchDownload = { providerFeatures, files -> viewModel.downloadCloudFiles(providerFeatures, files) },
             modifier = Modifier.fillMaxSize(),
         )
-
-        // 下载进度
-        downloadProgress?.let { dp ->
-            DownloadNotificationBar(
-                progress = dp.progress,
-                fileName = dp.fileName,
-                completedFilePath = dp.completedFilePath,
-                downloadedBytes = dp.downloadedBytes,
-                totalBytes = dp.totalBytes,
-                onCancel = { viewModel.dismissDownloadProgress() },
-                onOpenFile = { path -> viewModel.openDownloadedFile(path) },
-                onDismiss = { viewModel.dismissDownloadProgress() },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
-            )
-        }
     }
 }

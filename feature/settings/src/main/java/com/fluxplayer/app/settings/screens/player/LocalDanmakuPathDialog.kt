@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -60,7 +62,11 @@ fun LocalDanmakuPathDialog(
         onDismissRequest = onDismiss,
         title = { Text("本地弹幕目录") },
         text = {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+            ) {
                 Text("设置本地弹幕文件的默认浏览目录")
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
@@ -95,9 +101,17 @@ fun LocalDanmakuPathDialog(
                         Spacer(Modifier.width(8.dp))
                         TextButton(
                             onClick = {
-                                context.startActivity(
-                                    Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                val appIntent = Intent(
+                                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                    Uri.parse("package:${context.packageName}"),
                                 )
+                                try {
+                                    context.startActivity(appIntent)
+                                } catch (_: Exception) {
+                                    context.startActivity(
+                                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                    )
+                                }
                             },
                         ) {
                             Text("授予存储权限", style = MaterialTheme.typography.bodySmall)

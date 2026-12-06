@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,6 +59,7 @@ fun DanmakuSourceManagerDialog(
     var editorMode by remember { mutableStateOf<DanmakuEditorMode?>(null) }
     var draftName by remember { mutableStateOf("") }
     var draftUrl by remember { mutableStateOf("") }
+    var pendingDeleteSource by remember { mutableStateOf<DanmakuSource?>(null) }
 
     fun openAddForm() {
         draftName = ""
@@ -154,9 +157,7 @@ fun DanmakuSourceManagerDialog(
                                 )
                             },
                             onEdit = { openEditForm(source) },
-                            onDelete = {
-                                onUpdateSources(sources.filter { it.id != source.id })
-                            },
+                            onDelete = { pendingDeleteSource = source },
                         )
                     }
                 }
@@ -220,6 +221,32 @@ fun DanmakuSourceManagerDialog(
             }
         },
     )
+
+    pendingDeleteSource?.let { sourceToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteSource = null },
+            title = { Text(stringResource(R.string.delete)) },
+            text = { Text(stringResource(R.string.delete_server_named, sourceToDelete.name)) },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteSource = null }) {
+                    Text(stringResource(R.string.cancel))
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onUpdateSources(sources.filter { it.id != sourceToDelete.id })
+                        pendingDeleteSource = null
+                    },
+                ) {
+                    Text(
+                        text = stringResource(R.string.delete),
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -230,7 +257,9 @@ private fun SourceEditorFields(
     onUrlChange: (String) -> Unit,
 ) {
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         OutlinedTextField(
@@ -323,7 +352,7 @@ private fun SourceRow(
                 ) {
                     IconButton(
                         onClick = onEdit,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = NextIcons.Edit,
@@ -332,10 +361,10 @@ private fun SourceRow(
                             tint = MaterialTheme.colorScheme.primary,
                         )
                     }
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     IconButton(
                         onClick = onDelete,
-                        modifier = Modifier.size(36.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
                             imageVector = NextIcons.Delete,

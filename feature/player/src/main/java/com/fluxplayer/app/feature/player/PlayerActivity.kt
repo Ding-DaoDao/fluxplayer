@@ -93,6 +93,7 @@ class PlayerActivity : ComponentActivity() {
 
     private var isPlaybackFinished = false
     private var playInBackground: Boolean = false
+    private var pausedOnStop: Boolean = false
     private var isIntentNew: Boolean = true
     private var isFinishingPlayer = false
     private var playerSurfaceView: SurfaceView? = null
@@ -357,7 +358,9 @@ class PlayerActivity : ComponentActivity() {
         // 听书（audio_only）始终允许后台/息屏播放（类似音乐 App），不受"后台播放"设置限制
         val isAudioOnly = intent.getBooleanExtra("audio_only", false)
         val shouldPlayInBackground = playInBackground || playerPreferences?.autoBackgroundPlay == true || isAudioOnly
-        if (subtitleFileSuspendLauncher.isAwaitingResult || !shouldPlayInBackground) {
+        val shouldPause = subtitleFileSuspendLauncher.isAwaitingResult || !shouldPlayInBackground
+        pausedOnStop = shouldPause
+        if (shouldPause) {
             mediaController?.pause()
         }
 
@@ -424,9 +427,12 @@ class PlayerActivity : ComponentActivity() {
         val isNewUriTheCurrentMediaItem = mediaController?.currentMediaItem?.localConfiguration?.uri.toString() == uri.toString()
 
         if (returningFromBackground || isNewUriTheCurrentMediaItem) {
-            // 从后台恢复：媒体源已准备完毕，直接恢复播放即可。
-            // 不调用 prepare() —— 云盘下载直链有时效性，re-prepare 可能因 URL 过期而失败。
-            mediaController?.playWhenReady = viewModel.playWhenReady
+            // 从后台恢复：媒体源已准备完毕，不调用 prepare()（云盘下载直链有时效性，re-prepare 可能因 URL 过期而失败）。
+            // 仅在 onStop() 主动暂停时恢复 playWhenReady；后台持续播放期间用户可能通过通知栏/耳机暂停，避免用旧状态覆盖。
+            if (pausedOnStop) {
+                pausedOnStop = false
+                mediaController?.playWhenReady = viewModel.playWhenReady
+            }
             return
         }
 
@@ -565,9 +571,8 @@ class PlayerActivity : ComponentActivity() {
             super.onPlayWhenReadyChanged(playWhenReady, reason)
 
             if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM) {
-                if (mediaController?.repeatMode != Player.REPEAT_MODE_OFF) return
-                isPlaybackFinished = true
-                finishAndStopPlayerSession()
+                // autoplay == false 时停留在当前集末尾，不结束播放页，保留播放列表供重播或手动切集
+                return
             }
         }
     }
@@ -599,6 +604,7 @@ class PlayerActivity : ComponentActivity() {
              * 返回上一个 directory 的播放列表，造成片头片尾 key 泄露。
              */
             playerApi = PlayerApi(this)
+            pausedOnStop = false
             isIntentNew = true
             viewModel.onNewPlaybackSession()
             if (mediaController != null) {

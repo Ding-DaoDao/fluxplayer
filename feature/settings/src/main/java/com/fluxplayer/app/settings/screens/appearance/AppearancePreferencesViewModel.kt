@@ -68,7 +68,12 @@ class AppearancePreferencesViewModel @Inject constructor(
 
     private fun updateNavStyle(navStyle: NavStyle) {
         viewModelScope.launch {
-            preferencesRepository.updateApplicationPreferences { it.copy(navStyle = navStyle) }
+            preferencesRepository.updateApplicationPreferences {
+                it.copy(
+                    navStyle = navStyle,
+                    useLiquidGlass = if (navStyle == NavStyle.DOCK) it.useLiquidGlass else false,
+                )
+            }
         }
     }
 

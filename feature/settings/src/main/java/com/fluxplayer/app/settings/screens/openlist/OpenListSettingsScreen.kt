@@ -1,7 +1,9 @@
 package com.fluxplayer.app.settings.screens.openlist
 
 import android.Manifest
+import android.content.pm.PackageManager
 import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -33,10 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.data.openlist.OpenListServerState
@@ -54,14 +58,21 @@ fun OpenListSettingsScreen(
     viewModel: OpenListSettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
     var showChangePasswordDialog by rememberSaveable { mutableStateOf(false) }
+    var showRandomPasswordConfirmDialog by rememberSaveable { mutableStateOf(false) }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) {
-            viewModel.startService()
+        if (!granted) {
+            Toast.makeText(
+                context,
+                "未授予通知权限，服务将在后台运行且不显示状态通知",
+                Toast.LENGTH_LONG,
+            ).show()
         }
+        viewModel.startService()
     }
 
     FluxSettingsScaffold(
@@ -81,7 +92,12 @@ fun OpenListSettingsScreen(
                 state = uiState.serverState,
                 isAutoStart = uiState.isAutoStart,
                 onStart = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        ) != PackageManager.PERMISSION_GRANTED
+                    ) {
                         notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     } else {
                         viewModel.startService()
@@ -95,7 +111,7 @@ fun OpenListSettingsScreen(
             AdminSection(
                 password = uiState.password,
                 onChangePassword = { showChangePasswordDialog = true },
-                onRandomPassword = viewModel::randomPasswordViaCli,
+                onRandomPassword = { showRandomPasswordConfirmDialog = true },
             )
 
             // 存储管理（已移除）
@@ -138,6 +154,28 @@ fun OpenListSettingsScreen(
                 viewModel.changePasswordViaCli(newPwd)
                 showChangePasswordDialog = false
             },
+        )
+    }
+
+    if (showRandomPasswordConfirmDialog) {
+        NextDialog(
+            onDismissRequest = { showRandomPasswordConfirmDialog = false },
+            title = { Text(stringResource(R.string.openlist_random_password)) },
+            content = {
+                Text(
+                    text = "确定要生成新的随机密码吗？当前管理员密码将被覆盖。",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showRandomPasswordConfirmDialog = false
+                        viewModel.randomPasswordViaCli()
+                    },
+                ) { Text(stringResource(R.string.confirm)) }
+            },
+            dismissButton = { CancelButton(onClick = { showRandomPasswordConfirmDialog = false }) },
         )
     }
 }

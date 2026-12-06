@@ -26,12 +26,57 @@ class CloudAwareMediaSourceFactory(
     private val nonCachedFactory = DefaultMediaSourceFactory(authAwareFactory)
     private var storedDrmSessionManagerProvider: DrmSessionManagerProvider? = null
     private var storedLoadErrorHandlingPolicy: LoadErrorHandlingPolicy? = null
+
+    @Volatile
     private var simpleCache: SimpleCache? = null
+
+    @Volatile
+    private var defaultCacheDataSourceFactory: CacheDataSource.Factory? = null
 
     fun updateCacheSettings(maxSizeBytes: Long) {
         val manager = playbackCacheManager ?: return
         val cache: SimpleCache = manager.getCache(maxSizeBytes)
         simpleCache = cache
+        val cacheDataSourceFactory = buildDefaultCacheDataSourceFactory(cache)
+        defaultCacheDataSourceFactory = cacheDataSourceFactory
+        cachedFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
+        storedDrmSessionManagerProvider?.let { cachedFactory.setDrmSessionManagerProvider(it) }
+        storedLoadErrorHandlingPolicy?.let { cachedFactory.setLoadErrorHandlingPolicy(it) }
+    }
+
+    fun disableCache() {
+        simpleCache = null
+        defaultCacheDataSourceFactory = null
+        cachedFactory = nonCachedFactory
+    }
+
+    /**
+     * 为下一集预加载构建与 [createMediaSource] 完全一致的 [CacheDataSource]
+     * （复用相同的上游请求头、云盘账号作用域和缓存键策略），确保切集时命中 SimpleCache。
+     * 当缓存未启用或 URI 非 http/https 时返回 null。
+     */
+    fun createPrefetchCacheDataSource(mediaItem: MediaItem): CacheDataSource? {
+        val cache = simpleCache ?: return null
+        val uri = mediaItem.localConfiguration?.uri ?: return null
+        if (uri.scheme !in listOf("http", "https")) return null
+
+        val ownerUri = Uri.parse(mediaItem.mediaId)
+        val ownerProvider = CloudUriScheme.getProvider(ownerUri)
+        if (ownerProvider != null && authAwareFactory is AuthAwareDataSourceFactory) {
+            val account = ownerUri.getQueryParameter("account") ?: "legacy"
+            val scoped = authAwareFactory.forCloudAccount(ownerProvider, account)
+            return buildCloudCacheDataSourceFactory(cache, mediaItem.mediaId, scoped).createDataSource()
+        }
+
+        cacheKeyRegistry?.let { registry ->
+            if (CloudUriScheme.isCloudUri(ownerUri)) {
+                registry.register(uri.toString(), mediaItem.mediaId)
+            }
+        }
+        return defaultCacheDataSourceFactory?.createDataSource()
+    }
+
+    private fun buildDefaultCacheDataSourceFactory(cache: SimpleCache): CacheDataSource.Factory {
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(authAwareFactory)
@@ -56,15 +101,18 @@ class CloudAwareMediaSourceFactory(
                 }
             }
         }
-        cachedFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
-        storedDrmSessionManagerProvider?.let { cachedFactory.setDrmSessionManagerProvider(it) }
-        storedLoadErrorHandlingPolicy?.let { cachedFactory.setLoadErrorHandlingPolicy(it) }
+        return cacheDataSourceFactory
     }
 
-    fun disableCache() {
-        simpleCache = null
-        cachedFactory = nonCachedFactory
-    }
+    private fun buildCloudCacheDataSourceFactory(
+        cache: SimpleCache,
+        mediaId: String,
+        scopedFactory: DataSource.Factory,
+    ): CacheDataSource.Factory = CacheDataSource.Factory()
+        .setCache(cache)
+        .setUpstreamDataSourceFactory(scopedFactory)
+        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        .setCacheKeyFactory { spec -> "$mediaId|${spec.uri.path.orEmpty()}" }
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         val uri = mediaItem.localConfiguration?.uri ?: Uri.EMPTY
@@ -77,9 +125,7 @@ class CloudAwareMediaSourceFactory(
             // 清单文件绕过 SimpleCache 直接拉取：阿里云盘等直链的 HLS 清单带签名，过期后
             // 缓存中按 path 复用的旧清单仍指向已失效的分片地址，且写入一次性缓存键会污染磁盘缓存。
             val source: DataSource.Factory = if (cache != null) {
-                val cachedSourceFactory = CacheDataSource.Factory().setCache(cache).setUpstreamDataSourceFactory(scoped)
-                    .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-                    .setCacheKeyFactory { spec -> "${mediaItem.mediaId}|${spec.uri.path.orEmpty()}" }
+                val cachedSourceFactory = buildCloudCacheDataSourceFactory(cache, mediaItem.mediaId, scoped)
                 DataSource.Factory { ManifestBypassDataSource(cachedSourceFactory, scoped) }
             } else {
                 scoped

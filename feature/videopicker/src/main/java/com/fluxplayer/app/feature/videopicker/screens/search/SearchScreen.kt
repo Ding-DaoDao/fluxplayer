@@ -428,7 +428,7 @@ private fun SearchHistoryItem(
         trailingContent = {
             FluxIconButton(
                 onClick = onRemove,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(44.dp),
             ) {
                 FluxIcon(
                     imageVector = NextIcons.Close,
@@ -507,6 +507,7 @@ private fun SearchResultsContent(
                 onVideoClick = onVideoClick,
                 onVideoLoaded = onVideoLoaded,
                 showHeaders = true,
+                selectionEnabled = false,
                 contentPadding = contentPadding,
             )
         }

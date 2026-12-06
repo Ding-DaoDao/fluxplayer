@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarColors
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,6 +98,7 @@ fun GlassTopBarIconButton(
     Surface(
         onClick = onClick,
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(38.dp)
             .elasticPress(maxGrowthDp = 2.5.dp, maxPullDp = 2.dp)
             .clip(CircleShape)

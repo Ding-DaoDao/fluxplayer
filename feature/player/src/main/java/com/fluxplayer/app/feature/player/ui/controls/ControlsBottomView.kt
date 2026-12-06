@@ -9,9 +9,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
@@ -35,9 +37,11 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -158,124 +162,145 @@ fun ControlsBottomView(
             onSeek = { onSeek(it.toLong()) },
             onSeekFinished = { onSeekEnd() },
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp, alignment = Alignment.Start),
-        ) {
-            PlayerButton(
-                onClick = onVideoContentScaleClick,
-                onLongClick = onVideoContentScaleLongClick,
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .horizontalScroll(rememberScrollState())
+                    .widthIn(min = maxWidth),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Icon(
-                    painter = painterResource(videoContentScale.drawableRes()),
-                    contentDescription = stringResource(PlayerR.string.video_content_scale),
-                )
-            }
-            if (isPipSupported) {
-                PlayerButton(onClick = onPictureInPictureClick) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pip),
-                        contentDescription = stringResource(PlayerR.string.picture_in_picture),
-                    )
-                }
-            }
-            LoopButton(player = player)
-            if (introLabel.isNotEmpty()) {
-                IntroOutroButton(
-                    label = introLabel,
-                    onClick = onIntroClick,
-                    onLongClick = onIntroLongClick,
-                )
-            }
-            if (outroLabel.isNotEmpty()) {
-                IntroOutroButton(
-                    label = outroLabel,
-                    onClick = onOutroClick,
-                    onLongClick = onOutroLongClick,
-                )
-            }
-            // 播放速度按钮 — 测速表图标 + 角标倍速数字，点击打开倍速横条
-            PlayerButton(
-                onClick = { onSpeedBarToggle() },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_speed),
-                        contentDescription = stringResource(PlayerR.string.playback_speed),
-                        tint = Color.White,
-                    )
-                    if (currentSpeed != 1.0f) {
-                        Text(
-                            text = formatSpeed(currentSpeed),
-                            color = Color.White,
-                            fontSize = 7.sp,
-                            modifier = Modifier.offset(y = 13.dp),
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PlayerButton(
+                        onClick = onVideoContentScaleClick,
+                        onLongClick = onVideoContentScaleLongClick,
+                    ) {
+                        Icon(
+                            painter = painterResource(videoContentScale.drawableRes()),
+                            contentDescription = stringResource(PlayerR.string.video_content_scale),
                         )
                     }
-                }
-            }
-
-            Spacer(modifier = Modifier.weight(1f))
-            // 清晰度按钮：只有多个可选清晰度时才显示可点击的 DropdownMenu
-            if (currentQualityLabel.isNotEmpty()) {
-                if (qualityOptions.size > 1) {
-                    var showQualityMenu by remember { mutableStateOf(false) }
-                    Box {
-                        // 使用自适应宽度的 Box 替代 PlayerButton，避免文本被方形按钮截断
-                        Box(
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .noRippleClickable { showQualityMenu = true }
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = currentQualityLabel,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White,
+                    if (isPipSupported) {
+                        PlayerButton(onClick = onPictureInPictureClick) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_pip),
+                                contentDescription = stringResource(PlayerR.string.picture_in_picture),
                             )
                         }
-                        DropdownMenu(
-                            expanded = showQualityMenu,
-                            onDismissRequest = { showQualityMenu = false },
+                    }
+                    LoopButton(player = player)
+                    if (introLabel.isNotEmpty()) {
+                        IntroOutroButton(
+                            label = introLabel,
+                            onClick = onIntroClick,
+                            onLongClick = onIntroLongClick,
+                        )
+                    }
+                    if (outroLabel.isNotEmpty()) {
+                        IntroOutroButton(
+                            label = outroLabel,
+                            onClick = onOutroClick,
+                            onLongClick = onOutroLongClick,
+                        )
+                    }
+                    // 播放速度按钮 — 测速表图标 + 角标倍速数字，点击打开倍速横条
+                    PlayerButton(
+                        onClick = { onSpeedBarToggle() },
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center,
                         ) {
-                            qualityOptions.forEach { option ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = option.label,
-                                            color = Color.White,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    },
-                                    onClick = {
-                                        showQualityMenu = false
-                                        onQualitySelected(option)
-                                    },
+                            Icon(
+                                painter = painterResource(R.drawable.ic_speed),
+                                contentDescription = stringResource(PlayerR.string.playback_speed),
+                                tint = Color.White,
+                                modifier = if (currentSpeed != 1.0f) Modifier.size(20.dp) else Modifier,
+                            )
+                            if (currentSpeed != 1.0f) {
+                                Text(
+                                    text = formatSpeed(currentSpeed),
+                                    color = Color.White,
+                                    fontSize = 10.sp,
+                                    lineHeight = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
                     }
-                } else {
-                    // 只有一个清晰度，只显示标签不可点击
-                    Box(
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 12.dp),
-                    ) {
-                        Text(
-                            text = currentQualityLabel,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White,
+                }
+
+                Spacer(modifier = Modifier.size(8.dp))
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    // 清晰度按钮：只有多个可选清晰度时才显示可点击的 DropdownMenu
+                    if (currentQualityLabel.isNotEmpty()) {
+                        if (qualityOptions.size > 1) {
+                            var showQualityMenu by remember { mutableStateOf(false) }
+                            Box {
+                                // 使用自适应宽度的 Box 替代 PlayerButton，避免文本被方形按钮截断
+                                Box(
+                                    modifier = Modifier
+                                        .defaultMinSize(minHeight = 48.dp)
+                                        .noRippleClickable { showQualityMenu = true }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = currentQualityLabel,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color.White,
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showQualityMenu,
+                                    onDismissRequest = { showQualityMenu = false },
+                                ) {
+                                    qualityOptions.forEach { option ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = option.label,
+                                                    color = Color.White,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                )
+                                            },
+                                            onClick = {
+                                                showQualityMenu = false
+                                                onQualitySelected(option)
+                                            },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            // 只有一个清晰度，只显示标签不可点击
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 8.dp, vertical = 12.dp),
+                            ) {
+                                Text(
+                                    text = currentQualityLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                )
+                            }
+                        }
+                    }
+                    PlayerButton(onClick = onPlaylistClick) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_playlist),
+                            contentDescription = stringResource(PlayerR.string.playlist),
                         )
                     }
                 }
-            }
-            PlayerButton(onClick = onPlaylistClick) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_playlist),
-                    contentDescription = stringResource(PlayerR.string.playlist),
-                )
             }
         }
     }
@@ -292,6 +317,27 @@ private fun PlayerSeekbar(
     onSeek: (Float) -> Unit,
     onSeekFinished: () -> Unit,
 ) {
+    var isDragging by remember { mutableStateOf(false) }
+    val currentOnSeekFinished by rememberUpdatedState(onSeekFinished)
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (isDragging) {
+                isDragging = false
+                currentOnSeekFinished()
+            }
+        }
+    }
+
+    val handleValueChange: (Float) -> Unit = {
+        isDragging = true
+        onSeek(it)
+    }
+    val handleValueChangeFinished: () -> Unit = {
+        isDragging = false
+        onSeekFinished()
+    }
+
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         if (LocalUseMaterialYouControls.current) {
             MaterialYouSlider(
@@ -300,8 +346,8 @@ private fun PlayerSeekbar(
                 valueRange = 0f..duration,
                 bufferedFraction = bufferedFraction,
                 speedMarkFraction = speedMarkFraction,
-                onValueChange = onSeek,
-                onValueChangeFinished = onSeekFinished,
+                onValueChange = handleValueChange,
+                onValueChangeFinished = handleValueChangeFinished,
             )
         } else {
             SimpleSlider(
@@ -310,8 +356,8 @@ private fun PlayerSeekbar(
                 valueRange = 0f..duration,
                 bufferedFraction = bufferedFraction,
                 speedMarkFraction = speedMarkFraction,
-                onValueChange = onSeek,
-                onValueChangeFinished = onSeekFinished,
+                onValueChange = handleValueChange,
+                onValueChangeFinished = handleValueChangeFinished,
             )
         }
     }

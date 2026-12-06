@@ -414,7 +414,7 @@ internal fun MediaPickerScreen(
                                                     folder.mediaList.forEach { selectionManager.selectVideo(it) }
                                                 }
                                             } else {
-                                                selectionManager.clearSelection()
+                                                selectionManager.exitSelectionMode()
                                             }
                                         },
                                     )
@@ -450,7 +450,7 @@ internal fun MediaPickerScreen(
                             onPlayAction = {
                                 val videoUris = selectionManager.allSelectedVideos.map { it.uriString.toUri() }
                                 onPlayVideos(videoUris, videoUris.first(), false)
-                                selectionManager.clearSelection()
+                                selectionManager.exitSelectionMode()
                             },
                             onRenameAction = {
                                 val selectedVideo = selectionManager.selectedVideos.firstOrNull() ?: return@SelectionActionsSheet
@@ -463,7 +463,7 @@ internal fun MediaPickerScreen(
                                 val video = (uiState.mediaDataState as? DataState.Success)?.value?.mediaList
                                     ?.find { it.uriString == selectedVideo.uriString } ?: return@SelectionActionsSheet
                                 showInfoActionFor = video
-                                selectionManager.clearSelection()
+                                selectionManager.exitSelectionMode()
                             },
                             onShareAction = {
                                 onEvent(MediaPickerUiEvent.ShareVideos(selectionManager.allSelectedVideos.map { it.uriString }))
@@ -471,7 +471,7 @@ internal fun MediaPickerScreen(
                             onDeleteAction = {
                                 if (MediaService.willSystemAsksForDeleteConfirmation()) {
                                     onEvent(MediaPickerUiEvent.DeleteVideos(selectionManager.allSelectedVideos.map { it.uriString }))
-                                    selectionManager.clearSelection()
+                                    selectionManager.exitSelectionMode()
                                 } else {
                                     showDeleteVideosConfirmation = true
                                 }
@@ -502,7 +502,7 @@ internal fun MediaPickerScreen(
                     if (selectionManager.isInSelectionMode || selectedTab != 0) return@Scaffold
 
                     FloatingActionButtonMenu(
-                        modifier = Modifier.padding(bottom = 80.dp),
+                        modifier = if (useFloatingBottomBar) Modifier.padding(bottom = 80.dp) else Modifier,
                         expanded = isFabExpanded,
                         button = {
                             ToggleFloatingActionButton(
@@ -575,13 +575,18 @@ internal fun MediaPickerScreen(
                 },
                 containerColor = MaterialTheme.colorScheme.mediaPage,
             ) { scaffoldPadding ->
+                val scrollBottomPadding = if (useFloatingBottomBar) {
+                    88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                } else {
+                    scaffoldPadding.calculateBottomPadding()
+                }
                 val contentPadding = if (useFloatingBottomBar) {
                     PaddingValues(
                         top = scaffoldPadding.calculateTopPadding(),
                         bottom = if (audiobookInDetail) {
                             scaffoldPadding.calculateBottomPadding()
                         } else {
-                            88.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+                            scrollBottomPadding
                         },
                     )
                 } else {
@@ -591,143 +596,155 @@ internal fun MediaPickerScreen(
                 val tabStateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
                 val animateTabs = uiState.preferences.navAnimationsEnabled
                 val slideTabs = uiState.preferences.useTabSlideAnimation
-                AnimatedContent(
-                    targetState = selectedTab,
-                    modifier = Modifier.fillMaxSize()
-                        .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
-                    transitionSpec = {
-                        if (!animateTabs) {
-                            EnterTransition.None togetherWith ExitTransition.None
-                        } else if (!slideTabs) {
-                            fadeIn(tween(240, easing = EaseOutCubic)) togetherWith
-                                fadeOut(tween(180, easing = EaseOutCubic))
-                        } else {
-                            val dir = if (targetState > initialState) 1 else -1
-                            val spec = spring<androidx.compose.ui.unit.IntOffset>(
-                                dampingRatio = 1f,
-                                stiffness = 420f,
-                            )
-                            slideInHorizontally(animationSpec = spec) { dir * it } togetherWith
-                                slideOutHorizontally(animationSpec = spec) { -dir * it }
-                        }
-                    },
-                    label = "TabTransition",
-                ) { tab ->
-                    // 正文控件采样独立页面底层，外层导航仍采样完整页面。
-                    MediaControlsBackdrop(MaterialTheme.colorScheme.mediaPage, glow = false) {
-                        tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
-                            when (tab) {
-                                0 -> {
-                                    when (uiState.mediaDataState) {
-                                        is DataState.Error -> {
-                                        }
+                CompositionLocalProvider(LocalMediaScrollBottomPadding provides scrollBottomPadding) {
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        modifier = Modifier.fillMaxSize()
+                            .then(if (useLiquidGlass) Modifier.layerBackdrop(backdrop) else Modifier),
+                        transitionSpec = {
+                            if (!animateTabs) {
+                                EnterTransition.None togetherWith ExitTransition.None
+                            } else if (!slideTabs) {
+                                fadeIn(tween(240, easing = EaseOutCubic)) togetherWith
+                                    fadeOut(tween(180, easing = EaseOutCubic))
+                            } else {
+                                val dir = if (targetState > initialState) 1 else -1
+                                val spec = spring<androidx.compose.ui.unit.IntOffset>(
+                                    dampingRatio = 1f,
+                                    stiffness = 420f,
+                                )
+                                slideInHorizontally(animationSpec = spec) { dir * it } togetherWith
+                                    slideOutHorizontally(animationSpec = spec) { -dir * it }
+                            }
+                        },
+                        label = "TabTransition",
+                    ) { tab ->
+                        // 正文控件采样独立页面底层，外层导航仍采样完整页面。
+                        MediaControlsBackdrop(MaterialTheme.colorScheme.mediaPage, glow = false) {
+                            tabStateHolder.SaveableStateProvider(key = "picker_tab_$tab") {
+                                when (tab) {
+                                    0 -> {
+                                        when (uiState.mediaDataState) {
+                                            is DataState.Error -> {
+                                            }
 
-                                        is DataState.Loading -> {
-                                            com.fluxplayer.app.core.ui.components.MediaListSkeleton(contentPadding = contentPadding)
-                                        }
+                                            is DataState.Loading -> {
+                                                com.fluxplayer.app.core.ui.components.MediaListSkeleton(contentPadding = contentPadding)
+                                            }
 
-                                        is DataState.Success -> {
-                                            PullToRefreshBox(
-                                                modifier = Modifier
-                                                    .fillMaxSize()
-                                                    .padding(top = contentPadding.calculateTopPadding())
-                                                    .padding(start = contentPadding.calculateStartPadding(LocalLayoutDirection.current))
-                                                    .background(MaterialTheme.colorScheme.mediaPage),
-                                                isRefreshing = uiState.refreshing,
-                                                onRefresh = { onEvent(MediaPickerUiEvent.Refresh) },
-                                            ) {
-                                                val updatedScaffoldPadding = contentPadding.copy(top = 0.dp, start = 0.dp)
-                                                PermissionMissingView(
-                                                    isGranted = permissionState.status.isGranted,
-                                                    showRationale = permissionState.status.shouldShowRationale,
-                                                    permission = permissionState.permission,
-                                                    launchPermissionRequest = { permissionState.launchPermissionRequest() },
+                                            is DataState.Success -> {
+                                                PullToRefreshBox(
+                                                    modifier = Modifier
+                                                        .fillMaxSize()
+                                                        .padding(top = contentPadding.calculateTopPadding())
+                                                        .padding(start = contentPadding.calculateStartPadding(LocalLayoutDirection.current))
+                                                        .background(MaterialTheme.colorScheme.mediaPage),
+                                                    isRefreshing = uiState.refreshing,
+                                                    onRefresh = { onEvent(MediaPickerUiEvent.Refresh) },
                                                 ) {
-                                                    val rootFolder = uiState.mediaDataState.value
-                                                    if (rootFolder == null || rootFolder.folderList.isEmpty() && rootFolder.mediaList.isEmpty()) {
-                                                        NoVideosFound(contentPadding = updatedScaffoldPadding)
-                                                        return@PermissionMissingView
+                                                    val updatedScaffoldPadding = contentPadding.copy(top = 0.dp, start = 0.dp)
+                                                    PermissionMissingView(
+                                                        isGranted = permissionState.status.isGranted,
+                                                        showRationale = permissionState.status.shouldShowRationale,
+                                                        permission = permissionState.permission,
+                                                        launchPermissionRequest = { permissionState.launchPermissionRequest() },
+                                                    ) {
+                                                        val rootFolder = uiState.mediaDataState.value
+                                                        if (rootFolder == null || rootFolder.folderList.isEmpty() && rootFolder.mediaList.isEmpty()) {
+                                                            NoVideosFound(contentPadding = updatedScaffoldPadding)
+                                                            return@PermissionMissingView
+                                                        }
+                                                        MediaView(
+                                                            rootFolder = rootFolder,
+                                                            preferences = uiState.preferences,
+                                                            playedUriSet = uiState.playedUriSet,
+                                                            onFolderClick = onFolderClick,
+                                                            onVideoClick = { onPlayVideo(it, null) },
+                                                            selectionManager = selectionManager,
+                                                            lazyGridState = lazyGridState,
+                                                            contentPadding = updatedScaffoldPadding,
+                                                            onVideoLoaded = { onEvent(MediaPickerUiEvent.AddToSync(it)) },
+                                                        )
                                                     }
-                                                    MediaView(
-                                                        rootFolder = rootFolder,
-                                                        preferences = uiState.preferences,
-                                                        playedUriSet = uiState.playedUriSet,
-                                                        onFolderClick = onFolderClick,
-                                                        onVideoClick = { onPlayVideo(it, null) },
-                                                        selectionManager = selectionManager,
-                                                        lazyGridState = lazyGridState,
-                                                        contentPadding = updatedScaffoldPadding,
-                                                        onVideoLoaded = { onEvent(MediaPickerUiEvent.AddToSync(it)) },
-                                                    )
                                                 }
                                             }
                                         }
                                     }
-                                }
 
-                                1 -> {
-                                    BrowseTabs(
-                                        onPlayVideo = onPlayVideo,
-                                        onPlayVideos = onPlayVideos,
-                                        onSettingsClick = onSettingsClick,
-                                        selectedProvider = selectedProvider,
-                                        onProviderSelected = {
-                                            selectedProvider = it
-                                            cloudSelectionProvider = null
-                                        },
-                                        onCloudSelectionModeChanged = { provider, active ->
-                                            if (provider == selectedProvider && selectedTab == 1) {
-                                                cloudSelectionProvider = provider.takeIf { active }
-                                            }
-                                        },
-                                        onProviderLogoutChanged = { providerLogout = it },
-                                        preferences = uiState.preferences,
-                                        onProviderReordered = { onEvent(MediaPickerUiEvent.ReorderProviders(it)) },
-                                        navigateToDirParam = navigateToDirParam,
-                                        onNavigateToDirConsumed = { navigateToDirParam = null },
-                                        webDavServers = activeWebDavServers,
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(
-                                                if (useFloatingBottomBar || selectedProvider == null) {
-                                                    contentPadding.copy(bottom = 0.dp)
-                                                } else {
-                                                    contentPadding
+                                    1 -> {
+                                        val browseConsumesBottom = !useFloatingBottomBar && selectedProvider != null
+                                        CompositionLocalProvider(
+                                            LocalMediaScrollBottomPadding provides if (browseConsumesBottom) 0.dp else scrollBottomPadding,
+                                        ) {
+                                            BrowseTabs(
+                                                onPlayVideo = onPlayVideo,
+                                                onPlayVideos = onPlayVideos,
+                                                onSettingsClick = onSettingsClick,
+                                                selectedProvider = selectedProvider,
+                                                onProviderSelected = {
+                                                    selectedProvider = it
+                                                    cloudSelectionProvider = null
                                                 },
-                                            ),
-                                    )
-                                }
-
-                                2 -> {
-                                    HistoryTabContent(
-                                        onPlayVideo = onPlayVideo,
-                                        onPlayVideos = onPlayVideos,
-                                        onNavigateToCloudDir = { providerId, fileId, label ->
-                                            onTabSelected(1) // 切换到"浏览"Tab
-                                            selectedProvider = providerId
-                                            navigateToDirParam = fileId to label
-                                        },
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(contentPadding.copy(bottom = 0.dp)),
-                                    )
-                                }
-
-                                3 -> {
-                                    AudiobookTabContent(
-                                        onPlayChapter = onPlayAudioChapter,
-                                        onShowingDetailChanged = { audiobookInDetail = it },
-                                        onNavigationChanged = { audiobookNavigation = it },
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(
-                                                if (useFloatingBottomBar || audiobookNavigation == null) {
-                                                    contentPadding.copy(bottom = 0.dp)
-                                                } else {
-                                                    contentPadding
+                                                onCloudSelectionModeChanged = { provider, active ->
+                                                    if (provider == selectedProvider && selectedTab == 1) {
+                                                        cloudSelectionProvider = provider.takeIf { active }
+                                                    }
                                                 },
-                                            ),
-                                    )
+                                                onProviderLogoutChanged = { providerLogout = it },
+                                                preferences = uiState.preferences,
+                                                onProviderReordered = { onEvent(MediaPickerUiEvent.ReorderProviders(it)) },
+                                                navigateToDirParam = navigateToDirParam,
+                                                onNavigateToDirConsumed = { navigateToDirParam = null },
+                                                webDavServers = activeWebDavServers,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(
+                                                        if (useFloatingBottomBar || selectedProvider == null) {
+                                                            contentPadding.copy(bottom = 0.dp)
+                                                        } else {
+                                                            contentPadding
+                                                        },
+                                                    ),
+                                            )
+                                        }
+                                    }
+
+                                    2 -> {
+                                        HistoryTabContent(
+                                            onPlayVideo = onPlayVideo,
+                                            onPlayVideos = onPlayVideos,
+                                            onNavigateToCloudDir = { providerId, fileId, label ->
+                                                onTabSelected(1) // 切换到"浏览"Tab
+                                                selectedProvider = providerId
+                                                navigateToDirParam = fileId to label
+                                            },
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(contentPadding.copy(bottom = 0.dp)),
+                                        )
+                                    }
+
+                                    3 -> {
+                                        val audiobookConsumesBottom = !useFloatingBottomBar && audiobookNavigation != null
+                                        CompositionLocalProvider(
+                                            LocalMediaScrollBottomPadding provides if (audiobookConsumesBottom) 0.dp else scrollBottomPadding,
+                                        ) {
+                                            AudiobookTabContent(
+                                                onPlayChapter = onPlayAudioChapter,
+                                                onShowingDetailChanged = { audiobookInDetail = it },
+                                                onNavigationChanged = { audiobookNavigation = it },
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .padding(
+                                                        if (useFloatingBottomBar || audiobookNavigation == null) {
+                                                            contentPadding.copy(bottom = 0.dp)
+                                                        } else {
+                                                            contentPadding
+                                                        },
+                                                    ),
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -799,7 +816,7 @@ internal fun MediaPickerScreen(
                 onDone = {
                     onEvent(MediaPickerUiEvent.RenameVideo(video.uriString.toUri(), it))
                     showRenameActionFor = null
-                    selectionManager.clearSelection()
+                    selectionManager.exitSelectionMode()
                 },
             )
         }
@@ -827,7 +844,7 @@ internal fun MediaPickerScreen(
                 selectedFolders = selectionManager.selectedFolders,
                 onConfirm = {
                     onEvent(MediaPickerUiEvent.DeleteVideos(selectionManager.allSelectedVideos.map { it.uriString }))
-                    selectionManager.clearSelection()
+                    selectionManager.exitSelectionMode()
                     showDeleteVideosConfirmation = false
                 },
                 onCancel = { showDeleteVideosConfirmation = false },

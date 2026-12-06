@@ -33,14 +33,17 @@ class GetSortedFolderTreeUseCase @Inject constructor(
             } ?: Folder.rootFolder
 
             val sort = Sort(by = sortBy, order = sortOrder)
-            val excludedSet = excludeFolders.toHashSet()
+            val normalizedExcluded = excludeFolders.normalizeExcludedFolders()
+            if (folderPath != null && folderPath.isPathExcluded(normalizedExcluded)) {
+                return@combine null
+            }
             val foldersByParent = folders.groupBy { it.parentPath }
 
             currentFolder.copy(
                 folderList = buildFoldersFor(
                     path = currentFolder.path,
                     foldersByParent = foldersByParent,
-                    excludedSet = excludedSet,
+                    normalizedExcluded = normalizedExcluded,
                 ),
             ).let { folder ->
                 if (folderPath == null) folder.getInitialFolderWithContent() else folder
@@ -63,11 +66,11 @@ class GetSortedFolderTreeUseCase @Inject constructor(
     private fun buildFoldersFor(
         path: String,
         foldersByParent: Map<String?, List<Folder>>,
-        excludedSet: Set<String>,
+        normalizedExcluded: List<String>,
     ): List<Folder> {
         val children = foldersByParent[path] ?: return emptyList()
         return children.mapNotNull { directory ->
-            if (directory.path in excludedSet) return@mapNotNull null
+            if (directory.path.isPathExcluded(normalizedExcluded)) return@mapNotNull null
             Folder(
                 name = directory.name,
                 path = directory.path,
@@ -76,7 +79,7 @@ class GetSortedFolderTreeUseCase @Inject constructor(
                 folderList = buildFoldersFor(
                     path = directory.path,
                     foldersByParent = foldersByParent,
-                    excludedSet = excludedSet,
+                    normalizedExcluded = normalizedExcluded,
                 ),
             )
         }

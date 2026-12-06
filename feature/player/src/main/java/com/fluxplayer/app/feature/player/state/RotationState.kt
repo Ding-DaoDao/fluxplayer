@@ -52,7 +52,10 @@ class RotationState(
     var currentRequestedOrientation: Int by mutableIntStateOf(activity.requestedOrientation)
         private set
 
+    private var hasManualOrientationOverride = false
+
     fun rotate() {
+        hasManualOrientationOverride = true
         activity.requestedOrientation = when (activity.resources.configuration.orientation) {
             Configuration.ORIENTATION_LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -74,12 +77,16 @@ class RotationState(
     suspend fun observe() {
         setOrientation()
         player.listen { events ->
+            if (events.contains(Player.EVENT_MEDIA_ITEM_TRANSITION)) {
+                hasManualOrientationOverride = false
+            }
             // Delay rotation until player is ready (buffering complete),
             // avoiding jarring orientation changes during the loading spinner.
             if (events.contains(Player.EVENT_PLAYBACK_STATE_CHANGED) &&
                 player.playbackState == Player.STATE_READY
             ) {
-                if (screenOrientation == ScreenOrientation.VIDEO_ORIENTATION &&
+                if (!hasManualOrientationOverride &&
+                    screenOrientation == ScreenOrientation.VIDEO_ORIENTATION &&
                     player.videoSize.width > 0 &&
                     player.videoSize.height > 0
                 ) {
@@ -92,6 +99,7 @@ class RotationState(
     fun updatePreference(preference: ScreenOrientation) {
         if (screenOrientation == preference) return
         screenOrientation = preference
+        hasManualOrientationOverride = false
         setOrientation(force = true)
     }
 

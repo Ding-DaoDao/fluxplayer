@@ -132,7 +132,14 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
         event(AppearancePreferencesEvent.UpdatePreferences(change))
     }
     FluxSettingsScaffold(stringResource(R.string.appearance_name), onBack) { padding ->
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(28.dp)) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp)
+                .padding(bottom = padding.calculateBottomPadding() + 24.dp),
+            verticalArrangement = Arrangement.spacedBy(28.dp),
+        ) {
             Spacer(Modifier.height(padding.calculateTopPadding()))
             SettingsCard(SettingsCardPosition.SINGLE) { ThemeComparison(p) }
             SettingsGroup(stringResource(R.string.avbox_theme_color)) {
@@ -160,12 +167,24 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
                         Text(stringResource(R.string.avbox_theme_liquid_glass_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                SettingsCard(SettingsCardPosition.MIDDLE) {
+                SettingsCard(SettingsCardPosition.LAST) {
                     SettingsSwitchRow(stringResource(R.string.avbox_theme_nav_bar), p.useLiquidGlass, enabled = supportsGlass) { checked -> update { it.copy(useLiquidGlass = checked, useFloatingBottomBar = if (checked) true else it.useFloatingBottomBar, navStyle = if (checked) NavStyle.DOCK else it.navStyle) } }
                 }
-                Text(stringResource(R.string.glass_nav_settings_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                if (!glassActive) Text(stringResource(R.string.glass_settings_inactive), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                SettingsCard(SettingsCardPosition.MIDDLE) { SettingsSwitchRow(stringResource(R.string.avbox_theme_app_controls), p.glassControlsEnabled, enabled = supportsGlass) { checked -> update { it.copy(glassControlsEnabled = checked) } } }
+                Text(
+                    text = stringResource(R.string.glass_nav_settings_hint),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                )
+                if (!glassActive) {
+                    Text(
+                        text = stringResource(R.string.glass_settings_inactive),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+                    )
+                }
+                SettingsCard(SettingsCardPosition.FIRST) { SettingsSwitchRow(stringResource(R.string.avbox_theme_app_controls), p.glassControlsEnabled, enabled = supportsGlass) { checked -> update { it.copy(glassControlsEnabled = checked) } } }
                 SettingsCard(SettingsCardPosition.MIDDLE) { GlassSliderRow(stringResource(R.string.avbox_theme_blur), blur, 0f..40f, { blur = it }, { update { it.copy(glassBlurDp = blur) } }, enabled = glassActive) }
                 SettingsCard(SettingsCardPosition.MIDDLE) { GlassSliderRow(stringResource(R.string.avbox_theme_distortion), distortion, 0f..30f, { distortion = it }, { update { it.copy(glassDistortionDp = distortion) } }, enabled = glassActive) }
                 SettingsCard(SettingsCardPosition.MIDDLE) { GlassSliderRow(stringResource(R.string.avbox_theme_translucency), translucency, 0f..1f, { translucency = it }, { update { it.copy(glassTranslucency = translucency) } }, "${(translucency * 100f).roundToInt()}%", enabled = glassActive) }
@@ -173,7 +192,20 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
             }
             ListSectionTitle(text = "导航与布局")
             Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                PreferenceSwitch(stringResource(R.string.floating_bottom_bar), isChecked = p.useFloatingBottomBar, onClick = { update { it.copy(useFloatingBottomBar = !it.useFloatingBottomBar) } }, isFirstItem = true)
+                PreferenceSwitch(
+                    stringResource(R.string.floating_bottom_bar),
+                    isChecked = p.useFloatingBottomBar,
+                    onClick = {
+                        update {
+                            val nextFloating = !it.useFloatingBottomBar
+                            it.copy(
+                                useFloatingBottomBar = nextFloating,
+                                useLiquidGlass = if (nextFloating) it.useLiquidGlass else false,
+                            )
+                        }
+                    },
+                    isFirstItem = true,
+                )
                 ClickablePreferenceItem(stringResource(R.string.nav_style), description = p.navStyle.label, enabled = p.useFloatingBottomBar, onClick = { event(AppearancePreferencesEvent.ShowDialog(AppearancePreferenceDialog.NavStyle)) })
                 PreferenceSwitch("导航切换动画", isChecked = p.navAnimationsEnabled, onClick = { update { it.copy(navAnimationsEnabled = !it.navAnimationsEnabled) } })
                 PreferenceSwitch(
@@ -215,7 +247,7 @@ private fun AppearanceContent(state: AppearancePreferencesUiState, event: (Appea
                     })
                 }
                 AppearancePreferenceDialog.StartupPage -> items(com.fluxplayer.app.core.model.StartupPage.entries) { page ->
-                    com.fluxplayer.app.core.ui.components.RadioTextButton(page.name, page == p.startupPage, onClick = {
+                    com.fluxplayer.app.core.ui.components.RadioTextButton(page.name(), page == p.startupPage, onClick = {
                         event(AppearancePreferencesEvent.UpdateStartupPage(page))
                         event(AppearancePreferencesEvent.ShowDialog(null))
                     })

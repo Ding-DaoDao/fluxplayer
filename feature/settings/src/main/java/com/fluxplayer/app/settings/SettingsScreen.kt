@@ -47,7 +47,7 @@ fun SettingsScreen(
                 R.string.settings_group_interface to listOf(SettingRow.APPEARANCE, SettingRow.MEDIA_LIBRARY),
                 R.string.settings_group_playback to listOf(SettingRow.PLAYER, SettingRow.GESTURES, SettingRow.AUDIO, SettingRow.SUBTITLE),
                 R.string.settings_group_content to listOf(SettingRow.AUDIOBOOK, SettingRow.WEBDAV, SettingRow.OPENLIST),
-                R.string.settings_group_data to listOf(SettingRow.STORAGE, SettingRow.BACKUP, SettingRow.GENERAL, SettingRow.ABOUT),
+                R.string.settings_group_data to listOf(SettingRow.STORAGE, SettingRow.BACKUP, SettingRow.GENERAL, SettingRow.MCP, SettingRow.ABOUT),
             )
         }
         Column(
@@ -60,7 +60,6 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             AppInfoHeaderCard(version)
-            SettingsDestination(SettingRow.MCP, first = true, last = true) { onItemClick(Setting.MCP) }
             groups.forEach { (label, rows) ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(

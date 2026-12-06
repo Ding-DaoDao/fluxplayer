@@ -59,6 +59,7 @@ import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.R as UiR
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import com.fluxplayer.app.feature.videopicker.composables.LocalCloudNavigateBack
 import com.fluxplayer.app.feature.videopicker.composables.LocalCloudSelectionChanged
 import com.fluxplayer.app.feature.videopicker.persondrive.PersonalDriveBrowserTabContent
 import com.fluxplayer.app.feature.videopicker.persondrive.Pan115BrowserViewModel
@@ -247,7 +248,10 @@ fun BrowseTabs(
                 }
             }
 
-            CompositionLocalProvider(LocalCloudSelectionChanged provides { active -> onCloudSelectionModeChanged(provider, active) }) {
+            CompositionLocalProvider(
+                LocalCloudSelectionChanged provides { active -> onCloudSelectionModeChanged(provider, active) },
+                LocalCloudNavigateBack provides { onProviderSelected(null) },
+            ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     when (provider) {
                         "pan115" -> PersonalDriveBrowserTabContent(

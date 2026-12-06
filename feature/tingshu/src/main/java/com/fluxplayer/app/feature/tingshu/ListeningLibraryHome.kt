@@ -3,6 +3,7 @@ package com.fluxplayer.app.feature.tingshu
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -286,7 +287,7 @@ fun ListeningLibraryHome(
     }
     LazyVerticalGrid(
         state = gridState,
-        columns = LocalMediaPreferences.current.mediaGridColumns.coerceIn(0, 6).let { if (it == 0) GridCells.Adaptive(150.dp) else GridCells.Fixed(it) },
+        columns = LocalMediaPreferences.current.mediaGridColumns.let { if (it <= 0) GridCells.Adaptive(150.dp) else GridCells.Fixed(it.coerceIn(1, 3)) },
         modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(20.dp, 12.dp, 20.dp, 28.dp + LocalMediaScrollBottomPadding.current),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -347,7 +348,7 @@ fun ListeningLibraryHome(
                     grid = !grid
                     preferences.edit().putBoolean("grid", grid).apply()
                 }) {
-                    Icon(if (grid) NextIcons.ViewAgenda else NextIcons.DashBoard, if (grid) "切换为列表" else "切换为网格", tint = colors.onSurfaceVariant)
+                    Icon(if (grid) NextIcons.ViewAgenda else NextIcons.GridView, if (grid) "切换为列表" else "切换为网格", tint = colors.onSurfaceVariant)
                 }
             }
         }
@@ -364,9 +365,61 @@ fun ListeningLibraryHome(
         ) { entry ->
             val book = entry.book
             val cover = if (entry.localBook != null) entry.localBook.coverUri else rememberSourceCover(book.sourceId, book.coverUrl, repository)
-            // 最近收听记录已有完整书籍数据，点击直接从保存进度续播。
-            val open = {
-                resumeBook(entry.localBook, book)
+            // 最近收听记录已有完整书籍数据，点击直接从保存进度续播并进入播放页。
+            val open: () -> Unit = open@{
+                val local = entry.localBook
+                if (local != null) {
+                    val liveLocal = LocalAudiobookPlayback.state.value
+                    if (liveLocal.bookPath == local.folderPath && liveLocal.chapterUri.isNotBlank()) {
+                        context.startActivity(
+                            Intent(context, PlayerActivity::class.java).apply {
+                                data = Uri.parse(liveLocal.chapterUri)
+                                putExtra("audio_only", true)
+                                putExtra("cover_uri", liveLocal.coverUri)
+                                putExtra("reopen_audiobook", true)
+                            },
+                        )
+                        return@open
+                    }
+                    val saved = localResume[local.folderPath].orEmpty()
+                    if (saved.startsWith("-1|")) {
+                        backgroundPlayer.reportError("上次收听的章节已移除，请打开本地书库重新选择章节")
+                        return@open
+                    }
+                    val index = (saved.substringBefore('|').toIntOrNull() ?: 0).coerceIn(0, local.chapters.lastIndex.coerceAtLeast(0))
+                    val savedPosition = (saved.substringAfter('|').toLongOrNull() ?: 0L).coerceAtLeast(0L)
+                    local.chapters.getOrNull(index)?.let { chapter ->
+                        context.startActivity(
+                            Intent(context, PlayerActivity::class.java).apply {
+                                action = Intent.ACTION_VIEW
+                                data = chapter.uri
+                                putExtra("audio_only", true)
+                                putExtra("cover_uri", local.coverUri?.toString())
+                                putExtra("start_position_ms", savedPosition)
+                            },
+                        )
+                    }
+                } else {
+                    val liveOnline = ListeningPlayback.state.value
+                    if (liveOnline.book?.key == book.key && !liveOnline.resolving && liveOnline.error == null) {
+                        context.startActivity(
+                            Intent(context, TingshuPlayerActivity::class.java).putExtra("reopen", true),
+                        )
+                        return@open
+                    }
+                    val saved = repository.progress(book.key)
+                    val savedIndex = book.episodes.indexOfFirst { it.url == saved.episodeUrl }
+                    val index = savedIndex.coerceAtLeast(0)
+                    val savedPosition = resumePosition(savedIndex, saved.position)
+                    ListeningPlayback.selecting(book, index, savedPosition)
+                    context.startActivity(
+                        Intent(context, TingshuPlayerActivity::class.java)
+                            .putExtra("book", book.key)
+                            .putExtra("index", index)
+                            .putExtra("episode_url", book.episodes.getOrNull(index)?.url)
+                            .putExtra("position", savedPosition),
+                    )
+                }
             }
             if (recentGrid) {
                 RecentBookGridCard(book, entry.progress, cover, open, onLongClick = { removingBook = book })
@@ -718,7 +771,8 @@ private fun EmptySourceEntryCard() {
     val colors = FluxTheme.colorScheme
     Surface(
         shape = HomeShapeMedium,
-        color = colors.surfaceBright,
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.45f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(

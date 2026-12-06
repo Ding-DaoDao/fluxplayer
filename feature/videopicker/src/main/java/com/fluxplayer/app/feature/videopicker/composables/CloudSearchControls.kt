@@ -221,8 +221,8 @@ internal fun CloudSearchInputBar(
                     enter = scaleIn(tween(150, easing = EaseOutCubic)) + fadeIn(tween(150)),
                     exit = scaleOut(tween(120, easing = EaseOutCubic)) + fadeOut(tween(120)),
                 ) {
-                    IconButton(onClick = onClear, modifier = Modifier.size(34.dp)) {
-                        Icon(NextIcons.Close, "清除搜索", Modifier.size(17.dp), tint = colors.onSurfaceVariant)
+                    IconButton(onClick = onClear, modifier = Modifier.size(40.dp)) {
+                        Icon(NextIcons.Close, "清除搜索", Modifier.size(18.dp), tint = colors.onSurfaceVariant)
                     }
                 }
             }
@@ -430,12 +430,12 @@ internal fun CloudSearchHistoryPane(
                                 )
                                 IconButton(
                                     onClick = { history.remove(term) },
-                                    modifier = Modifier.size(28.dp),
+                                    modifier = Modifier.size(40.dp),
                                 ) {
                                     Icon(
                                         imageVector = NextIcons.Close,
                                         contentDescription = "删除搜索历史：$term",
-                                        modifier = Modifier.size(14.dp),
+                                        modifier = Modifier.size(16.dp),
                                         tint = colors.onSurfaceVariant,
                                     )
                                 }

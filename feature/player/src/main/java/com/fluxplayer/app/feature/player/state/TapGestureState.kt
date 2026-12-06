@@ -75,8 +75,6 @@ class TapGestureState(
         }
 
     fun handleDoubleTap(offset: Offset, size: IntSize) {
-        if (!player.isCurrentMediaItemSeekable) return
-
         val action = when (doubleTapGesture) {
             DoubleTapGesture.FAST_FORWARD_AND_REWIND -> {
                 val viewCenterX = size.width / 2
@@ -102,6 +100,7 @@ class TapGestureState(
 
         when (action) {
             DoubleTapAction.SEEK_BACKWARD -> {
+                if (!player.isCurrentMediaItemSeekable) return
                 player.seekTo(player.currentPosition - seekIncrementMillis)
                 if (seekMillis > 0L) {
                     seekMillis = 0L
@@ -111,6 +110,7 @@ class TapGestureState(
             }
 
             DoubleTapAction.SEEK_FORWARD -> {
+                if (!player.isCurrentMediaItemSeekable) return
                 player.seekTo(player.currentPosition + seekIncrementMillis)
                 if (seekMillis < 0L) {
                     seekMillis = 0L

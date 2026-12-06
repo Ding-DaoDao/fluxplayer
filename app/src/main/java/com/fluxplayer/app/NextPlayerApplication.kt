@@ -11,7 +11,6 @@ import com.fluxplayer.app.core.data.cloud189.C189SessionKeeper
 import com.fluxplayer.app.core.data.openlist.OpenListManager
 import com.fluxplayer.app.core.data.openlist.OpenListManagerProvider
 import com.fluxplayer.app.core.data.openlist.OpenListService
-import com.fluxplayer.app.core.data.repository.MediaRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
 import com.fluxplayer.app.core.tingshu.ListeningAudioPreferencesProvider
 import com.fluxplayer.app.crash.CrashActivity
@@ -49,9 +48,6 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
     lateinit var autoBackupHelper: Lazy<AutoBackupHelper>
 
     @Inject
-    lateinit var mediaRepository: Lazy<MediaRepository>
-
-    @Inject
     lateinit var mcpExecutor: Lazy<com.fluxplayer.app.mcp.AppMcpExecutor>
 
     lateinit var openListManager: OpenListManager
@@ -84,13 +80,6 @@ class NextPlayerApplication : Application(), SingletonImageLoader.Factory, Liste
         applicationScope.launch(Dispatchers.IO) {
             delay(3_000L)
             autoBackupHelper.get().performAutoBackup(onLaunch = true)
-        }
-
-        // 清理超过 30 天未播放的 media_state 记录（低优先级，延后 5 秒执行）
-        applicationScope.launch(Dispatchers.IO) {
-            delay(5_000L)
-            val thirtyDaysMs = 30L * 24 * 60 * 60 * 1000
-            mediaRepository.get().deleteStaleState(System.currentTimeMillis() - thirtyDaysMs)
         }
     }
 

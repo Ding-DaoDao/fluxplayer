@@ -3,8 +3,10 @@ package com.fluxplayer.app.feature.tingshu
 import android.app.PendingIntent
 import android.content.Intent
 import android.os.Bundle
+import android.util.Log
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -109,6 +111,7 @@ class TingshuPlaybackService : MediaSessionService() {
     private var outroSkipSeconds = 0
     private var sleepEpisodes = 0
     private var preload: Deferred<ListeningResource>? = null
+    private var preloadCacheJob: Job? = null
     private var preloadKey: String? = null
     private var preloadEpisodeUrl: String? = null
     private var preloadAt = 0L
@@ -121,6 +124,7 @@ class TingshuPlaybackService : MediaSessionService() {
     private var artworkBytes: ByteArray = ListeningNotificationArtwork.bytes
     private var destroying = false
     private var requireAudioFocus = true
+    private var outroSkippedIndex: Int? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -133,10 +137,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 refreshJob?.cancel()
                 artworkJob?.cancel()
                 stopTicker()
-                preload?.cancel()
-                preload = null
-                preloadKey = null
-                preloadEpisodeUrl = null
+                clearPreload()
                 activeBook = null
                 player.pause()
                 player.clearMediaItems()
@@ -145,6 +146,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 sleepEpisodes = 0
                 nextAfterSleep = false
                 completedBeforeSleep = null
+                outroSkippedIndex = null
                 ListeningPlayback.mutableState.value = ListeningPlaybackState()
             },
         )
@@ -235,11 +237,6 @@ class TingshuPlaybackService : MediaSessionService() {
                     if (!ListeningPlayback.state.value.resolving) updateState()
                 }
 
-                override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
-                    // 音频焦点被抢占后明确暂停，通知栏显示继续播放并保存中断位置。
-                    if (requireAudioFocus && playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) player.pause()
-                }
-
                 override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                     if (ListeningPlayback.state.value.resolving) return
                     val status = generateSequence<Throwable>(error) { it.cause }.take(12)
@@ -280,7 +277,54 @@ class TingshuPlaybackService : MediaSessionService() {
             headsetPreferences.distinctUntilChanged().collect(player::setHandleAudioBecomingNoisy)
         }
         com.fluxplayer.app.core.mcp.McpPlaybackRegistry.register("tingshu", player)
-        session = MediaSession.Builder(this, player)
+        val sessionPlayer = object : ForwardingPlayer(player) {
+            override fun getAvailableCommands(): Player.Commands = super.getAvailableCommands().buildUpon()
+                .addAll(
+                    COMMAND_SEEK_TO_NEXT,
+                    COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                    COMMAND_SEEK_TO_PREVIOUS,
+                    COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                )
+                .build()
+
+            override fun isCommandAvailable(command: Int): Boolean = when (command) {
+                COMMAND_SEEK_TO_NEXT,
+                COMMAND_SEEK_TO_NEXT_MEDIA_ITEM,
+                COMMAND_SEEK_TO_PREVIOUS,
+                COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM,
+                -> true
+                else -> super.isCommandAvailable(command)
+            }
+
+            override fun hasNextMediaItem(): Boolean {
+                val selected = ListeningPlayback.state.value
+                val book = selected.book ?: return false
+                return selected.index + 1 < book.episodes.size
+            }
+
+            override fun hasPreviousMediaItem(): Boolean {
+                val selected = ListeningPlayback.state.value
+                val book = selected.book ?: return false
+                return selected.index > 0 && book.episodes.isNotEmpty()
+            }
+
+            override fun seekToNext() {
+                selectAdjacentChapter(1)
+            }
+
+            override fun seekToNextMediaItem() {
+                selectAdjacentChapter(1)
+            }
+
+            override fun seekToPrevious() {
+                selectAdjacentChapter(-1)
+            }
+
+            override fun seekToPreviousMediaItem() {
+                selectAdjacentChapter(-1)
+            }
+        }
+        session = MediaSession.Builder(this, sessionPlayer)
             .setId("fluxplayer.tingshu")
             .setShowPlayButtonIfPlaybackIsSuppressed(true)
             .setCallback(object : MediaSession.Callback {
@@ -300,14 +344,6 @@ class TingshuPlaybackService : MediaSessionService() {
                         .add(SessionCommand(ListeningPlayback.REFRESH, Bundle.EMPTY)).build()
                     return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                         .setAvailableSessionCommands(commands)
-                        // 在线播放器只装载当前章节，章节切换统一使用书籍目录命令。
-                        .setAvailablePlayerCommands(
-                            MediaSession.ConnectionResult.DEFAULT_PLAYER_COMMANDS.buildUpon()
-                                .remove(Player.COMMAND_SEEK_TO_PREVIOUS)
-                                .remove(Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
-                                .remove(Player.COMMAND_SEEK_TO_NEXT)
-                                .remove(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM).build(),
-                        )
                         .build()
                 }
 
@@ -328,6 +364,7 @@ class TingshuPlaybackService : MediaSessionService() {
                         ListeningPlayback.SKIP -> {
                             introSkipSeconds = args.getInt("intro").coerceIn(0, 300)
                             outroSkipSeconds = args.getInt("outro").coerceIn(0, 300)
+                            outroSkippedIndex = null
                             // 解析期间以最新选择的书籍保存设置，不能落到旧书或随占位源丢失。
                             (ListeningPlayback.state.value.book ?: activeBook)?.let {
                                 preferences.edit().putInt("${it.key}.intro", introSkipSeconds).putInt("${it.key}.outro", outroSkipSeconds).apply()
@@ -342,7 +379,8 @@ class TingshuPlaybackService : MediaSessionService() {
                             }
                             val key = args.getString("book")
                                 ?: return Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
-                            select(key, args.getInt("index"), args.getLong("position"), args.getString("episode_url"))
+                            val requestedPosition = if (args.containsKey("position")) args.getLong("position") else -1L
+                            select(key, args.getInt("index"), requestedPosition, args.getString("episode_url"))
                         }
                         ListeningPlayback.NEXT -> selectAdjacentChapter(1)
                         ListeningPlayback.PREVIOUS -> selectAdjacentChapter(-1)
@@ -385,18 +423,51 @@ class TingshuPlaybackService : MediaSessionService() {
                 updateState()
                 if (++seconds % 5 == 0) saveProgress()
                 val book = activeBook
-                if (book != null && player.isPlaying && player.duration > 0 &&
-                    player.duration - player.currentPosition <= 60_000 && activeIndex + 1 < book.episodes.size &&
+                val duration = player.duration
+                val currentPosition = player.currentPosition
+                val effectiveEndMs = if (outroSkipSeconds > 0 && duration > outroSkipSeconds * 1000L + 2000L) {
+                    duration - outroSkipSeconds * 1000L
+                } else {
+                    duration
+                }
+                if (book != null && player.isPlaying && duration > 0 &&
+                    effectiveEndMs - currentPosition <= 60_000L && activeIndex + 1 < book.episodes.size &&
                     (preloadKey != book.key || preloadEpisodeUrl != book.episodes[activeIndex + 1].url)
                 ) {
-                    preload?.cancel()
+                    clearPreload()
                     preloadKey = book.key
                     val index = activeIndex + 1
-                    preloadEpisodeUrl = book.episodes[index].url
+                    val nextEpisodeUrl = book.episodes[index].url
+                    preloadEpisodeUrl = nextEpisodeUrl
                     preloadAt = System.currentTimeMillis()
-                    preload = scope.async { repository.resolve(book, index) }
+                    val deferred = scope.async { repository.resolve(book, index) }
+                    preload = deferred
+                    if (downloads.offlineUri(book, index) == null) {
+                        val namespace = "${book.key}\u0000$nextEpisodeUrl"
+                        preloadCacheJob = scope.launch {
+                            try {
+                                val resource = deferred.await()
+                                val headers = resource.headers + repository.playbackHeaders(book.sourceId, resource.url)
+                                ListeningStreamCache.prefetch(
+                                    context = this@TingshuPlaybackService,
+                                    namespace = namespace,
+                                    url = resource.url,
+                                    headers = headers,
+                                )
+                            } catch (error: CancellationException) {
+                                throw error
+                            } catch (error: Exception) {
+                                Log.w(TAG, "Prefetch next chapter audio failed: $nextEpisodeUrl", error)
+                            }
+                        }
+                    }
                 }
-                if (player.isPlaying && outroSkipSeconds > 0 && player.duration > 0 && player.currentPosition >= (player.duration - outroSkipSeconds * 1000L).coerceAtLeast(0)) {
+                if (player.isPlaying && outroSkipSeconds > 0 &&
+                    duration > outroSkipSeconds * 1000L + 2000L &&
+                    outroSkippedIndex != activeIndex &&
+                    currentPosition >= duration - outroSkipSeconds * 1000L
+                ) {
+                    outroSkippedIndex = activeIndex
                     if (sleepEpisodes > 0 && --sleepEpisodes == 0) {
                         nextAfterSleep = activeBook?.let { activeIndex + 1 < it.episodes.size } == true
                         completedBeforeSleep = if (nextAfterSleep) currentProgress() else null
@@ -423,6 +494,16 @@ class TingshuPlaybackService : MediaSessionService() {
         tickerJob = null
     }
 
+    private fun clearPreload() {
+        preload?.cancel()
+        preload = null
+        preloadCacheJob?.cancel()
+        preloadCacheJob = null
+        preloadKey = null
+        preloadEpisodeUrl = null
+        preloadAt = 0L
+    }
+
     private fun select(book: ListeningBook, index: Int, position: Long, retry: Boolean = false) {
         val episode = book.episodes.getOrNull(index) ?: return
         select(book.key, index, position, episode.url, retry)
@@ -437,18 +518,27 @@ class TingshuPlaybackService : MediaSessionService() {
         saveProgress()
         resolveJob?.cancel()
         refreshJob?.cancel()
+        val previousPreloadCacheJob = preloadCacheJob
+        previousPreloadCacheJob?.cancel()
+        preloadCacheJob = null
         if (!retry) retryCount = 0
         nextAfterSleep = false
         completedBeforeSleep = null
+        outroSkippedIndex = null
         val selected = snapshot?.takeIf { requestedUrl == null || it.episodes.any { episode -> episode.url == requestedUrl } }
             ?: repository.recentBooks.value.firstOrNull { it.key == key && it.episodes.any { episode -> episode.url == requestedUrl } }
             ?: snapshot
         val selectedIndex = selected?.episodes?.indexOfFirst { it.url == requestedUrl }?.takeIf { it >= 0 } ?: index
+        val effectivePosition = if (position < 0L) {
+            requestedUrl?.let { repository.chapterSavedPosition(key, it) } ?: 0L
+        } else {
+            position
+        }
         if (selected != null) {
-            ListeningPlayback.selecting(selected, selectedIndex, position)
+            ListeningPlayback.selecting(selected, selectedIndex, effectivePosition)
         } else {
             ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(
-                book = null, index = index, position = position, duration = 0, playing = false, playWhenReady = true,
+                book = null, index = index, position = effectivePosition, duration = 0, playing = false, playWhenReady = true,
                 loading = true, resolving = true, error = null, lastPlayedAt = System.currentTimeMillis(),
                 refreshing = false, directoryMessage = null,
             )
@@ -460,7 +550,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 selected?.let { notificationMetadata(it, it.episodes.getOrNull(selectedIndex)?.title ?: it.title) }
                     ?: MediaMetadata.Builder().setTitle("正在解析章节地址").build(),
             ).build()
-        player.setMediaSource(ResolvingListeningMediaSource(pendingItem), position.coerceAtLeast(0))
+        player.setMediaSource(ResolvingListeningMediaSource(pendingItem), effectivePosition.coerceAtLeast(0))
         player.prepare()
         player.play()
         resolveJob = scope.launch {
@@ -468,7 +558,12 @@ class TingshuPlaybackService : MediaSessionService() {
                 if (retry) delay(retryCount * 1000L)
                 val book = repository.book(key)
                 val resolvedIndex = listeningChapterIndex(book.episodes.map { it.url }, index, requestedUrl)
-                ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(book = book, index = resolvedIndex, position = position, loading = true, resolving = true)
+                val resolvedPosition = if (position < 0L) {
+                    repository.chapterSavedPosition(book.key, book.episodes[resolvedIndex].url)
+                } else {
+                    effectivePosition
+                }
+                ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(book = book, index = resolvedIndex, position = resolvedPosition, loading = true, resolving = true)
                 val ready = preload.takeIf { !retry && preloadKey == key && preloadEpisodeUrl == book.episodes[resolvedIndex].url && System.currentTimeMillis() - preloadAt < 90_000 }
                 val offline = downloads.offlineUri(book, resolvedIndex)
                 val resource = if (offline != null) {
@@ -483,10 +578,12 @@ class TingshuPlaybackService : MediaSessionService() {
                 } else {
                     repository.resolve(book, resolvedIndex)
                 }
-                preload?.cancel()
-                preload = null
-                preloadKey = null
-                preloadEpisodeUrl = null
+                clearPreload()
+                if (previousPreloadCacheJob != null) {
+                    kotlinx.coroutines.withTimeoutOrNull(300L) {
+                        previousPreloadCacheJob.join()
+                    }
+                }
                 repository.markPlayed(book, ListeningPlayback.state.value.lastPlayedAt)
                 // 缓存未命中时才访问书源，并保留每个请求的鉴权头。
                 val http = DefaultHttpDataSource.Factory().setDefaultRequestProperties(resource.headers)
@@ -509,7 +606,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 activeIndex = resolvedIndex
                 introSkipSeconds = preferences.getInt("${book.key}.intro", 0)
                 outroSkipSeconds = preferences.getInt("${book.key}.outro", 0)
-                player.setMediaSource(factory.createMediaSource(item), position.coerceAtLeast(introSkipSeconds * 1000L))
+                player.setMediaSource(factory.createMediaSource(item), resolvedPosition.coerceAtLeast(introSkipSeconds * 1000L))
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(resolving = false, error = null)
                 player.prepare()
                 loadNotificationArtwork(book)
@@ -563,7 +660,7 @@ class TingshuPlaybackService : MediaSessionService() {
             if ("${active.sourceId}:${active.coverUrl}" != key) return@launch
             val item = player.currentMediaItem ?: return@launch
             player.replaceMediaItem(
-                player.currentMediaItemIndex,
+                0,
                 item.buildUpon().setMediaMetadata(
                     item.mediaMetadata.buildUpon().setArtworkUri(null)
                         .setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER).build(),
@@ -649,6 +746,7 @@ class TingshuPlaybackService : MediaSessionService() {
                 val index = refreshed.episodes.indexOfFirst { it.url == episode }
                 require(index >= 0) { "原章节已从目录中移除，当前音频仍可继续收听，请重新选择章节" }
                 activeBook = refreshed
+                if (outroSkippedIndex == activeIndex) outroSkippedIndex = index
                 activeIndex = index
                 // 先原子同步目录与序号，避免播放器回调被旧序号的状态保护条件拦截。
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(book = refreshed, index = index)
@@ -663,10 +761,7 @@ class TingshuPlaybackService : MediaSessionService() {
                     )
                 }
                 loadNotificationArtwork(refreshed)
-                preload?.cancel()
-                preload = null
-                preloadKey = null
-                preloadEpisodeUrl = null
+                clearPreload()
                 val previousTitles = book.episodes.associate { it.url to it.title }
                 val renamed = refreshed.episodes.count { latest -> previousTitles[latest.url]?.let { it != latest.title } == true }
                 ListeningPlayback.mutableState.value = ListeningPlayback.state.value.copy(
@@ -696,10 +791,15 @@ class TingshuPlaybackService : MediaSessionService() {
         destroying = true
         preferences.edit().putFloat("speed", player.playbackParameters.speed).apply()
         saveProgress(synchronous = true)
+        clearPreload()
         scope.cancel()
         session.release()
         player.release()
         ListeningPlayback.mutableState.value = ListeningPlaybackState()
         super.onDestroy()
+    }
+
+    private companion object {
+        private const val TAG = "TingshuPlaybackService"
     }
 }

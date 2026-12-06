@@ -6,20 +6,31 @@ import androidx.media3.common.C
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheEvictor
 import androidx.media3.datasource.cache.CacheSpan
+import androidx.media3.datasource.cache.CacheWriter
 import androidx.media3.datasource.cache.SimpleCache
 import java.io.File
+import java.io.InterruptedIOException
 import java.security.MessageDigest
 import java.util.TreeSet
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 
 object ListeningStreamCache {
     private const val GB = 1024L * 1024 * 1024
+    private const val DEFAULT_PREFETCH_BYTES = 3L * 1024 * 1024
     val capacities = listOf(GB / 2, GB, 2 * GB, 5 * GB, 10 * GB, 20 * GB, 50 * GB, Long.MAX_VALUE)
     private val enabledState = MutableStateFlow(true)
     private val limitState = MutableStateFlow(2 * GB)
@@ -94,7 +105,7 @@ object ListeningStreamCache {
                     CacheDataSource.Factory()
                         .setCache(cache(appContext))
                         .setUpstreamDataSourceFactory(upstream)
-                        .setCacheKeyFactory { spec -> digest("$namespace\u0000${spec.key ?: spec.uri}") }
+                        .setCacheKeyFactory { spec -> cacheKey(namespace, spec) }
                         .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                         .also { cachedFactory.set(it) }
                 } catch (_: Exception) {
@@ -114,10 +125,9 @@ object ListeningStreamCache {
                 }
 
                 override fun open(dataSpec: DataSpec): Long {
-                    val path = dataSpec.uri.path.orEmpty().lowercase()
                     // 清单随直播和鉴权更新，始终重新获取；分片和普通音频则按完整地址分别缓存。
-                    val cacheable = enabledState.value && !cacheUnavailable && dataSpec.uri.scheme in setOf("http", "https") &&
-                        dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && !path.endsWith(".m3u8") && !path.endsWith(".mpd")
+                    val cacheable = enabledState.value && !cacheUnavailable &&
+                        dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET && isCacheableUri(dataSpec.uri)
                     val resolvedCacheFactory = if (cacheable) getOrCreateCacheFactory() else null
                     val source = if (resolvedCacheFactory != null) {
                         try {
@@ -163,6 +173,78 @@ object ListeningStreamCache {
             }
         }
     }
+
+    suspend fun prefetch(
+        context: Context,
+        namespace: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        maxBytes: Long = DEFAULT_PREFETCH_BYTES,
+    ) {
+        if (maxBytes <= 0L) return
+        val appContext = context.applicationContext
+        initialize(appContext)
+        if (!enabledState.value || cacheUnavailable) return
+        val uri = Uri.parse(url)
+        if (!isCacheableUri(uri)) return
+
+        withContext(Dispatchers.IO) {
+            val simpleCache = try {
+                cache(appContext)
+            } catch (_: Exception) {
+                cacheUnavailable = true
+                return@withContext
+            }
+            val key = cacheKey(namespace, uri)
+            val httpFactory = DefaultHttpDataSource.Factory()
+                .setDefaultRequestProperties(headers)
+                .setConnectTimeoutMs(20_000)
+                .setReadTimeoutMs(20_000)
+                .setAllowCrossProtocolRedirects(true)
+            val cacheDataSource = CacheDataSource.Factory()
+                .setCache(simpleCache)
+                .setUpstreamDataSourceFactory(httpFactory)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                .createDataSourceForDownloading()
+            val dataSpec = DataSpec.Builder()
+                .setUri(uri)
+                .setPosition(0)
+                .setLength(maxBytes)
+                .setKey(key)
+                .setHttpRequestHeaders(headers)
+                .build()
+            val writer = CacheWriter(cacheDataSource, dataSpec, null, null)
+            val job = currentCoroutineContext()[Job]
+            val handle = job?.invokeOnCompletion { cause ->
+                if (cause != null) writer.cancel()
+            }
+            try {
+                if (!currentCoroutineContext().isActive) {
+                    writer.cancel()
+                    return@withContext
+                }
+                runInterruptible(Dispatchers.IO) {
+                    writer.cache()
+                }
+            } catch (error: InterruptedIOException) {
+                currentCoroutineContext().ensureActive()
+                throw error
+            } finally {
+                handle?.dispose()
+            }
+        }
+    }
+
+    private fun isCacheableUri(uri: Uri): Boolean {
+        val path = uri.path.orEmpty().lowercase()
+        return uri.scheme in setOf("http", "https") && !path.endsWith(".m3u8") && !path.endsWith(".mpd")
+    }
+
+    private fun cacheKey(namespace: String, spec: DataSpec): String =
+        digest("$namespace\u0000${spec.key ?: spec.uri}")
+
+    private fun cacheKey(namespace: String, uri: Uri): String =
+        digest("$namespace\u0000$uri")
 
     private fun digest(value: String): String = MessageDigest.getInstance("SHA-256").digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 

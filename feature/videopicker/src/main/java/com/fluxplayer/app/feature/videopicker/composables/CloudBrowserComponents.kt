@@ -45,6 +45,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowDropDown
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -121,6 +123,7 @@ internal fun <T> BreadcrumbBar(
     searchFilterContent: @Composable () -> Unit,
     onSettingsClick: (() -> Unit)?,
     onSearchClick: (() -> Unit)?,
+    onBackClick: (() -> Unit)? = null,
     selection: CloudBrowserSelection,
     items: List<WebDavResource>,
     sortKey: String,
@@ -182,9 +185,17 @@ internal fun <T> BreadcrumbBar(
                 }
                 CloudHeaderMode.Default -> {
                     Row(
-                        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 4.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .padding(start = if (onBackClick != null) 4.dp else 16.dp, end = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        if (onBackClick != null) {
+                            IconButton(enabled = !selection.busy, onClick = onBackClick) {
+                                Icon(NextIcons.ArrowBack, "返回")
+                            }
+                        }
                         Text(
                             text = providerName,
                             style = MaterialTheme.typography.titleLarge,
@@ -235,7 +246,11 @@ internal fun <T> BreadcrumbBar(
                 Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                val breadcrumbScrollState = rememberScrollState()
+                LaunchedEffect(breadcrumbs.size) {
+                    breadcrumbScrollState.animateScrollTo(breadcrumbScrollState.maxValue)
+                }
+                Row(Modifier.weight(1f).horizontalScroll(breadcrumbScrollState), verticalAlignment = Alignment.CenterVertically) {
                     breadcrumbs.forEachIndexed { index, crumb ->
                         TextButton(
                             enabled = !selection.active,
@@ -282,8 +297,15 @@ internal fun <T> BreadcrumbBar(
                         TextButton(
                             enabled = !selection.busy,
                             onClick = { if (onSortChange != null) fieldMenuExpanded = true else onSortClick?.invoke() },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        ) { Text(sorting.label, style = MaterialTheme.typography.labelLarge) }
+                            contentPadding = PaddingValues(start = 8.dp, end = 4.dp, top = 0.dp, bottom = 0.dp),
+                        ) {
+                            Text(sorting.label, style = MaterialTheme.typography.labelLarge)
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDropDown,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
                         DropdownMenu(expanded = fieldMenuExpanded, onDismissRequest = { fieldMenuExpanded = false }) {
                             CloudListSort.fields.forEach { (field, label) ->
                                 DropdownMenuItem(

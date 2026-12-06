@@ -180,116 +180,117 @@ fun HistoryTabContent(
             )
         } else {
             val sections = remember(uiState.historyList) { groupHistoryByTime(uiState.historyList) }
-            LazyColumn(
+            // 顶部吸顶栏：普通态展示记录数与清空，多选态切换为批量操作栏
+            AnimatedContent(
+                targetState = isSelectionMode,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
                 modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(top = 8.dp, bottom = 16.dp + LocalMediaScrollBottomPadding.current),
-            ) {
-                // 顶部栏：普通态展示记录数与清空，多选态切换为批量操作栏
-                item(key = "history_header") {
-                    AnimatedContent(
-                        targetState = isSelectionMode,
-                        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                        label = "history-header-mode",
-                    ) { selecting ->
-                        if (selecting) {
-                            val allSelected = selectedUris.size == allUris.size && allUris.isNotEmpty()
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = MaterialTheme.colorScheme.mediaFloating,
-                                modifier = Modifier.fillMaxWidth(),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                label = "history-header-mode",
+            ) { selecting ->
+                if (selecting) {
+                    val allSelected = selectedUris.size == allUris.size && allUris.isNotEmpty()
+                    Surface(
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.mediaFloating,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IconButton(
+                                onClick = { selectedUris = emptySet() },
+                                modifier = Modifier.size(44.dp),
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    IconButton(
-                                        onClick = { selectedUris = emptySet() },
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = NextIcons.Close,
-                                            contentDescription = "取消多选",
-                                            modifier = Modifier.size(20.dp),
-                                            tint = MaterialTheme.colorScheme.onSurface,
-                                        )
-                                    }
-                                    Text(
-                                        text = "已选 ${selectedUris.size} 项",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    TextButton(
-                                        onClick = {
-                                            selectedUris = if (allSelected) emptySet() else allUris
-                                        },
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Text(
-                                            text = if (allSelected) "取消全选" else "全选",
-                                            style = MaterialTheme.typography.labelLarge,
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = { showBatchDeleteDialog = true },
-                                        colors = ButtonDefaults.textButtonColors(
-                                            contentColor = MaterialTheme.colorScheme.error,
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = NextIcons.Delete,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp),
-                                        )
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = "删除",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
-                                }
+                                Icon(
+                                    imageVector = NextIcons.Close,
+                                    contentDescription = "取消多选",
+                                    modifier = Modifier.size(20.dp),
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                )
                             }
-                        } else {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                            Text(
+                                text = "已选 ${selectedUris.size} 项",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(
+                                onClick = {
+                                    selectedUris = if (allSelected) emptySet() else allUris
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             ) {
                                 Text(
-                                    text = "共 ${uiState.historyList.size} 条播放记录",
+                                    text = if (allSelected) "取消全选" else "全选",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
-                                TextButton(
-                                    onClick = { showClearDialog = true },
-                                    colors = ButtonDefaults.textButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error,
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = NextIcons.DeleteSweep,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(text = "清空全部", style = MaterialTheme.typography.labelLarge)
-                                }
+                            }
+                            TextButton(
+                                onClick = { showBatchDeleteDialog = true },
+                                colors = ButtonDefaults.textButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = NextIcons.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "删除",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
                             }
                         }
                     }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "共 ${uiState.historyList.size} 条播放记录",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        TextButton(
+                            onClick = { showClearDialog = true },
+                            colors = ButtonDefaults.textButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error,
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        ) {
+                            Icon(
+                                imageVector = NextIcons.DeleteSweep,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(text = "清空全部", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
-
+            }
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(top = 4.dp, bottom = 16.dp + LocalMediaScrollBottomPadding.current),
+            ) {
                 sections.forEach { (bucket, bucketItems) ->
                     item(key = "section_${bucket.name}") {
                         Text(
@@ -541,12 +542,12 @@ private fun HistoryCard(
                     } else {
                         IconButton(
                             onClick = onDeleteClick,
-                            modifier = Modifier.size(28.dp),
+                            modifier = Modifier.size(44.dp),
                         ) {
                             Icon(
                                 imageVector = NextIcons.Delete,
                                 contentDescription = "删除",
-                                modifier = Modifier.size(16.dp),
+                                modifier = Modifier.size(18.dp),
                                 tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
                             )
                         }

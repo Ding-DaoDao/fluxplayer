@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -26,6 +27,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,6 +45,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -55,6 +58,7 @@ import com.fluxplayer.app.core.ui.components.MediaPageLoading as AudiobookLoadin
 import com.fluxplayer.app.core.ui.components.MediaPullToRefreshBox as PullToRefreshBox
 import com.fluxplayer.app.core.ui.components.MediaTextField as OutlinedTextField
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
+import com.fluxplayer.app.core.ui.theme.ContinuousTile
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
 import com.fluxplayer.app.feature.player.AudiobookBookCard
@@ -87,7 +91,6 @@ fun TingshuSourceContent(
             chapterCount = resolved?.episodes?.size ?: 0,
             coverModel = rememberSourceCover(state.source?.id.orEmpty(), resolved?.coverUrl?.takeIf { it.isNotBlank() } ?: target.coverUrl, viewModel.repository, state.pendingCoverRevision),
             resumeLabel = when {
-                state.error != null -> null
                 resolved == null -> null
                 progress != null && progress.episodeUrl.isNotBlank() -> resolved.episodes.indexOfFirst { it.url == progress.episodeUrl }
                     .takeIf { it >= 0 }?.let { "继续收听第 ${it + 1} 集" }
@@ -95,7 +98,7 @@ fun TingshuSourceContent(
             },
             loading = state.resolvingBook,
             onRefresh = { viewModel.resolvePending(target, refresh = true) },
-            playEnabled = resolved != null && !state.resolvingBook && state.error == null,
+            playEnabled = resolved != null && !state.resolvingBook,
             errorContent = state.error?.let { message ->
                 { SourceErrorNotice(message, onRetry = { viewModel.resolvePending(target) }) }
             },
@@ -130,8 +133,24 @@ fun TingshuSourceContent(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { viewModel.search(searchText) }),
                 trailingIcon = {
-                    TextButton(onClick = { viewModel.search(searchText) }, enabled = searchText.isNotBlank() && !state.loading) {
-                        Text("搜索")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (searchText.isNotEmpty() || state.searchKeyword != null) {
+                            IconButton(
+                                onClick = {
+                                    searchText = ""
+                                    if (state.searchKeyword != null) viewModel.back()
+                                },
+                            ) {
+                                Icon(
+                                    imageVector = NextIcons.Close,
+                                    contentDescription = "清除搜索",
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                        TextButton(onClick = { viewModel.search(searchText) }, enabled = searchText.isNotBlank() && !state.loading) {
+                            Text("搜索")
+                        }
                     }
                 },
             )
@@ -213,9 +232,6 @@ fun TingshuSourceContent(
             ) {
                 item(key = "header") {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (state.canGoBack) {
-                            TextButton(onClick = viewModel::back) { Text("上一级") }
-                        }
                         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
                             val heading = when {
                                 state.canGoBack -> state.title
@@ -245,8 +261,41 @@ fun TingshuSourceContent(
                     }
                 }
                 items(state.folders, key = { "folder-${it.id}" }) { folder ->
-                    TextButton(onClick = { viewModel.browseDirectory(folder.id, folder.name) }, enabled = !state.loading, modifier = Modifier.fillMaxWidth()) {
-                        Text("目录 · ${folder.name}", modifier = Modifier.fillMaxWidth().basicMarquee(iterations = Int.MAX_VALUE), maxLines = 1)
+                    Surface(
+                        onClick = { viewModel.browseDirectory(folder.id, folder.name) },
+                        enabled = !state.loading,
+                        shape = ContinuousTile,
+                        color = FluxTheme.colorScheme.surfaceBright,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = NextIcons.Folder,
+                                contentDescription = null,
+                                tint = FluxTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = folder.name,
+                                style = FluxTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = FluxTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f).basicMarquee(iterations = Int.MAX_VALUE),
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = NextIcons.ChevronRight,
+                                contentDescription = null,
+                                tint = FluxTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
                 if (state.viewMode == BookViewMode.GRID) {

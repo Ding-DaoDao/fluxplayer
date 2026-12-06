@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
@@ -36,7 +35,6 @@ import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
-import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 
@@ -57,7 +55,6 @@ fun OpenListBrowserTabContent(
     val state by viewModel.stateFlow.collectAsStateWithLifecycle()
     val playbackHistory by viewModel.playbackHistoryFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
     // 从历史页面跳转到 OpenList 指定目录
@@ -180,21 +177,6 @@ fun OpenListBrowserTabContent(
                 onConfirm = { targetFolderId -> viewModel.transferTo(targetFolderId) },
                 onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
                 onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
-            )
-        }
-
-        // 下载进度
-        downloadProgress?.let { dp ->
-            DownloadNotificationBar(
-                progress = dp.progress,
-                fileName = dp.fileName,
-                completedFilePath = dp.completedFilePath,
-                downloadedBytes = dp.downloadedBytes,
-                totalBytes = dp.totalBytes,
-                onCancel = { viewModel.dismissDownloadProgress() },
-                onOpenFile = { path -> viewModel.openDownloadedFile(path) },
-                onDismiss = { viewModel.dismissDownloadProgress() },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
             )
         }
 

@@ -72,21 +72,29 @@ fun FluxSettingsScaffold(
                             content(padding)
                         }
                     }
-                    // 仅在未开启液态玻璃时使用顶部柔和遮罩，开启玻璃时让底层内容自然滚过顶栏供真实折射采样。
+                    // 顶部柔和渐变遮罩：开启液态玻璃时仍保留轻量底色渐变，避免滚动正文与透明顶栏标题重叠难以辨认。
                     val topPadding = padding.calculateTopPadding()
-                    if (topPadding > 0.dp && !mediaGlassEnabled()) {
+                    val glassOn = mediaGlassEnabled()
+                    if (topPadding > 0.dp) {
+                        val scrimBrush = if (glassOn) {
+                            Brush.verticalGradient(
+                                0f to containerColor.copy(alpha = 0.92f),
+                                0.65f to containerColor.copy(alpha = 0.72f),
+                                1f to Color.Transparent,
+                            )
+                        } else {
+                            Brush.verticalGradient(
+                                0f to containerColor,
+                                0.72f to containerColor.copy(alpha = 0.85f),
+                                1f to Color.Transparent,
+                            )
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(topPadding + 16.dp)
                                 .align(Alignment.TopCenter)
-                                .background(
-                                    Brush.verticalGradient(
-                                        0f to containerColor,
-                                        0.72f to containerColor.copy(alpha = 0.85f),
-                                        1f to Color.Transparent,
-                                    ),
-                                ),
+                                .background(scrimBrush),
                         )
                     }
                 }

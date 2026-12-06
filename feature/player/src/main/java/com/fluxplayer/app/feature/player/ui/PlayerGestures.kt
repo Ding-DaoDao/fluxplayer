@@ -58,6 +58,7 @@ fun PlayerGestures(
                 }
                 .pointerInput(
                     seekGestureState,
+                    tapGestureState,
                     controlsVisibilityState.controlsLocked,
                     pictureInPictureState,
                     pictureInPictureState.isInPictureInPictureMode,
@@ -66,14 +67,24 @@ fun PlayerGestures(
                     if (pictureInPictureState.isInPictureInPictureMode) return@pointerInput
 
                     detectCustomHorizontalDragGestures(
-                        onDragStart = seekGestureState::onDragStart,
-                        onHorizontalDrag = seekGestureState::onDrag,
+                        onDragStart = { offset ->
+                            if (tapGestureState.isLongPressGestureInAction) return@detectCustomHorizontalDragGestures
+                            seekGestureState.onDragStart(offset)
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            if (tapGestureState.isLongPressGestureInAction) {
+                                if (seekGestureState.isSeeking) seekGestureState.onDragEnd()
+                                return@detectCustomHorizontalDragGestures
+                            }
+                            seekGestureState.onDrag(change, dragAmount)
+                        },
                         onDragCancel = seekGestureState::onDragEnd,
                         onDragEnd = seekGestureState::onDragEnd,
                     )
                 }
                 .pointerInput(
                     volumeAndBrightnessGestureState,
+                    tapGestureState,
                     controlsVisibilityState.controlsLocked,
                     pictureInPictureState,
                     pictureInPictureState.isInPictureInPictureMode,
@@ -82,8 +93,19 @@ fun PlayerGestures(
                     if (pictureInPictureState.isInPictureInPictureMode) return@pointerInput
 
                     detectCustomVerticalDragGestures(
-                        onDragStart = { volumeAndBrightnessGestureState.onDragStart(it, size) },
-                        onVerticalDrag = volumeAndBrightnessGestureState::onDrag,
+                        onDragStart = { offset ->
+                            if (tapGestureState.isLongPressGestureInAction) return@detectCustomVerticalDragGestures
+                            volumeAndBrightnessGestureState.onDragStart(offset, size)
+                        },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (tapGestureState.isLongPressGestureInAction) {
+                                if (volumeAndBrightnessGestureState.activeGesture != null) {
+                                    volumeAndBrightnessGestureState.onDragEnd()
+                                }
+                                return@detectCustomVerticalDragGestures
+                            }
+                            volumeAndBrightnessGestureState.onDrag(change, dragAmount)
+                        },
                         onDragCancel = volumeAndBrightnessGestureState::onDragEnd,
                         onDragEnd = volumeAndBrightnessGestureState::onDragEnd,
                     )

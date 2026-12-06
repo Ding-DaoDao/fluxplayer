@@ -29,9 +29,9 @@ class GetSortedFoldersUseCase @Inject constructor(
             mediaRepository.getFoldersFlow(),
             sortPrefsFlow,
         ) { folders, (sortBy, sortOrder, excludeFolders) ->
-            val excludedSet = excludeFolders.toHashSet()
+            val normalizedExcluded = excludeFolders.normalizeExcludedFolders()
             val nonExcludedDirectories = folders.filter {
-                it.mediaList.isNotEmpty() && it.path !in excludedSet
+                it.mediaList.isNotEmpty() && !it.path.isPathExcluded(normalizedExcluded)
             }
 
             val sort = Sort(by = sortBy, order = sortOrder)

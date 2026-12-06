@@ -1,15 +1,12 @@
 package com.fluxplayer.app.feature.player.ui.controls
 
-import android.widget.Toast
 import androidx.annotation.OptIn
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.displayCutout
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -19,9 +16,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,22 +88,20 @@ fun ControlsTopView(
                     contentDescription = stringResource(PlayerR.string.danmaku_search),
                 )
             }
-            // 弹幕开关按钮（始终可见，图标同 mpv 的弹幕开关按钮）
-            val context = LocalContext.current
-            PlayerButton(onClick = {
-                if (danmakuHasData || danmakuEnabled) {
-                    onDanmakuToggleClick()
-                } else {
-                    Toast.makeText(context, "请先选择弹幕文件", Toast.LENGTH_SHORT).show()
+            // 弹幕显隐开关仅在已有弹幕数据时显示，避免未加载弹幕时点击仅弹 Toast 且拥挤竖屏顶栏
+            if (danmakuHasData || danmakuEnabled) {
+                PlayerButton(onClick = onDanmakuToggleClick) {
+                    Icon(
+                        painter = painterResource(
+                            if (danmakuEnabled && danmakuHasData) {
+                                R.drawable.ic_danmaku_visible
+                            } else {
+                                R.drawable.ic_danmaku_hidden
+                            },
+                        ),
+                        contentDescription = stringResource(PlayerR.string.danmaku_toggle),
+                    )
                 }
-            }) {
-                Icon(
-                    painter = painterResource(
-                        if (danmakuEnabled && danmakuHasData) R.drawable.ic_danmaku_visible
-                        else R.drawable.ic_danmaku_hidden
-                    ),
-                    contentDescription = stringResource(PlayerR.string.danmaku_toggle),
-                )
             }
             PlayerButton(onClick = onDanmakuSettingsClick) {
                 Icon(

@@ -273,18 +273,16 @@ private fun ServerCard(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (!isActive) {
-                    IconButton(
-                        onClick = onDelete,
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(
-                            imageVector = NextIcons.Delete,
-                            contentDescription = stringResource(R.string.delete),
-                            modifier = Modifier.size(20.dp),
-                            tint = MaterialTheme.colorScheme.error,
-                        )
-                    }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = NextIcons.Delete,
+                        contentDescription = stringResource(R.string.delete),
+                        modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.error,
+                    )
                 }
                 Spacer(modifier = Modifier.width(4.dp))
                 NextSwitch(

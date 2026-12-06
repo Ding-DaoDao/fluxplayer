@@ -3,6 +3,7 @@ package com.fluxplayer.app
 import android.Manifest
 import android.content.Intent
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
@@ -200,17 +201,20 @@ class MainActivity : ComponentActivity() {
                     }
 
                     // MANAGE_EXTERNAL_STORAGE 引导（Android 11+）
-                    var showManageStorageDialog by remember { mutableStateOf(false) }
-                    val hasRequestedManageStorage = remember { mutableStateOf(false) }
+                    val promptPrefs = remember { getSharedPreferences(PREFS_APP_PROMPTS, MODE_PRIVATE) }
+                    var showManageStorageDialog by rememberSaveable { mutableStateOf(false) }
+                    var hasDismissedManageStorage by rememberSaveable {
+                        mutableStateOf(promptPrefs.getBoolean(KEY_MANAGE_STORAGE_DISMISSED, false))
+                    }
 
                     LaunchedEffect(storageGranted) {
                         if (storageGranted &&
                             Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                             !Environment.isExternalStorageManager() &&
-                            !hasRequestedManageStorage.value
+                            !hasDismissedManageStorage
                         ) {
                             showManageStorageDialog = true
-                            hasRequestedManageStorage.value = true
+                            hasDismissedManageStorage = true
                         }
                     }
 
@@ -222,19 +226,33 @@ class MainActivity : ComponentActivity() {
 
                     if (showManageStorageDialog) {
                         AlertDialog(
-                            onDismissRequest = { showManageStorageDialog = false },
+                            onDismissRequest = {
+                                showManageStorageDialog = false
+                                promptPrefs.edit().putBoolean(KEY_MANAGE_STORAGE_DISMISSED, true).apply()
+                            },
                             title = { Text("需要所有文件访问权限") },
                             text = { Text("Flux Player 需要「所有文件访问」权限才能完整浏览和管理您的视频文件。请在接下来的设置页面中开启此权限。") },
                             confirmButton = {
                                 TextButton(onClick = {
                                     showManageStorageDialog = false
-                                    manageStorageLauncher.launch(
-                                        Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                    val appIntent = Intent(
+                                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                                        Uri.parse("package:$packageName"),
                                     )
+                                    try {
+                                        manageStorageLauncher.launch(appIntent)
+                                    } catch (_: Exception) {
+                                        manageStorageLauncher.launch(
+                                            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION),
+                                        )
+                                    }
                                 }) { Text("去开启") }
                             },
                             dismissButton = {
-                                TextButton(onClick = { showManageStorageDialog = false }) { Text("稍后再说") }
+                                TextButton(onClick = {
+                                    showManageStorageDialog = false
+                                    promptPrefs.edit().putBoolean(KEY_MANAGE_STORAGE_DISMISSED, true).apply()
+                                }) { Text("稍后再说") }
                             },
                         )
                     }
@@ -377,6 +395,11 @@ class MainActivity : ComponentActivity() {
         applicationScope.launch(Dispatchers.IO) {
             autoBackupHelper.get().performAutoBackup(onLaunch = false)
         }
+    }
+
+    companion object {
+        private const val PREFS_APP_PROMPTS = "app_prompts"
+        private const val KEY_MANAGE_STORAGE_DISMISSED = "manage_storage_prompt_dismissed"
     }
 }
 

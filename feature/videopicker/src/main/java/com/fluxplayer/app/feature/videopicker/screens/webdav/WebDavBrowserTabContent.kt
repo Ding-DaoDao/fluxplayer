@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,7 +36,6 @@ import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.designsystem.NextIcons
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
-import com.fluxplayer.app.feature.videopicker.composables.DownloadNotificationBar
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
 
@@ -61,7 +59,6 @@ fun WebDavBrowserTabContent(
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val extraState by viewModel.extraState.collectAsStateWithLifecycle()
     val state by viewModel.stateFlow.collectAsStateWithLifecycle()
-    val downloadProgress by viewModel.downloadProgress.collectAsStateWithLifecycle()
 
     // 绑定到指定的 WebDAV 服务器（支持多开）
     LaunchedEffect(serverId) {
@@ -162,7 +159,7 @@ fun WebDavBrowserTabContent(
                 viewModel.setSort(field, dir)
             },
             breadcrumbLabel = { it.label },
-            providerName = "WebDAV",
+            providerName = server?.name?.takeIf { it.isNotBlank() } ?: "WebDAV",
             onSettingsClick = onSettingsClick,
             loginContent = {
                 WebDavNoServerPlaceholder(onSettingsClick = onSettingsClick)
@@ -194,21 +191,6 @@ fun WebDavBrowserTabContent(
                 onConfirm = viewModel::transferTo,
                 onNavigateToFolder = { folderId -> viewModel.loadFoldersForPicker(folderId) },
                 onCreateFolder = { parentFolderId, name -> viewModel.createFolderInPicker(parentFolderId, name) },
-            )
-        }
-
-        // 下载进度
-        downloadProgress?.let { dp ->
-            DownloadNotificationBar(
-                progress = dp.progress,
-                fileName = dp.fileName,
-                completedFilePath = dp.completedFilePath,
-                downloadedBytes = dp.downloadedBytes,
-                totalBytes = dp.totalBytes,
-                onCancel = { viewModel.dismissDownloadProgress() },
-                onOpenFile = { path -> viewModel.openDownloadedFile(path) },
-                onDismiss = { viewModel.dismissDownloadProgress() },
-                modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding(),
             )
         }
 
@@ -281,6 +263,9 @@ private fun buildSingleWebDavAuthUri(
         if (segment.isEmpty()) "" else Uri.encode(segment)
     }
     val fullUrl = "$baseUrl$encodedPath"
+    if (server.username.isBlank() && server.password.isBlank()) {
+        return fullUrl
+    }
     val originalUri = Uri.parse(fullUrl)
     val hostPort = originalUri.host +
         if (originalUri.port != -1) ":${originalUri.port}" else ""

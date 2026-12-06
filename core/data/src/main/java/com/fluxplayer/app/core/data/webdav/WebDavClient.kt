@@ -106,7 +106,7 @@ class WebDavClient(
     }
 
     /**
-     * 测试 WebDAV 服务器连接（使用 OPTIONS 请求）。
+     * 测试 WebDAV 服务器连接（使用 PROPFIND Depth: 0 请求以校验认证凭据）。
      */
     suspend fun testConnection(
         baseUrl: String,
@@ -116,12 +116,16 @@ class WebDavClient(
         withContext(Dispatchers.IO) {
             try {
                 val normalizedBase = baseUrl.trimEnd('/')
-                val auth = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
-                val request = Request.Builder()
-                    .url(normalizedBase)
-                    .header("Authorization", auth)
-                    .method("OPTIONS", null)
-                    .build()
+                val targetUrl = "$normalizedBase/"
+                val requestBuilder = Request.Builder()
+                    .url(targetUrl)
+                    .header("Depth", "0")
+                    .method("PROPFIND", PROPFIND_BODY.toRequestBody(MEDIA_TYPE_XML))
+                if (username.isNotBlank() || password.isNotBlank()) {
+                    val auth = "Basic " + Base64.Default.encode("$username:$password".toByteArray())
+                    requestBuilder.header("Authorization", auth)
+                }
+                val request = requestBuilder.build()
 
                 client.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
@@ -236,9 +240,9 @@ class WebDavClient(
                             val href = currentHref
                             // 跳过 null / 根目录自身
                             if (!href.isNullOrEmpty()) {
-                                // 先对 href 做 URL 解码（兼容非 ASCII 字符如中文、日文等）
+                                // 先对 href 做 URL 解码（兼容非 ASCII 字符如中文、日文等，并保留文件名中的 '+'）
                                 val decodedHref = try {
-                                    java.net.URLDecoder.decode(href, "UTF-8")
+                                    java.net.URLDecoder.decode(href.replace("+", "%2B"), "UTF-8")
                                 } catch (_: Exception) {
                                     href
                                 }

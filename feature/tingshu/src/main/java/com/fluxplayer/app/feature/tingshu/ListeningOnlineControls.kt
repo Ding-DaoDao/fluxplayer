@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -41,18 +42,29 @@ internal fun ListeningOnlineControls(book: ListeningBook, state: ListeningPlayba
     var busy by remember(book.key) { mutableStateOf(false) }
     var allowMetered by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val isAlreadyDownloadedOrActive: (ListeningDownload?) -> Boolean = { status ->
+        status?.status in setOf(
+            DownloadManager.STATUS_SUCCESSFUL,
+            DownloadManager.STATUS_RUNNING,
+            DownloadManager.STATUS_PENDING,
+            DownloadManager.STATUS_PAUSED,
+        )
+    }
     LaunchedEffect(showing, book) {
         if (!showing) return@LaunchedEffect
         while (true) {
-            statuses = withContext(Dispatchers.IO) { downloads.states(book) }
+            val latest = withContext(Dispatchers.IO) { downloads.states(book) }
+            statuses = latest
+            selected = selected.filterNot { isAlreadyDownloadedOrActive(latest[it]) }.toSet()
             delay(2000)
         }
     }
     com.fluxplayer.app.feature.player.AudioDownloadButton(onClick = {
-        selected = setOf(state.index)
+        selected = if (isAlreadyDownloadedOrActive(statuses[state.index])) emptySet() else setOf(state.index)
         showing = true
     })
     if (showing) {
+        val listState = rememberLazyListState(initialFirstVisibleItemIndex = state.index.coerceAtLeast(0))
         AlertDialog(onDismissRequest = { if (!busy) showing = false }, title = { Text("下载章节") }, text = {
             Column {
                 Text("每次最多选择 10 章。下载完成后自动优先使用离线音频。")
@@ -61,11 +73,17 @@ internal fun ListeningOnlineControls(book: ListeningBook, state: ListeningPlayba
                     Text("允许使用移动网络下载")
                 }
                 message?.let { Text(it) }
-                LazyColumn(Modifier.heightIn(max = 340.dp)) {
+                LazyColumn(state = listState, modifier = Modifier.heightIn(max = 340.dp)) {
                     itemsIndexed(book.episodes, key = { _, episode -> episode.url }) { index, episode ->
                         val status = statuses[index]
+                        val activeOrDone = isAlreadyDownloadedOrActive(status)
+                        val checked = !activeOrDone && index in selected
                         Row {
-                            Checkbox(checked = index in selected, enabled = !busy && (index in selected || selected.size < 10), onCheckedChange = { checked -> selected = if (checked) selected + index else selected - index })
+                            Checkbox(
+                                checked = checked,
+                                enabled = !busy && !activeOrDone && (checked || selected.size < 10),
+                                onCheckedChange = { isChecked -> selected = if (isChecked) selected + index else selected - index },
+                            )
                             Column(Modifier.weight(1f)) {
                                 Text("${index + 1}. ${episode.title}")
                                 Text(
@@ -80,7 +98,7 @@ internal fun ListeningOnlineControls(book: ListeningBook, state: ListeningPlayba
                                 )
                             }
                             if (status != null) {
-                                TextButton(enabled = !busy && !state.playing, onClick = {
+                                TextButton(enabled = !busy && !(state.playing && index == state.index), onClick = {
                                     scope.launch {
                                         withContext(Dispatchers.IO) { downloads.remove(book, index) }
                                         statuses = statuses - index
@@ -92,10 +110,11 @@ internal fun ListeningOnlineControls(book: ListeningBook, state: ListeningPlayba
                 }
             }
         }, confirmButton = {
-            TextButton(enabled = selected.isNotEmpty() && !busy, onClick = {
+            val downloadableSelection = selected.filterNot { isAlreadyDownloadedOrActive(statuses[it]) }
+            TextButton(enabled = downloadableSelection.isNotEmpty() && !busy, onClick = {
                 busy = true
                 message = "正在解析下载地址…"
-                val selection = selected.sorted()
+                val selection = downloadableSelection.sorted()
                 scope.launch {
                     var accepted = 0
                     val failures = mutableListOf<String>()

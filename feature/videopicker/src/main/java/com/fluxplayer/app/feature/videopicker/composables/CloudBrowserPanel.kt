@@ -109,6 +109,7 @@ import kotlinx.coroutines.flow.SharedFlow
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 internal val LocalCloudSelectionChanged = staticCompositionLocalOf<(Boolean) -> Unit> { {} }
+internal val LocalCloudNavigateBack = staticCompositionLocalOf<(() -> Unit)?> { null }
 
 @Composable
 fun <T> CloudBrowserPanel(
@@ -135,6 +136,7 @@ fun <T> CloudBrowserPanel(
     providerName: String = "",
     onSettingsClick: (() -> Unit)? = null,
     onExitClick: (() -> Unit)? = null,
+    onBackClick: (() -> Unit)? = LocalCloudNavigateBack.current,
     showSortMenu: Boolean = false,
     onSortMenuDismiss: () -> Unit = {},
     sortMenuContent: @Composable ColumnScope.() -> Unit = {},
@@ -301,6 +303,30 @@ fun <T> CloudBrowserPanel(
         ) {
             if (!isConfigured) {
                 Column(Modifier.fillMaxSize().padding(bottom = scrollBottomPadding)) {
+                    if (onBackClick != null || providerName.isNotBlank()) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 56.dp)
+                                .padding(start = if (onBackClick != null) 4.dp else 16.dp, end = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            if (onBackClick != null) {
+                                IconButton(onClick = onBackClick) {
+                                    Icon(NextIcons.ArrowBack, "返回")
+                                }
+                            }
+                            Text(
+                                text = providerName,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+                    }
                     if (onAccountChanged != null) TextButton(onClick = { showAccounts = true }) { Text("账号管理与恢复") }
                     Box(Modifier.weight(1f)) {
                         if (cloudProviderKey in recoveryRequired) Text("本地账号数据无法读取，请通过账号管理恢复。原数据已保留。", Modifier.padding(24.dp)) else key(revision) { loginContent() }
@@ -365,6 +391,11 @@ fun <T> CloudBrowserPanel(
                         } else {
                             null
                         },
+                        onBackClick = if (breadcrumbs.size > 1) {
+                            { if (!batchBusy) onBreadcrumbClick(breadcrumbs.lastIndex - 1) }
+                        } else {
+                            onBackClick
+                        },
                         selection = selection,
                         items = curItems,
                         sortKey = sortKey,
@@ -390,15 +421,6 @@ fun <T> CloudBrowserPanel(
                             }
                             providerMenuItems.invoke({ showMenu = false })
                             if (providerFeatures != null) {
-                                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
-                                CloudCompactMenuItem(
-                                    text = "搜索",
-                                    onClick = {
-                                        showMenu = false
-                                        selection.clear()
-                                        searchVisible = true
-                                    },
-                                )
                                 val actions = buildList {
                                     if (providerFeatures.supportsUpload) {
                                         add(CloudFeatureAction.Upload)

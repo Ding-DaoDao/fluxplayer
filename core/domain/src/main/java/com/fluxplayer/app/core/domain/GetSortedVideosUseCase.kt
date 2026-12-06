@@ -35,15 +35,34 @@ class GetSortedVideosUseCase @Inject constructor(
             videosFlow,
             sortPrefsFlow,
         ) { videoItems, (sortBy, sortOrder, excludeFolders) ->
-            val excludedSet = excludeFolders.toHashSet()
-            val nonExcludedVideos = if (excludedSet.isEmpty()) {
+            val normalizedExcluded = excludeFolders.normalizeExcludedFolders()
+            val nonExcludedVideos = if (normalizedExcluded.isEmpty()) {
                 videoItems
             } else {
-                videoItems.filterNot { it.parentPath in excludedSet }
+                videoItems.filterNot { it.parentPath.isPathExcluded(normalizedExcluded) }
             }
 
             val sort = Sort(by = sortBy, order = sortOrder)
             nonExcludedVideos.sortedWith(sort.videoComparator())
         }.flowOn(defaultDispatcher)
+    }
+}
+
+internal fun Collection<String>.normalizeExcludedFolders(): List<String> = mapNotNull { path ->
+    val trimmed = path.trim()
+    if (trimmed.isEmpty()) {
+        null
+    } else {
+        trimmed.trimEnd('/').ifEmpty { "/" }
+    }
+}
+
+internal fun String.isPathExcluded(normalizedExcludedFolders: List<String>): Boolean {
+    if (normalizedExcludedFolders.isEmpty()) return false
+    val normalizedPath = trimEnd('/').ifEmpty { "/" }
+    return normalizedExcludedFolders.any { excluded ->
+        normalizedPath == excluded ||
+            (excluded == "/" && normalizedPath.startsWith("/")) ||
+            normalizedPath.startsWith("$excluded/")
     }
 }

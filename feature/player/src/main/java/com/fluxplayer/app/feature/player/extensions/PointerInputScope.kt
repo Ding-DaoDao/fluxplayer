@@ -72,10 +72,12 @@ suspend fun PointerInputScope.detectCustomTransformGestures(
             val currentPointerCount = event.changes.count { it.pressed }
 
             // If any position change is consumed from another PointerInputChange
-            // or pointer count requirement is not fulfilled
-            val canceled = event.changes.any { it.isConsumed } || currentPointerCount != pointCount
+            // or pointer count requirement is violated after multi-touch starts
+            val canceled = event.changes.any { it.isConsumed } ||
+                (gestureStarted && currentPointerCount != pointCount) ||
+                (!gestureStarted && currentPointerCount > pointCount)
 
-            if (!canceled) {
+            if (!canceled && currentPointerCount == pointCount) {
                 // Trigger onGestureStart only once when pointer count requirement is met
                 if (!gestureStarted) {
                     gestureStarted = true

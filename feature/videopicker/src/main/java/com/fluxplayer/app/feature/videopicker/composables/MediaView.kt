@@ -45,6 +45,7 @@ fun MediaView(
     preferences: ApplicationPreferences,
     playedUriSet: Set<String> = emptySet(),
     showHeaders: Boolean = preferences.mediaViewMode == MediaViewMode.FOLDER_TREE,
+    selectionEnabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(),
     selectionManager: SelectionManager = rememberSelectionManager(),
     lazyGridState: LazyGridState = rememberLazyGridState(),
@@ -87,7 +88,12 @@ fun MediaView(
             modifier = Modifier.fillMaxSize(),
             state = lazyGridState,
             columns = GridCells.Fixed(spans),
-            contentPadding = contentPadding + PaddingValues(horizontal = contentHorizontalPadding, vertical = 8.dp),
+            contentPadding = contentPadding + PaddingValues(
+                start = contentHorizontalPadding,
+                top = 8.dp,
+                end = contentHorizontalPadding,
+                bottom = 88.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(itemSpacing),
             horizontalArrangement = Arrangement.spacedBy(itemSpacing),
         ) {
@@ -101,7 +107,9 @@ fun MediaView(
                 key = { _, folder -> folder.path },
                 span = { _, _ -> GridItemSpan(singleFolderSpan) },
             ) { index, folder ->
-                val selected by remember(selectionManager, folder.path) { derivedStateOf { selectionManager.isFolderSelected(folder) } }
+                val selected by remember(selectionManager, folder.path, selectionEnabled) {
+                    derivedStateOf { selectionEnabled && selectionManager.isFolderSelected(folder) }
+                }
                 FolderItem(
                     folder = folder,
                     preferences = preferences,
@@ -109,7 +117,7 @@ fun MediaView(
                     isFirstItem = index == 0,
                     isLastItem = index == rootFolder.folderList.lastIndex,
                     onClick = {
-                        if (selectionManager.isInSelectionMode) {
+                        if (selectionEnabled && selectionManager.isInSelectionMode) {
                             haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                             selectionManager.toggleFolderSelection(folder)
                         } else {
@@ -117,8 +125,10 @@ fun MediaView(
                         }
                     },
                     onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectionManager.toggleFolderSelection(folder)
+                        if (selectionEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selectionManager.toggleFolderSelection(folder)
+                        }
                     },
                 )
             }
@@ -140,7 +150,9 @@ fun MediaView(
                 key = { _, video -> video.uriString },
                 span = { _, _ -> GridItemSpan(singleVideoSpan) },
             ) { index, video ->
-                val selected by remember(selectionManager, video.uriString) { derivedStateOf { selectionManager.isVideoSelected(video) } }
+                val selected by remember(selectionManager, video.uriString, selectionEnabled) {
+                    derivedStateOf { selectionEnabled && selectionManager.isVideoSelected(video) }
+                }
                 VideoItem(
                     video = video,
                     preferences = preferences,
@@ -149,7 +161,7 @@ fun MediaView(
                     isLastItem = index == rootFolder.mediaList.lastIndex,
                     selected = selected,
                     onClick = {
-                        if (selectionManager.isInSelectionMode) {
+                        if (selectionEnabled && selectionManager.isInSelectionMode) {
                             haptic.performHapticFeedback(HapticFeedbackType.VirtualKey)
                             selectionManager.toggleVideoSelection(video)
                         } else {
@@ -157,8 +169,10 @@ fun MediaView(
                         }
                     },
                     onLongClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        selectionManager.toggleVideoSelection(video)
+                        if (selectionEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            selectionManager.toggleVideoSelection(video)
+                        }
                     },
                     modifier = Modifier.onFirstVisible { onVideoLoaded(video.uriString.toUri()) },
                 )

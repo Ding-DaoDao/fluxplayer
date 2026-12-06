@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
@@ -107,7 +108,7 @@ private fun VideoListItem(
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.mediaCard,
-            selectedContainerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
         ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
@@ -121,6 +122,13 @@ private fun VideoListItem(
                     modifier = Modifier
                         .width(min(150.dp, LocalConfiguration.current.screenWidthDp.dp * 0.35f)),
                 )
+                if (selected) {
+                    SelectionCheckBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(5.dp),
+                    )
+                }
             }
         },
         content = {
@@ -182,7 +190,7 @@ private fun VideoGridItem(
         contentPadding = PaddingValues(8.dp),
         colors = ListItemDefaults.segmentedColors(
             containerColor = MaterialTheme.colorScheme.mediaCard,
-            selectedContainerColor = MaterialTheme.colorScheme.mediaCard,
+            selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f),
         ),
         isFirstItem = isFirstItem,
         isLastItem = isLastItem,
@@ -198,6 +206,13 @@ private fun VideoGridItem(
                         video = video,
                         preferences = preferences,
                     )
+                    if (selected) {
+                        SelectionCheckBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(5.dp),
+                        )
+                    }
                     if (isPlayed && video.playedPercentage > 0) {
                         InfoChip(
                             text = "已播放 ${(video.playedPercentage * 100).toInt()}%",
@@ -288,6 +303,24 @@ private fun ThumbnailView(
                 )
             }
         }
+    }
+}
+
+@Composable
+internal fun SelectionCheckBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier = modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(MaterialTheme.colorScheme.primary),
+        contentAlignment = Alignment.Center,
+    ) {
+        FluxIcon(
+            imageVector = NextIcons.Check,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onPrimary,
+            modifier = Modifier.size(14.dp),
+        )
     }
 }
 

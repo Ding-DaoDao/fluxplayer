@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -59,36 +61,41 @@ fun AboutPreferencesScreen(
     val uriHandler = LocalUriHandler.current
     val notificationState = remember { FluxNotificationState() }
 
-    FluxSettingsScaffold(
-        title = stringResource(id = R.string.about_name),
-        onNavigateUp = onNavigateUp,
-    ) { innerPadding ->
+    Box(modifier = Modifier.fillMaxSize()) {
+        FluxSettingsScaffold(
+            title = stringResource(id = R.string.about_name),
+            onNavigateUp = onNavigateUp,
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(innerPadding)
+                    .padding(horizontal = 16.dp),
+            ) {
+                AboutApp(
+                    onGithubClick = {
+                        uriHandler.openUriOrShowToast(
+                            uri = GITHUB_URL,
+                            notificationState = notificationState,
+                            context = context,
+                        )
+                    },
+                )
+                AboutEntry(
+                    title = stringResource(R.string.open_source_licenses),
+                    onClick = onLibrariesClick,
+                )
+            }
+        }
         FluxNotificationBanner(
             event = notificationState.currentEvent,
             onDismiss = { notificationState.dismiss() },
-            modifier = Modifier.padding(horizontal = 16.dp),
-        )
-        Column(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(innerPadding)
-                .padding(horizontal = 16.dp),
-        ) {
-            AboutApp(
-                onGithubClick = {
-                    uriHandler.openUriOrShowToast(
-                        uri = GITHUB_URL,
-                        notificationState = notificationState,
-                        context = context,
-                    )
-                },
-            )
-            AboutEntry(
-                title = stringResource(R.string.open_source_licenses),
-                onClick = onLibrariesClick,
-            )
-        }
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 8.dp, start = 16.dp, end = 16.dp),
+        )
     }
 }
 

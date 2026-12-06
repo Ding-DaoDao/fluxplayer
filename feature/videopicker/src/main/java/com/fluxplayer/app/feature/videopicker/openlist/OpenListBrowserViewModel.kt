@@ -253,7 +253,7 @@ class OpenListBrowserViewModel @Inject constructor(
         }
         currentAdminPassword = pwd
 
-        Log.d(TAG, "calling loadDirectory(/), currentAdminPassword=$currentAdminPassword")
+        Log.d(TAG, "calling loadDirectory(/), hasPassword=${currentAdminPassword != null}")
         loadDirectoryInternal(rootFileId)
     }
 

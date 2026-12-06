@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -64,6 +65,7 @@ fun BoxScope.OverlayView(
             shape = if (configuration.isPortrait) ContinuousSheetTop else ContinuousSheetStart,
             color = MaterialTheme.colorScheme.mediaFloating.copy(alpha = 0.96f),
             modifier = modifier
+                .imePadding()
                 .then(
                     if (configuration.isPortrait) {
                         Modifier
@@ -79,7 +81,8 @@ fun BoxScope.OverlayView(
             Column(
                 modifier = Modifier
                     .padding(top = 24.dp)
-                    .padding(end = endPadding),
+                    .padding(end = endPadding)
+                    .then(if (configuration.isPortrait) Modifier.navigationBarsPadding() else Modifier),
             ) {
                 Text(
                     modifier = Modifier.padding(horizontal = 24.dp),

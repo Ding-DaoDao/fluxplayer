@@ -1,8 +1,10 @@
 package com.fluxplayer.app.feature.player.ui
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -38,12 +40,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -108,6 +113,7 @@ fun BoxScope.PlayerSettingsSheet(
     onSubtitleOptionEvent: (SubtitleOptionsEvent) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
+    val context = LocalContext.current
     val audioTracksState = rememberTracksState(player, C.TRACK_TYPE_AUDIO)
     val subtitleTracksState = rememberTracksState(player, C.TRACK_TYPE_TEXT)
     val subtitleOptionsState = rememberSubtitleOptionsState(player, onSubtitleOptionEvent)
@@ -118,6 +124,12 @@ fun BoxScope.PlayerSettingsSheet(
     var fileList by remember { mutableStateOf<List<FileItem>>(emptyList()) }
     var isLoadingFiles by remember { mutableStateOf(false) }
     var hasPermission by remember { mutableStateOf(checkStoragePermission()) }
+
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+        if (isBrowsing) {
+            hasPermission = checkStoragePermission()
+        }
+    }
 
     // 根目录 —— 不允许退回此目录之上
     val rootDir = remember { File("/storage/emulated/0") }
@@ -170,7 +182,21 @@ fun BoxScope.PlayerSettingsSheet(
                 onDismiss()
             },
             onRequestPermission = {
-                hasPermission = checkStoragePermission()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !checkStoragePermission()) {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:${context.packageName}"),
+                    )
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        runCatching {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                        }
+                    }
+                } else {
+                    hasPermission = checkStoragePermission()
+                }
             },
             onDismiss = onDismiss,
         )
@@ -329,10 +355,10 @@ private fun BoxScope.SubtitleFileBrowser(
                     },
                     tint = TextSecondaryColor,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(10.dp))
                         .clickable { onNavigateUp() }
-                        .padding(4.dp),
+                        .padding(10.dp),
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(

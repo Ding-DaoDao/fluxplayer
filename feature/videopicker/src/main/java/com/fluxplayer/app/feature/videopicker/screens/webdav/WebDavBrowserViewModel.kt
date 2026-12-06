@@ -1,5 +1,6 @@
 package com.fluxplayer.app.feature.videopicker.screens.webdav
 
+import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -19,13 +20,18 @@ import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.feature.videopicker.CommonStateSnapshot
+import com.fluxplayer.app.feature.videopicker.DownloadNotificationHelper
 import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import javax.inject.Inject
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -115,6 +121,7 @@ class WebDavBrowserViewModel @Inject constructor(
 
     private val _extraState = MutableStateFlow(WebDavExtraState())
     val extraState: StateFlow<WebDavExtraState> = _extraState.asStateFlow()
+    private var pendingServerId: String? = null
 
     /** 内存目录缓存 —— 已访问目录的列表，返回上级时直接恢复，不走网络 */
     private val directoryCache = mutableMapOf<String, List<WebDavResource>>()
@@ -132,6 +139,7 @@ class WebDavBrowserViewModel @Inject constructor(
     private val _downloadProgress = MutableStateFlow<DownloadProgressData?>(null)
     val downloadProgress: StateFlow<DownloadProgressData?> = _downloadProgress.asStateFlow()
     private var downloadJob: Job? = null
+    private var activeDownloadNotificationId: Int? = null
 
     // endregion
 
@@ -189,11 +197,17 @@ class WebDavBrowserViewModel @Inject constructor(
         viewModelScope.launch {
             webDavRepository.activeServers.collect { actives ->
                 val prevSelected = _extraState.value.selectedServer
+                val targetServerId = pendingServerId ?: prevSelected?.id
+                val resolvedServer = targetServerId?.let { targetId ->
+                    actives.firstOrNull { it.id == targetId }
+                } ?: actives.firstOrNull()
+                if (resolvedServer != null && resolvedServer.id == pendingServerId) {
+                    pendingServerId = null
+                }
                 _extraState.update {
                     it.copy(
                         activeServers = actives,
-                        selectedServer = actives.firstOrNull { it.id == prevSelected?.id }
-                            ?: actives.firstOrNull(),
+                        selectedServer = resolvedServer,
                         isConfigured = actives.isNotEmpty(),
                     )
                 }
@@ -380,7 +394,12 @@ class WebDavBrowserViewModel @Inject constructor(
     }
 
     fun selectServer(id: String) {
-        val server = _extraState.value.activeServers.firstOrNull { it.id == id } ?: return
+        val server = _extraState.value.activeServers.firstOrNull { it.id == id }
+        if (server == null) {
+            pendingServerId = id
+            return
+        }
+        pendingServerId = null
         val prevSelected = _extraState.value.selectedServer
         if (server == prevSelected) return
         dismissPicker()
@@ -467,14 +486,51 @@ class WebDavBrowserViewModel @Inject constructor(
     }
 
     private fun sortItems(items: List<WebDavResource>, orderBy: String, orderDirection: String): List<WebDavResource> {
+        val modifiedTimestamps = if (orderBy == "modified") {
+            items.associateWith { parseLastModifiedMillis(it.lastModified) }
+        } else {
+            emptyMap()
+        }
         val comparator: Comparator<WebDavResource> = when (orderBy) {
             "name" -> compareBy { it.name.lowercase() }
             "size" -> compareBy { it.size }
-            "modified" -> compareBy { it.lastModified }
+            "modified" -> compareBy { modifiedTimestamps[it] ?: 0L }
             else -> compareBy { it.name.lowercase() }
         }
         val finalComparator = if (orderDirection.equals("DESC", ignoreCase = true)) comparator.reversed() else comparator
         return items.sortedWith(compareByDescending<WebDavResource> { it.isDirectory }.then(finalComparator))
+    }
+
+    private fun parseLastModifiedMillis(raw: String): Long {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return 0L
+        trimmed.toLongOrNull()?.let { return it }
+        val patterns = arrayOf(
+            "EEE, dd MMM yyyy HH:mm:ss zzz",
+            "EEE, dd MMM yyyy HH:mm:ss Z",
+            "EEEE, dd-MMM-yy HH:mm:ss zzz",
+            "EEE MMM d HH:mm:ss yyyy",
+            "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
+            "yyyy-MM-dd'T'HH:mm:ss.SSSZ",
+            "yyyy-MM-dd'T'HH:mm:ss'Z'",
+            "yyyy-MM-dd'T'HH:mm:ssXXX",
+            "yyyy-MM-dd'T'HH:mm:ssZ",
+            "yyyy-MM-dd'T'HH:mm:ss",
+            "yyyy-MM-dd HH:mm:ss",
+        )
+        for (pattern in patterns) {
+            try {
+                val sdf = SimpleDateFormat(pattern, Locale.US).apply {
+                    timeZone = TimeZone.getTimeZone("GMT")
+                    isLenient = true
+                }
+                val parsed = sdf.parse(trimmed)
+                if (parsed != null) return parsed.time
+            } catch (_: Exception) {
+            }
+        }
+        return 0L
     }
 
     // endregion
@@ -752,19 +808,36 @@ class WebDavBrowserViewModel @Inject constructor(
 
         val server = _extraState.value.selectedServer ?: return
 
+        activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(context, it) }
         downloadJob?.cancel()
+        val progressNotificationId = DownloadNotificationHelper.nextNotificationId()
+        activeDownloadNotificationId = progressNotificationId
+        val isBatch = files.size > 1
+
         downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             var completedCount = 0
+            var currentFileName = files.first().name
+            var replacedProgressNotification = false
             try {
                 val baseUrl = server.normalizedUrl.trimEnd('/')
                 val headers = mapOf("Authorization" to buildBasicAuth(server.username, server.password))
                 for ((idx, item) in files.withIndex()) {
+                    currentFileName = item.name
                     val fullUrl = if (item.path.startsWith("/")) "$baseUrl${item.path}" else "$baseUrl/${item.path}"
-                    val label = if (files.size > 1) "${item.name} (${idx + 1}/${files.size})" else item.name
+                    val label = if (isBatch) "${item.name} (${idx + 1}/${files.size})" else item.name
 
                     downloadContext.ensureActive()
                     _downloadProgress.value = DownloadProgressData(fileName = label, progress = 0f)
+                    DownloadNotificationHelper.showProgress(
+                        context = context,
+                        notificationId = progressNotificationId,
+                        fileName = item.name,
+                        downloadedBytes = 0L,
+                        totalBytes = 0L,
+                        currentIndex = idx + 1,
+                        totalCount = files.size,
+                    )
 
                     val completed = cloudDownloadRepository.download(
                         url = fullUrl,
@@ -774,29 +847,78 @@ class WebDavBrowserViewModel @Inject constructor(
                         onProgress = { event ->
                             downloadContext.ensureActive()
                             _downloadProgress.value = DownloadProgressData(
-                                fileName = if (files.size > 1) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
+                                fileName = if (isBatch) "${event.fileName} (${idx + 1}/${files.size})" else event.fileName,
                                 progress = event.progress,
                                 downloadedBytes = event.downloadedBytes,
                                 totalBytes = event.totalBytes,
                             )
+                            DownloadNotificationHelper.showProgress(
+                                context = context,
+                                notificationId = progressNotificationId,
+                                fileName = event.fileName,
+                                downloadedBytes = event.downloadedBytes,
+                                totalBytes = event.totalBytes,
+                                currentIndex = idx + 1,
+                                totalCount = files.size,
+                            )
                         },
                     )
                     completedCount++
+                    val isLastFile = idx == files.lastIndex
                     downloadContext.ensureActive()
                     _downloadProgress.value = DownloadProgressData(
-                        fileName = if (files.size > 1) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
+                        fileName = if (isBatch) "${completed.fileName} ($completedCount/${files.size})" else completed.fileName,
                         progress = 1f,
                         downloadedBytes = completed.size,
                         totalBytes = completed.size,
-                        completedFilePath = completed.filePath,
+                        completedFilePath = if (isLastFile) completed.filePath else null,
+                    )
+                    val completedNotificationId = if (isBatch) {
+                        DownloadNotificationHelper.nextNotificationId()
+                    } else {
+                        replacedProgressNotification = true
+                        progressNotificationId
+                    }
+                    DownloadNotificationHelper.showCompleted(
+                        context = context,
+                        notificationId = completedNotificationId,
+                        filePath = completed.filePath,
+                        fileName = completed.fileName,
+                        totalCount = files.size,
                     )
                 }
+                if (isBatch) {
+                    DownloadNotificationHelper.cancel(context, progressNotificationId)
+                }
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
                 downloadContext.ensureActive()
-                notifier.success(if (files.size > 1) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
+                notifier.success(if (isBatch) "已下载 $completedCount 个文件" else "下载完成: ${files.single().name}")
             } catch (e: kotlinx.coroutines.CancellationException) {
+                if (!replacedProgressNotification) {
+                    DownloadNotificationHelper.cancel(context, progressNotificationId)
+                }
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
                 throw e
             } catch (e: Exception) {
-                downloadContext.ensureActive()
+                if (activeDownloadNotificationId == progressNotificationId) {
+                    activeDownloadNotificationId = null
+                }
+                if (!downloadContext.isActive) {
+                    if (!replacedProgressNotification) {
+                        DownloadNotificationHelper.cancel(context, progressNotificationId)
+                    }
+                    throw kotlinx.coroutines.CancellationException("Download cancelled", e)
+                }
+                DownloadNotificationHelper.showFailed(
+                    context = context,
+                    notificationId = progressNotificationId,
+                    fileName = currentFileName,
+                    errorMessage = e.message,
+                )
                 val prefix = if (completedCount > 0) "已下载 $completedCount/${files.size} 个文件，" else ""
                 notifier.error("${prefix}下载失败: ${e.message}")
                 downloadContext.ensureActive()
@@ -805,9 +927,23 @@ class WebDavBrowserViewModel @Inject constructor(
         }
     }
 
-    fun dismissDownloadProgress() {
+    fun cancelDownload() {
         _downloadProgress.value = null
+        activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(context, it) }
+        activeDownloadNotificationId = null
         downloadJob?.cancel()
+        downloadJob = null
+    }
+
+    fun dismissDownloadProgress() {
+        val isCompleted = _downloadProgress.value?.completedFilePath != null
+        _downloadProgress.value = null
+        if (!isCompleted) {
+            activeDownloadNotificationId?.let { DownloadNotificationHelper.cancel(context, it) }
+            activeDownloadNotificationId = null
+            downloadJob?.cancel()
+            downloadJob = null
+        }
     }
 
     fun openDownloadedFile(filePath: String) {
@@ -818,15 +954,28 @@ class WebDavBrowserViewModel @Inject constructor(
         }
         try {
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                putExtra(Intent.EXTRA_STREAM, uri)
-                type = PickerUtils.getMimeType(filePath)
+            val mimeType = PickerUtils.getMimeType(filePath)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            context.startActivity(Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            try {
+                context.startActivity(viewIntent)
+            } catch (_: ActivityNotFoundException) {
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    type = mimeType
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                context.startActivity(
+                    Intent.createChooser(shareIntent, "打开或分享文件")
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            }
         } catch (e: Exception) {
-            Log.e("WebDavVM", "分享文件失败", e)
+            Log.e("WebDavVM", "打开文件失败", e)
             notifier.info("无法打开文件: ${e.message}")
         }
     }

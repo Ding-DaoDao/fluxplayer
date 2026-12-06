@@ -298,6 +298,7 @@ class GuangyaBrowserViewModel @Inject constructor(
         downloadJob?.cancel()
         downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
             cloudDownloadRepository.downloadCloudSelection(
+                appContext = getApplication(),
                 features = features,
                 files = files,
                 headers = { url -> features.downloadHeadersFor(url) },
