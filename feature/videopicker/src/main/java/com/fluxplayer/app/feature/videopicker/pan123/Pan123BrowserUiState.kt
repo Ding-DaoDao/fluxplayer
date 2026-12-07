@@ -1,13 +1,25 @@
 package com.fluxplayer.app.feature.videopicker.pan123
 
+import com.fluxplayer.app.core.data.pan123.Pan123FileItem
 import com.fluxplayer.app.core.data.pan123.Pan123UserInfo
 import com.fluxplayer.app.core.model.WebDavResource
 
+enum class Pan123ToolDialog {
+    ACCOUNT_SECURITY,
+    TOOLBOX,
+    TRASH,
+    SHARES,
+    OFFLINE,
+    SAFE_BOX_UNLOCK,
+    WEBDAV,
+    ARCHIVE,
+    FOLDER_STATS,
+    DIRECT_LINK,
+    FASTLINK,
+}
+
 /**
- * 123云盘 UI 状态。
- *
- * 分享浏览/转存的中间态已下线：分享统一走通用「打开分享链接」弹窗，
- * 这里只保留浏览器自己的目录、排序与选目录状态。
+ * 123云盘浏览页 UI 状态（单账号模式，含风控短信验证与独立网盘扩展功能）。
  */
 data class Pan123BrowserUiState(
     val items: List<WebDavResource> = emptyList(),
@@ -31,4 +43,8 @@ data class Pan123BrowserUiState(
     val pickerFolders: List<WebDavResource> = emptyList(),
     val pickerIsLoading: Boolean = false,
     val showAccountDialog: Boolean = false,
+    val verifyPassport: String? = null,
+    val inSafeBox: Boolean = false,
+    val activeToolDialog: Pan123ToolDialog? = null,
+    val selectedToolFile: Pan123FileItem? = null,
 )

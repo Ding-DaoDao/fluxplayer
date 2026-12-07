@@ -2,7 +2,6 @@ package com.fluxplayer.app.feature.videopicker.pan123
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -13,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -38,16 +36,16 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
-import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
+import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
+import com.fluxplayer.app.feature.videopicker.composables.CloudCompactMenuItem
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
-import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 
 /**
- * 123云盘浏览器 Tab 内容
+ * 123云盘浏览器 Tab 内容（单账号模式，含登录风控验证与独立网盘扩展功能）。
  */
 @Composable
 fun Pan123BrowserTabContent(
@@ -67,7 +65,6 @@ fun Pan123BrowserTabContent(
     val navigationStack by viewModel.navigationStack.collectAsStateWithLifecycle()
     val scope = rememberCoroutineScope()
 
-    // 从历史页面跳转到云盘指定目录
     LaunchedEffect(state.isLoggedIn, navigateToDirParam) {
         val (fileId, label) = navigateToDirParam ?: return@LaunchedEffect
         if (state.isLoggedIn) {
@@ -76,8 +73,6 @@ fun Pan123BrowserTabContent(
         }
     }
 
-    // 每次进入页面自动检测剪切板分享链接（冷启动、登录、切Tab、后台恢复），
-    // 捡到链接就交给通用「打开分享链接」弹窗，浏览/转存/转存后播放共用一套会话。
     var pendingShare by remember { mutableStateOf<Pair<String, String?>?>(null) }
     LaunchedEffect(state.isLoggedIn) {
         if (state.isLoggedIn) viewModel.clipboardShareLink()?.let { pendingShare = it }
@@ -88,10 +83,7 @@ fun Pan123BrowserTabContent(
     }
 
     var showCreateFolderDialog by remember { mutableStateOf(false) }
-
     var imageViewerIndex by remember { mutableIntStateOf(-1) }
-
-    // 排序是本地重排、不重新拉目录，列表不会自己回到顶部，这里发信号让面板滚回第一项。
     var scrollToTopSignal by remember { mutableIntStateOf(0) }
     LaunchedEffect(state.orderBy, state.orderDirection) {
         scrollToTopSignal++
@@ -111,11 +103,15 @@ fun Pan123BrowserTabContent(
 
     Box(modifier = modifier.fillMaxSize()) {
         SharedCloudBrowserPanel(
-            onAccountChanged = viewModel::reloadAccount,
+            onAccountChanged = null,
             modifier = Modifier.fillMaxSize(),
-            items = state.items, breadcrumbs = state.breadcrumbs,
-            isLoading = state.isLoading, isConfigured = state.isLoggedIn,
-            error = state.error, isLoadingMore = state.isLoadingMore, reLoginRequired = false,
+            items = state.items,
+            breadcrumbs = state.breadcrumbs,
+            isLoading = state.isLoading,
+            isConfigured = state.isLoggedIn,
+            error = state.error,
+            isLoadingMore = state.isLoadingMore,
+            reLoginRequired = false,
             navigationStack = navigationStack,
             onItemClick = { item ->
                 if (item.isDirectory) {
@@ -173,13 +169,13 @@ fun Pan123BrowserTabContent(
                 }
             },
             onCreateFolder = { showCreateFolderDialog = true },
-            providerName = "123云盘",
+            providerName = if (state.inSafeBox) "123云盘·保险箱" else "123云盘",
             onSettingsClick = onSettingsClick,
             onExitClick = { viewModel.logout() },
             playbackHistory = playbackHistory,
             cloudProviderKey = "pan123",
             notificationEvents = viewModel.messageEvents,
-            providerFeatures = remember(viewModel.apiClient) { com.fluxplayer.app.core.data.cloud.CloudProviderFeatures.from(viewModel.apiClient) },
+            providerFeatures = remember(viewModel.apiClient) { CloudProviderFeatures.from(viewModel.apiClient) },
             onBatchDownload = { features, files -> viewModel.downloadCloudFiles(features, files) },
             isCurrentDirectoryComplete = !state.hasMore,
             currentFolderId = state.currentFileId,
@@ -189,22 +185,160 @@ fun Pan123BrowserTabContent(
             onImportRequestHandled = { pendingShare = null },
             scrollToTopSignal = scrollToTopSignal,
             providerMenuItems = { onDismiss ->
-                com.fluxplayer.app.feature.videopicker.composables.CloudCompactMenuItem(
-                    text = "账号信息",
+                CloudCompactMenuItem(
+                    text = "账号信息与安全",
                     onClick = {
                         onDismiss()
                         viewModel.loadUserInfo()
                     },
                 )
+                CloudCompactMenuItem(
+                    text = "回收站",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openToolDialog(Pan123ToolDialog.TRASH)
+                    },
+                )
+                CloudCompactMenuItem(
+                    text = "我的分享",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openToolDialog(Pan123ToolDialog.SHARES)
+                    },
+                )
+                CloudCompactMenuItem(
+                    text = "离线下载",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openToolDialog(Pan123ToolDialog.OFFLINE)
+                    },
+                )
+                CloudCompactMenuItem(
+                    text = if (state.inSafeBox) "锁定并退出保险箱" else "保险箱",
+                    onClick = {
+                        onDismiss()
+                        if (state.inSafeBox) {
+                            viewModel.lockAndExitSafeBox()
+                        } else {
+                            viewModel.openToolDialog(Pan123ToolDialog.SAFE_BOX_UNLOCK)
+                        }
+                    },
+                )
+                CloudCompactMenuItem(
+                    text = "更多工具",
+                    onClick = {
+                        onDismiss()
+                        viewModel.openToolDialog(Pan123ToolDialog.TOOLBOX)
+                    },
+                )
             },
         )
 
-        // 账号信息弹窗
-        if (state.showAccountDialog) {
-            AccountInfoDialog(
-                userInfo = state.userInfo,
-                onDismiss = { viewModel.dismissAccountDialog() },
+        // 登录风控短信验证 + 阿里云滑块弹窗
+        state.verifyPassport?.let { verifyPassport ->
+            Pan123SmsVerifyDialog(
+                title = "登录安全验证",
+                passport = verifyPassport,
+                onSendSms = { captcha -> viewModel.sendLoginSmsCode(verifyPassport, captcha) },
+                onVerifyAndSubmit = { vCode -> viewModel.verifyLoginWithSms(verifyPassport, vCode) },
+                onDismiss = { viewModel.dismissLoginVerify() },
             )
+        }
+
+        // 独立网盘扩展弹窗
+        when (state.activeToolDialog) {
+            Pan123ToolDialog.ACCOUNT_SECURITY -> {
+                Pan123AccountSecurityDialog(
+                    apiClient = viewModel.apiClient,
+                    userInfo = state.userInfo,
+                    savedPassport = viewModel.savedPassport(),
+                    onRefreshUserInfo = { viewModel.refreshUserInfo() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.TOOLBOX -> {
+                Pan123ToolboxDialog(
+                    onSelect = { tool -> viewModel.openToolDialog(tool) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.TRASH -> {
+                Pan123TrashDialog(
+                    apiClient = viewModel.apiClient,
+                    passport = viewModel.savedPassport(),
+                    onMutated = { viewModel.refresh() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.SHARES -> {
+                Pan123SharesDialog(
+                    apiClient = viewModel.apiClient,
+                    currentFolderId = state.currentFileId,
+                    onSavedToFolder = { viewModel.refresh() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.OFFLINE -> {
+                Pan123OfflineDialog(
+                    apiClient = viewModel.apiClient,
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.SAFE_BOX_UNLOCK -> {
+                Pan123SafeBoxUnlockDialog(
+                    apiClient = viewModel.apiClient,
+                    onUnlocked = { id -> viewModel.enterSafeBox(id) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.WEBDAV -> {
+                Pan123WebdavDialog(
+                    apiClient = viewModel.apiClient,
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.ARCHIVE -> {
+                Pan123ArchiveDialog(
+                    apiClient = viewModel.apiClient,
+                    archives = viewModel.currentDirectoryFiles().filter { it.isArchive },
+                    targetFolderId = state.currentFileId,
+                    onUncompressed = { viewModel.refresh() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.FOLDER_STATS -> {
+                Pan123FolderStatsDialog(
+                    apiClient = viewModel.apiClient,
+                    folders = viewModel.currentDirectoryFiles().filter { it.isDirectory },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.DIRECT_LINK -> {
+                Pan123DirectLinkDialog(
+                    apiClient = viewModel.apiClient,
+                    files = viewModel.currentDirectoryFiles(),
+                    onMutated = { viewModel.refresh() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            Pan123ToolDialog.FASTLINK -> {
+                Pan123FastlinkDialog(
+                    apiClient = viewModel.apiClient,
+                    files = viewModel.currentDirectoryFiles(),
+                    currentFolderId = state.currentFileId,
+                    onImported = { viewModel.refresh() },
+                    onMessage = { viewModel.notifier.success(it) },
+                    onDismiss = { viewModel.dismissToolDialog() },
+                )
+            }
+            null -> Unit
         }
 
         if (showCreateFolderDialog) {
@@ -217,7 +351,6 @@ fun Pan123BrowserTabContent(
             )
         }
 
-        // 移动文件 —— 目标文件夹选择器
         if (state.pendingAction == "move") {
             FolderPickerDialog(
                 action = "move",
@@ -230,7 +363,6 @@ fun Pan123BrowserTabContent(
             )
         }
 
-        // 图片全屏查看器
         if (imageViewerIndex >= 0) {
             val allImages = state.items.filter { it.isImage }
             val clickedItem = state.items.getOrNull(imageViewerIndex)
@@ -245,7 +377,7 @@ fun Pan123BrowserTabContent(
 }
 
 /**
- * 123云盘登录界面 — 支持手机号+密码 / Token 两种方式
+ * 123云盘登录界面 — 支持手机号/邮箱+密码（含风控短信验证与滑块） / Token 两种方式。
  */
 @Composable
 fun LoginScreen(
@@ -255,7 +387,7 @@ fun LoginScreen(
     onLoginWithToken: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var phone by remember { mutableStateOf("") }
+    var account by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
     var token by remember { mutableStateOf("") }
     var useToken by remember { mutableStateOf(false) }
@@ -279,14 +411,13 @@ fun LoginScreen(
                 Text("123云盘", style = MaterialTheme.typography.headlineSmall)
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "请登录您的123云盘账号",
+                    "支持手机号或邮箱登录",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.height(20.dp))
 
                 if (useToken) {
-                    // Token 登录模式
                     OutlinedTextField(
                         value = token,
                         onValueChange = { token = it },
@@ -296,15 +427,14 @@ fun LoginScreen(
                         enabled = !isLoading,
                     )
                 } else {
-                    // 账号密码登录模式
                     OutlinedTextField(
-                        value = phone,
-                        onValueChange = { phone = it },
+                        value = account,
+                        onValueChange = { account = it },
                         modifier = Modifier.fillMaxWidth(),
-                        label = { Text("手机号") },
+                        label = { Text("手机号 / 邮箱") },
                         singleLine = true,
                         enabled = !isLoading,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
                     )
                     Spacer(Modifier.height(12.dp))
                     OutlinedTextField(
@@ -330,7 +460,7 @@ fun LoginScreen(
                     val loginEnabled = if (useToken) {
                         token.isNotBlank()
                     } else {
-                        phone.isNotBlank() && password.isNotBlank()
+                        account.isNotBlank() && password.isNotBlank()
                     }
 
                     Button(
@@ -338,7 +468,7 @@ fun LoginScreen(
                             if (useToken) {
                                 onLoginWithToken(token)
                             } else {
-                                onLogin(phone, password)
+                                onLogin(account, password)
                             }
                         },
                         modifier = Modifier.fillMaxWidth(),
@@ -369,94 +499,4 @@ fun LoginScreen(
             }
         }
     }
-}
-
-@Composable
-private fun AccountInfoDialog(
-    userInfo: com.fluxplayer.app.core.data.pan123.Pan123UserInfo?,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("账号信息") },
-        text = {
-            if (userInfo == null) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(80.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    MediaLoadingIndicator(modifier = Modifier.size(32.dp), strokeWidth = 2.dp)
-                }
-            } else {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    // 昵称 + UID
-                    Text(
-                        text = userInfo.nickname.ifBlank { "未设置昵称" },
-                        style = MaterialTheme.typography.titleMedium,
-                    )
-                    Text(
-                        text = "UID: ${userInfo.uid}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    // 存储空间
-                    val used = userInfo.spaceUsed
-                    val total = userInfo.spacePermanent
-                    if (total > 0) {
-                        val fraction = (used.toFloat() / total).coerceIn(0f, 1f)
-                        Text(
-                            text = "存储空间",
-                            style = MaterialTheme.typography.labelMedium,
-                        )
-                        LinearProgressIndicator(
-                            progress = { fraction },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp),
-                        )
-                        Text(
-                            text = "${formatFileSize(used)} / ${formatFileSize(total)}",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-
-                    // VIP
-                    if (userInfo.isVip) {
-                        Surface(
-                            shape = MaterialTheme.shapes.small,
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = userInfo.vipDesc.ifBlank { "VIP 会员" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                )
-                                if (userInfo.vipTimeDesc.isNotBlank()) {
-                                    Text(
-                                        text = userInfo.vipTimeDesc,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                    } else {
-                        Text(
-                            text = "非会员",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("关闭") }
-        },
-    )
 }

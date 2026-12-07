@@ -20,7 +20,7 @@ class Pan123DownloadResolverTest {
         val last = "https://cdn.test/final?sign=b%2fc&key=1&key=2"
         val resolver = resolver {
             assertEquals(PAN123_REFERER, it.header("Referer"))
-            assertEquals(PAN123_PROBE_USER_AGENT, it.header("User-Agent"))
+            assertEquals(Pan123DeviceIdentity.userAgent, it.header("User-Agent"))
             if (it.url.toString() == first) {
                 response(it, "text/plain", """{"data":{"redirect_url":"$last"}}""")
             } else {
@@ -43,7 +43,7 @@ class Pan123DownloadResolverTest {
     fun probeNetworkFailureKeepsValidAddressAndPlaybackHeadersMatchWenxi() = runBlocking {
         val resolver = resolver { throw java.io.IOException("探测失败") }
         assertEquals("https://cdn.test/video", resolver.resolve("https://cdn.test/video"))
-        assertEquals(mapOf("Referer" to PAN123_REFERER, "User-Agent" to PAN123_WEB_USER_AGENT), pan123PlaybackHeaders())
+        assertEquals(mapOf("Referer" to PAN123_REFERER, "User-Agent" to Pan123DeviceIdentity.userAgent), pan123PlaybackHeaders())
     }
 
     @Test
@@ -62,7 +62,7 @@ class Pan123DownloadResolverTest {
         requests.forEach {
             assertEquals("GET", it.method)
             assertEquals("bytes=0-8191", it.header("Range"))
-            assertEquals(PAN123_PROBE_USER_AGENT, it.header("User-Agent"))
+            assertEquals(Pan123DeviceIdentity.userAgent, it.header("User-Agent"))
             assertEquals(null, it.header("Authorization"))
         }
     }

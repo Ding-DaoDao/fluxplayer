@@ -12,13 +12,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 分享链路对齐 wenxi 后的回归：`/b/api/share/get` + 节点 copy/save。 */
+/** 分享链路对齐 123Pan-Android：主域 `/api/share/get` + 主域批量 `/api/restful/goapi/v1/file/copy/save`。 */
 class Pan123ShareTest {
     @Test
-    fun shareListingUsesWebEndpointWithPageAndPassword() = runBlocking {
+    fun shareListingUsesAppEndpointWithPageAndPassword() = runBlocking {
         val api = api { request ->
-            assertEquals("yun.123pan.cn", request.url.host)
-            assertEquals("/b/api/share/get", request.url.encodedPath)
+            assertEquals("api.123278.com", request.url.host)
+            assertEquals("/api/share/get", request.url.encodedPath)
             assertEquals("GET", request.method)
             assertEquals("Bearer fixture-token", request.header("Authorization"))
             assertEquals("100", request.url.queryParameter("limit"))
@@ -42,50 +42,37 @@ class Pan123ShareTest {
         assertEquals(2, listing.total)
         assertEquals(2, listing.files.size)
         assertEquals("a.mp4", listing.files.first().fileName)
-        assertEquals("node-1", listing.files.first().s3keyFlag)
-        assertEquals("node", listing.files.first().storageNode)
         assertTrue(listing.files[1].isDirectory)
     }
 
     @Test
     fun expiredShareIsReportedInsteadOfReturningEmptyList() = runBlocking {
         val api = api { request -> response(request, """{"code":0,"data":{"Expired":true,"InfoList":[]}}""") }
+        api.setToken("Bearer fixture-token")
         val failure = api.listShareFiles("share-key", null).exceptionOrNull()
         assertTrue(failure!!.message!!.contains("分享已失效"))
     }
 
     @Test
-    fun copySaveWithoutStorageNodeFailsBeforeAnyRequest() = runBlocking {
-        val api = api { throw AssertionError("缺少存储节点时不应发起请求") }
-        val failure = api.copySaveFiles(
-            "share-key",
-            "",
-            listOf(Pan123ShareFileItem("123", "a.mkv", 0, 10, "etag", "", "")),
-            "0",
-        ).exceptionOrNull()
-        assertTrue(failure!!.message!!.contains("存储节点"))
-    }
-
-    @Test
-    fun copySavePostsToShareNodeAndPollsTask() = runBlocking {
+    fun copySavePostsToMainApiAndPollsUntilStatus4() = runBlocking {
         val calls = mutableListOf<Request>()
         val api = api { request ->
             calls += request
-            assertEquals("node.mshare.123pan.cn", request.url.host)
+            assertEquals("api.123278.com", request.url.host)
             assertEquals("Bearer fixture-token", request.header("Authorization"))
-            if (request.url.encodedPath.endsWith("/copy/save")) {
+            if (request.url.encodedPath == "/api/restful/goapi/v1/file/copy/save") {
                 assertEquals("POST", request.method)
                 val body = JSONObject(Buffer().also { request.body!!.writeTo(it) }.readUtf8())
-                assertEquals("share-key", body.getString("shareKey"))
-                assertEquals("pwd", body.getString("sharePwd"))
-                val file = body.getJSONArray("fileList").getJSONObject(0)
-                assertEquals(123L, file.getLong("fileId"))
-                assertEquals(0, file.getLong("parentFileId"))
+                assertEquals("share-key", body.getString("share_key"))
+                assertEquals("pwd", body.getString("share_pwd"))
+                val file = body.getJSONArray("file_list").getJSONObject(0)
+                assertEquals(123L, file.getLong("file_id"))
+                assertEquals(0L, file.getLong("parent_file_id"))
                 response(request, """{"code":0,"data":{"taskID":"77"}}""")
             } else {
-                assertEquals("/b/api/restful/goapi/v1/file/copy/save/get", request.url.encodedPath)
+                assertEquals("/api/restful/goapi/v1/file/copy/save/get", request.url.encodedPath)
                 assertEquals("77", request.url.queryParameter("taskID"))
-                response(request, """{"code":0,"data":{"finished":true}}""")
+                response(request, """{"code":0,"data":{"status":4}}""")
             }
         }
         api.setToken("Bearer fixture-token")
@@ -93,7 +80,7 @@ class Pan123ShareTest {
             api.copySaveFiles(
                 "share-key",
                 "pwd",
-                listOf(Pan123ShareFileItem("123", "a.mkv", 0, 10, "etag", "node-1", "node")),
+                listOf(Pan123ShareFileItem("123", "a.mkv", 0, 10, "etag")),
                 "0",
             ).getOrThrow(),
         )

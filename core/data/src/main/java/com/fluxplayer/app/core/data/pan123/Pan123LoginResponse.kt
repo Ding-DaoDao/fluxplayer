@@ -2,25 +2,48 @@ package com.fluxplayer.app.core.data.pan123
 
 import org.json.JSONObject
 
-/** 登录响应可能回显凭据，只向界面返回固定错误文案，不暴露原始正文。 */
-internal fun parsePan123LoginResponse(status: Int, text: String): LoginResult {
-    check(status !in 300..399) { "123 登录接口发生变化，请稍后重试" }
-    check(status != 429) { "123 登录请求过于频繁，请稍后重试" }
-    check(status < 500) { "123 登录服务暂时不可用，请稍后重试" }
-    val json = runCatching { JSONObject(text) }.getOrElse { error("123 登录响应无效，请稍后重试") }
-    if (status !in 200..299 || json.optInt("code", -1) != 200) {
-        val message = json.optString("message")
-        error(
-            when {
-                json.optInt("code", -1) == 429 || Regex("频繁|频率|次数|稍后").containsMatchIn(message) -> "123 登录请求过于频繁，请稍后重试"
-                Regex("验证码|滑块|安全验证|验证失败|captcha|verify", RegexOption.IGNORE_CASE).containsMatchIn(message) -> "123 要求额外安全验证，请在官方网页完成验证后导入令牌登录"
-                Regex("冻结|封禁|封停|注销|禁用").containsMatchIn(message) -> "123 账号暂时不可登录，请先在官方客户端检查账号状态"
-                else -> "123 登录失败，请检查账号和密码后重试"
-            },
-        )
+/**
+ * 解析 123 登录回包（与 123Pan-Android 的 AuthRepository 口径对齐）：
+ * - code==200 且 VerifyUser==true/1，或 code==11000 → NeedVerify
+ * - code==200 且返回有效 token → Ok
+ * - 其余返回友好错误提示
+ */
+internal fun parsePan123LoginOutcome(status: Int, text: String, passport: String): Pan123LoginOutcome {
+    if (status in 300..399) return Pan123LoginOutcome.Failure("123 登录接口发生变化，请稍后重试")
+    if (status == 429) return Pan123LoginOutcome.Failure("123 登录请求过于频繁，请稍后重试")
+    if (status >= 500) return Pan123LoginOutcome.Failure("123 登录服务暂时不可用，请稍后重试")
+    val json = runCatching { JSONObject(text) }.getOrNull()
+        ?: return Pan123LoginOutcome.Failure("123 登录响应无效，请稍后重试")
+    val code = json.optInt("code", -1)
+    val data = json.optJSONObject("data")
+    val verifyRaw = data?.opt("VerifyUser")
+    val verifyUser = verifyRaw == true || verifyRaw?.toString() == "true" || verifyRaw?.toString() == "1"
+    if ((code == 200 && verifyUser) || code == Pan123ApiException.CODE_NEED_VERIFY) {
+        return Pan123LoginOutcome.NeedVerify(passport)
     }
-    val data = json.optJSONObject("data") ?: error("123 登录未返回有效令牌")
-    val token = data.optString("token")
-    check(token.isNotEmpty() && token != "null" && token.length <= 16384 && token.none { it <= ' ' || it == '\u007f' }) { "123 登录未返回有效令牌" }
-    return LoginResult(token, data.optLong("refresh_token_expire_time", 0))
+    if (status !in 200..299 || code != 200) {
+        val message = json.optString("message").trim()
+        val friendly = when {
+            code == 429 || Regex("频繁|频率|次数|稍后").containsMatchIn(message) -> "123 登录请求过于频繁，请稍后重试"
+            Regex("冻结|封禁|封停|注销|禁用").containsMatchIn(message) -> "123 账号暂时不可登录，请先在官方客户端检查账号状态"
+            message.isNotEmpty() -> message
+            else -> "登录失败（$code）"
+        }
+        return Pan123LoginOutcome.Failure(friendly)
+    }
+    val token = data?.optString("token").orEmpty()
+    if (token.isEmpty() || token == "null" || token.length > 16384 || token.any { it <= ' ' || it == '\u007f' }) {
+        return Pan123LoginOutcome.Failure("登录未返回有效凭证")
+    }
+    val expire = data?.optLong("refresh_token_expire_time", 0L)
+        ?.takeIf { it > 0L }
+        ?: (System.currentTimeMillis() / 1000 + Pan123Config.TOKEN_TTL_SECONDS)
+    return Pan123LoginOutcome.Ok(LoginResult(token = token, refreshTokenExpireTime = expire))
 }
+
+internal fun parsePan123LoginResponse(status: Int, text: String): LoginResult =
+    when (val outcome = parsePan123LoginOutcome(status, text, "")) {
+        is Pan123LoginOutcome.Ok -> outcome.result
+        is Pan123LoginOutcome.NeedVerify -> error("需要安全验证，请使用短信验证码完成验证")
+        is Pan123LoginOutcome.Failure -> error(outcome.message)
+    }

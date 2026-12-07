@@ -15,10 +15,43 @@ class Pan123WebSignatureTest {
     }
 
     @Test
-    fun knownWebSignaturesIncludeTimeBoundaryAndUnpaddedCrc() {
-        assertEquals("cbf43926", Pan123WebSignature.crc32("123456789"))
-        assertEquals("f2ac3dd" to "1700000000-123456-d49a505", Pan123WebSignature.sign("/b/api/user/info", 1700000000, 123456))
-        assertEquals("6b61bf1b" to "0-0-3d983037", Pan123WebSignature.sign("/b/api/share/download/info", 0, 0))
-        assertEquals("dd96a6bf" to "1798734600-9999999-212b35d7", Pan123WebSignature.sign("/api/file/download_info", 1798734600, 9999999))
+    fun androidProfileIntegerSecondVectorMatches123PanAndroid() {
+        val signed = Pan123ApiSigner.signed(
+            now = 1796295703000L,
+            random = 123456L,
+            path = "/api/file/list/new",
+            platform = "android",
+            signVersion = "3200",
+            fractionalTimestamp = true,
+        )
+        assertEquals("1248449862", signed.key)
+        assertEquals("1796295703-123456-3152723238", signed.value)
+    }
+
+    @Test
+    fun fractionalTimestampTrimsTrailingZerosAndMatches123PanAndroid() {
+        val signed = Pan123ApiSigner.signed(
+            now = 1796295703123L,
+            random = 7654321L,
+            path = "/api/user/sign_in",
+            platform = "android",
+            signVersion = "3200",
+            fractionalTimestamp = true,
+        )
+        assertEquals("1248449862", signed.key)
+        assertEquals("1796295703.123-7654321-299126532", signed.value)
+    }
+
+    @Test
+    fun fastlinkBase62RoundTripAndV2Parsing() {
+        val hex = "0123456789abcdef0123456789abcdef"
+        val b62 = Pan123FastlinkHelper.hexToBase62(hex)
+        assertEquals(hex, Pan123FastlinkHelper.normalizeEtag(b62, preferBase62 = true))
+        val parsed = Pan123FastlinkHelper.parseFastlinkText("123FLCPV2\$movies/%$b62#4096#demo.mp4")
+        assertEquals(1, parsed.size)
+        assertEquals("movies/demo.mp4", parsed.first().path)
+        assertEquals("demo.mp4", parsed.first().fileName)
+        assertEquals(hex, parsed.first().etag)
+        assertEquals(4096L, parsed.first().size)
     }
 }

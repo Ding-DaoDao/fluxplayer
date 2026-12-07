@@ -1,10 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.pan123
 
-import com.fluxplayer.app.core.common.CloudAccountIdentity
-import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
-import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
-import com.fluxplayer.app.feature.videopicker.DownloadNotificationHelper
-import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -12,6 +7,7 @@ import android.content.Intent
 import android.net.Uri
 import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.fluxplayer.app.core.common.CloudPlayHeaders
 import com.fluxplayer.app.core.common.CloudPlaylistCache
@@ -19,27 +15,33 @@ import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.FluxNotificationDelegate
 import com.fluxplayer.app.core.common.PickerUtils
 import com.fluxplayer.app.core.data.GlobalCookieJar
+import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
+import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
 import com.fluxplayer.app.core.data.cloud.CloudUriResolver
-import com.fluxplayer.app.core.data.cloud.cloudPreferences
 import com.fluxplayer.app.core.data.pan123.Pan123ApiClient
 import com.fluxplayer.app.core.data.pan123.Pan123AuthProvider
+import com.fluxplayer.app.core.data.pan123.Pan123Config
+import com.fluxplayer.app.core.data.pan123.Pan123DeviceIdentity
 import com.fluxplayer.app.core.data.pan123.Pan123FileItem
-import com.fluxplayer.app.core.data.pan123.Pan123ShareFileItem
+import com.fluxplayer.app.core.data.pan123.Pan123LoginOutcome
 import com.fluxplayer.app.core.data.repository.CloudDownloadRepository
 import com.fluxplayer.app.core.data.repository.PlaybackHistoryRepository
 import com.fluxplayer.app.core.data.repository.PreferencesRepository
+import com.fluxplayer.app.core.data.security.CloudTokenExpiry
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
 import com.fluxplayer.app.core.model.FluxMessageEvent
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.feature.videopicker.CloudDirectoryCache
 import com.fluxplayer.app.feature.videopicker.DirectoryStackEntry
+import com.fluxplayer.app.feature.videopicker.DownloadNotificationHelper
 import com.fluxplayer.app.feature.videopicker.PickerRequestTracker
+import com.fluxplayer.app.feature.videopicker.downloadCloudSelection
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -57,35 +59,22 @@ class Pan123BrowserViewModel @Inject constructor(
     private val cloudUriResolver: CloudUriResolver,
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val cloudDownloadRepository: CloudDownloadRepository,
-) : androidx.lifecycle.AndroidViewModel(application) {
+) : AndroidViewModel(application) {
 
     private val pickerRequests = PickerRequestTracker()
-    private var pickerLoadJob: kotlinx.coroutines.Job? = null
+    private var pickerLoadJob: Job? = null
 
-    // region ==================== 统一通知 ====================
-
-    /** 通知事件委托 */
     val notifier = FluxNotificationDelegate(viewModelScope)
-
-    /** 供 UI 层收集的通知事件流 */
     val messageEvents: SharedFlow<FluxMessageEvent> = notifier.events
-
-    // endregion
 
     companion object {
         private const val TAG = "Pan123BrowserVM"
         private const val PREF_NAME = "pan123"
     }
 
-    // region ==================== API Client ====================
-
     var apiClient = Pan123ApiClient().apply { configureSession(application) }
         private set
     private var cachedFileItems: List<Pan123FileItem> = emptyList()
-
-    // endregion
-
-    // region ==================== 状态 ====================
 
     private val _uiState = MutableStateFlow(Pan123BrowserUiState())
     val uiState: StateFlow<Pan123BrowserUiState> = _uiState.asStateFlow()
@@ -102,15 +91,14 @@ class Pan123BrowserViewModel @Inject constructor(
         }
     }
 
+    private fun prefs() = getApplication<Application>().getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+
     private var loadSequence: Int = 0
-    private var loadDirectoryJob: kotlinx.coroutines.Job? = null
-    private var loadMoreJob: kotlinx.coroutines.Job? = null
+    private var loadDirectoryJob: Job? = null
+    private var loadMoreJob: Job? = null
     private var loadingMore: Boolean = false
     private val directoryCache = mutableMapOf<String, List<WebDavResource>>()
-
-    /** 目录 → (下一页游标, 是否还有下一页)。游标为 null 表示已读完。 */
     private val directoryPaginationCache = mutableMapOf<String, Pair<String?, Boolean>>()
-
     private var downloadJob: Job? = null
 
     data class DownloadProgressData(
@@ -124,24 +112,18 @@ class Pan123BrowserViewModel @Inject constructor(
     private val _downloadProgress = MutableStateFlow<DownloadProgressData?>(null)
     val downloadProgress: StateFlow<DownloadProgressData?> = _downloadProgress.asStateFlow()
 
-    // endregion
-
-    // region ==================== 足迹 ====================
-
-    private var accountRevisions = com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.value
+    val playbackHistoryFlow = playbackHistoryRepository.getAllHistoryFlow()
 
     init {
         observeHistory()
+        autoLogin()
     }
-
-    /** 列表直接观察每个视频的完整进度，返回播放器后自动刷新百分比。 */
-    val playbackHistoryFlow = playbackHistoryRepository.getAllHistoryFlow()
 
     private fun observeHistory() {
         viewModelScope.launch {
             playbackHistoryRepository.getAllHistoryFlow().collect { history ->
                 val latestPerDir = history
-                    .filter { it.parentPath != null && com.fluxplayer.app.core.common.CloudAccountIdentity.isCurrentCloudUri(it.uriString) }
+                    .filter { it.parentPath != null }
                     .groupBy { it.parentPath!! }
                     .mapValues { (_, list) -> list.maxByOrNull { it.lastPlayedTime }!! }
                     .values.flatMap { item ->
@@ -158,191 +140,204 @@ class Pan123BrowserViewModel @Inject constructor(
         }
     }
 
-    // endregion
+    // region ==================== 登录与风控短信验证 ====================
 
-    // region ==================== 登录 — autoLogin ====================
-
-    init {
-        autoLogin()
+    private fun activatePlayHeaders(token: String) {
+        val bearer = "Bearer ${token.removePrefix("Bearer ")}"
+        apiClient.setToken(bearer)
+        Pan123AuthProvider.authorization = bearer
+        Pan123AuthProvider.referer = Pan123Config.MEDIA_REFERER
+        Pan123AuthProvider.userAgent = Pan123DeviceIdentity.userAgent
+        Pan123AuthProvider.isActive = true
+        CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
+        CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.com") { Pan123AuthProvider.getPlayHeaders() }
+        CloudPlayHeaders.registerSuffixFor("pan123", ".123295.com") { Pan123AuthProvider.getPlayHeaders() }
+        CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
     }
 
-    /**
-     * 自动恢复登录：先尝试 token，再尝试账号密码
-     */
     private fun autoLogin() {
-        val prefs = getApplication<Application>().cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        val passport = prefs.getSecret(PREF_NAME, "passport").orEmpty()
-        val password = prefs.getSecret(PREF_NAME, "password").orEmpty()
-        val token = prefs.getSecret(PREF_NAME, "token").orEmpty()
-        val expireTime = prefs.getLong("refresh_token_expire_time", 0)
+        val p = prefs()
+        val passport = p.getSecret(PREF_NAME, "passport").orEmpty()
+        val password = p.getSecret(PREF_NAME, "password").orEmpty()
+        val token = p.getSecret(PREF_NAME, "token").orEmpty()
+        val expireTime = p.getLong("refresh_token_expire_time", 0L)
         val now = System.currentTimeMillis() / 1000
-        val automaticLoginAllowed = !prefs.getBoolean("auto_login_blocked", false)
+        val automaticLoginAllowed = !p.getBoolean("auto_login_blocked", false)
 
-        // 优先使用 token 恢复
         if (token.isNotBlank()) {
-            // token 过期且有账号密码时自动重新登录
             if (automaticLoginAllowed && expireTime > 0 && now >= expireTime - 60 && passport.isNotBlank() && password.isNotBlank()) {
-                loginChecked(passport, password, prefs.getSecret(PREF_NAME, "user_id").orEmpty())
+                login(passport, password, isAutoLogin = true)
                 return
             }
-            apiClient.setToken("Bearer $token")
-            Pan123AuthProvider.authorization = "Bearer $token"
-            Pan123AuthProvider.isActive = true
-            CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
-            CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
+            activatePlayHeaders(token)
             updateUiState { it.copy(isLoggedIn = true, isLoading = true, initializing = false) }
             syncStackTop { it.copy(isLoading = true, error = null) }
-            // 从磁盘缓存预填根目录，加速子目录导航
             CloudDirectoryCache.get(getApplication(), "pan123", "0")?.let { directoryCache["0"] = it }
             viewModelScope.launch {
-                try {
-                    loadDirectory("0")
-                } catch (_: Exception) {}
+                runCatching { loadDirectory("0") }
             }
             return
         }
 
-        // 尝试账号密码登录
         if (automaticLoginAllowed && passport.isNotBlank() && password.isNotBlank()) {
-            loginChecked(passport, password, prefs.getSecret(PREF_NAME, "user_id").orEmpty())
+            login(passport, password, isAutoLogin = true)
         } else {
-            // 无任何保存的凭据，显示登录表单
             updateUiState { it.copy(initializing = false) }
         }
     }
 
-    // endregion
-
-    // region ==================== 登录 — loginChecked(passport, password, prefs.getSecret(PREF_NAME, "user_id").orEmpty()) ====================
-
-    fun login(passport: String, password: String) = loginChecked(passport, password, null)
-
-    private fun loginChecked(passport: String, password: String, expectedUserId: String?) {
-        val loginRevision = com.fluxplayer.app.core.data.security.CloudSessionFence.advance("pan123")
-        val loginPreferences = getApplication<Application>().cloudPreferences(PREF_NAME)
-        updateUiState { it.copy(isLoading = true) }
+    fun login(passport: String, password: String, isAutoLogin: Boolean = false) {
+        updateUiState { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
-            if (com.fluxplayer.app.core.data.security.CloudSessionFence.current("pan123") != loginRevision) return@launch
-            val result = apiClient.loginVerified(passport, password, expectedUserId.orEmpty())
-            if (com.fluxplayer.app.core.data.security.CloudSessionFence.current("pan123") != loginRevision) return@launch
-            result.fold(
-                onSuccess = { loginResult ->
-                    val prefs = loginPreferences
-                    prefs.edit()
-                        .putSecret(PREF_NAME, "passport", passport)
+            when (val outcome = apiClient.loginOutcome(passport, password)) {
+                is Pan123LoginOutcome.Ok -> {
+                    val info = apiClient.getUserInfo(allowSessionRefresh = false).getOrNull()
+                    prefs().edit()
+                        .putSecret(PREF_NAME, "passport", passport.trim())
                         .putSecret(PREF_NAME, "password", password)
-                        .putSecret(PREF_NAME, "token", loginResult.token)
-                        .putSecret(PREF_NAME, "user_id", loginResult.userId)
+                        .putSecret(PREF_NAME, "token", outcome.result.token)
+                        .putSecret(PREF_NAME, "user_id", (info?.uid ?: 0L).toString())
                         .putBoolean("auto_login_blocked", false)
-                        .remove("previous_token")
-                        .putLong("refresh_token_expire_time", loginResult.refreshTokenExpireTime)
+                        .putLong("refresh_token_expire_time", outcome.result.refreshTokenExpireTime)
                         .apply()
-                    Pan123AuthProvider.authorization = "Bearer ${loginResult.token}"
-                    Pan123AuthProvider.isActive = true
-                    CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
-                    CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
-                    updateUiState { it.copy(isLoading = false, isLoggedIn = true) }
-                    loadDirectory("0")
-                },
-                onFailure = { e ->
-                    if (expectedUserId != null) loginPreferences.edit().putBoolean("auto_login_blocked", true).commit()
+                    activatePlayHeaders(outcome.result.token)
                     updateUiState {
-                        it.copy(isLoading = false, initializing = false, error = "登录失败: ${e.message}")
+                        it.copy(
+                            isLoading = false,
+                            initializing = false,
+                            isLoggedIn = true,
+                            userInfo = info ?: it.userInfo,
+                            verifyPassport = null,
+                        )
                     }
-                },
-            )
+                    loadDirectory("0")
+                }
+                is Pan123LoginOutcome.NeedVerify -> {
+                    if (isAutoLogin) prefs().edit().putBoolean("auto_login_blocked", true).apply()
+                    updateUiState {
+                        it.copy(
+                            isLoading = false,
+                            initializing = false,
+                            verifyPassport = outcome.passport,
+                            error = null,
+                        )
+                    }
+                }
+                is Pan123LoginOutcome.Failure -> {
+                    if (isAutoLogin) prefs().edit().putBoolean("auto_login_blocked", true).apply()
+                    updateUiState {
+                        it.copy(
+                            isLoading = false,
+                            initializing = false,
+                            error = "登录失败: ${outcome.message}",
+                        )
+                    }
+                }
+            }
         }
     }
 
-    // endregion
+    suspend fun sendLoginSmsCode(passport: String, captcha: String) {
+        apiClient.sendLoginSmsCode(passport, captcha)
+    }
 
-    // region ==================== 登录 — loginWithToken ====================
+    suspend fun verifyLoginWithSms(passport: String, vCode: String) {
+        apiClient.checkLoginSmsCode(passport, vCode)
+        when (val outcome = apiClient.loginWithVCode(passport, vCode)) {
+            is Pan123LoginOutcome.Ok -> {
+                val info = apiClient.getUserInfo(allowSessionRefresh = false).getOrNull()
+                prefs().edit()
+                    .putSecret(PREF_NAME, "passport", passport.trim())
+                    .putSecret(PREF_NAME, "token", outcome.result.token)
+                    .putSecret(PREF_NAME, "user_id", (info?.uid ?: 0L).toString())
+                    .putBoolean("auto_login_blocked", false)
+                    .putLong("refresh_token_expire_time", outcome.result.refreshTokenExpireTime)
+                    .apply()
+                activatePlayHeaders(outcome.result.token)
+                updateUiState {
+                    it.copy(
+                        isLoading = false,
+                        initializing = false,
+                        isLoggedIn = true,
+                        verifyPassport = null,
+                        userInfo = info ?: it.userInfo,
+                        error = null,
+                    )
+                }
+                loadDirectory("0")
+            }
+            is Pan123LoginOutcome.NeedVerify -> error("安全验证未通过，请重新获取验证码")
+            is Pan123LoginOutcome.Failure -> error(outcome.message)
+        }
+    }
+
+    fun dismissLoginVerify() {
+        updateUiState { it.copy(verifyPassport = null) }
+    }
 
     fun loginWithToken(token: String) {
         val trimmed = token.trim()
-        if (!trimmed.startsWith("Bearer ")) {
-            notifier.error("token 格式错误，应以 Bearer 开头")
+        val raw = trimmed.removePrefix("Bearer ").trim()
+        if (raw.isBlank()) {
+            notifier.error("请输入有效的 Token")
             return
         }
-        val prefs = getApplication<Application>().cloudPreferences(PREF_NAME)
-        val revision = com.fluxplayer.app.core.data.security.CloudSessionFence.advance("pan123")
+        val bearer = "Bearer $raw"
         val candidate = Pan123ApiClient().apply { configureSession(getApplication()) }
         updateUiState { it.copy(isLoading = true, error = null) }
         viewModelScope.launch {
-            val result = candidate.verifyImportedToken(trimmed)
-            if (com.fluxplayer.app.core.data.security.CloudSessionFence.current("pan123") != revision) return@launch
+            val result = candidate.verifyImportedToken(bearer)
             result.fold(
                 onSuccess = { identity ->
-                    runCatching {
-                        check(
-                            com.fluxplayer.app.core.data.security.CloudSessionFence.commit("pan123", revision) {
-                                val value = trimmed.removePrefix("Bearer ")
-                                check(
-                                    prefs.edit().remove("passport").remove("password").remove("previous_token")
-                                        .putSecret(PREF_NAME, "token", value).putSecret(PREF_NAME, "user_id", identity.uid.toString())
-                                        .putBoolean("auto_login_blocked", false).putLong("refresh_token_expire_time", com.fluxplayer.app.core.data.security.CloudTokenExpiry.fromToken(value) / 1000).commit(),
-                                ) { "保存登录信息失败" }
-                                apiClient = candidate
-                                Pan123AuthProvider.authorization = trimmed
-                                Pan123AuthProvider.isActive = true
-                                CloudPlayHeaders.registerSuffixFor("pan123", ".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
-                                CloudPlayHeaders.registerSuffixFor("pan123", "cjjd19.com") { Pan123AuthProvider.getPlayHeaders() }
-                            },
-                        ) { "网盘账号已变化，请重新登录" }
-                    }.onSuccess {
-                        updateUiState { it.copy(isLoggedIn = true) }
-                        loadDirectory("0")
+                    prefs().edit()
+                        .remove("passport")
+                        .remove("password")
+                        .putSecret(PREF_NAME, "token", raw)
+                        .putSecret(PREF_NAME, "user_id", identity.uid.toString())
+                        .putBoolean("auto_login_blocked", false)
+                        .putLong("refresh_token_expire_time", CloudTokenExpiry.fromToken(raw) / 1000)
+                        .apply()
+                    apiClient = candidate
+                    activatePlayHeaders(raw)
+                    updateUiState {
+                        it.copy(
+                            isLoggedIn = true,
+                            isLoading = false,
+                            initializing = false,
+                            userInfo = identity,
+                        )
                     }
-                        .onFailure { error -> updateUiState { it.copy(isLoading = false, error = error.message) } }
+                    loadDirectory("0")
                 },
-                onFailure = { error -> updateUiState { it.copy(isLoading = false, initializing = false, error = error.message) } },
+                onFailure = { error ->
+                    updateUiState { it.copy(isLoading = false, initializing = false, error = error.message) }
+                },
             )
         }
     }
 
-    // endregion
-
-    // region ==================== 登出 ====================
-
-    fun reloadAccount() {
-        val provider = "pan123"
-        val latest = com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.value
-        if ((latest[provider] ?: 0L) == (accountRevisions[provider] ?: 0L)) return
-        accountRevisions = latest
-        viewModelScope.coroutineContext[kotlinx.coroutines.Job]?.children?.filter { it !== downloadJob }?.forEach { it.cancel() }
-        resetAccount(true)
-        apiClient = Pan123ApiClient().apply { configureSession(getApplication()) }
-        if (!com.fluxplayer.app.core.data.cloud.CloudAccountStore.consumeLogin(provider)) autoLogin()
-        observeHistory()
-        observeAccountChanges()
-    }
-
-    fun logout() = resetAccount(false)
-
-    private fun resetAccount(keepCredentials: Boolean) {
+    fun logout() {
         dismissPicker()
-        if (!keepCredentials) com.fluxplayer.app.core.data.security.CloudSessionFence.advance("pan123")
         loadDirectoryJob?.cancel()
         loadMoreJob?.cancel()
         loadSequence++
         loadingMore = false
-        if (!keepCredentials) Pan123AuthProvider.clear()
-
-        // 清除 OkHttp GlobalCookieJar 中旧账号的 Cookie
-        if (!keepCredentials) GlobalCookieJar.clearHost("api.123278.com")
-        if (!keepCredentials) GlobalCookieJar.clearHost("apigate.123795.com")
-
-        // 重置 ApiClient 字段
+        Pan123AuthProvider.clear()
+        GlobalCookieJar.clearHost("api.123278.com")
+        GlobalCookieJar.clearHost("yun.123pan.com")
+        GlobalCookieJar.clearHost("yun.123pan.cn")
         apiClient.setToken("")
-
-        val prefs = getApplication<Application>().cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
-        if (!keepCredentials) prefs.edit().clear().apply()
+        prefs().edit().clear().apply()
         directoryCache.clear()
         directoryPaginationCache.clear()
         CloudDirectoryCache.clear(getApplication(), "pan123")
         _uiState.value = Pan123BrowserUiState(initializing = false)
         _navigationStack.value = listOf(DirectoryStackEntry(fileId = "0", label = "根目录"))
     }
+
+    fun savedPassport(): String =
+        _uiState.value.userInfo?.passport?.takeIf { it.isNotBlank() }
+            ?: prefs().getSecret(PREF_NAME, "passport").orEmpty()
 
     // endregion
 
@@ -374,7 +369,8 @@ class Pan123BrowserViewModel @Inject constructor(
                     listResult.items.forEach { file ->
                         if (file.isVideo) {
                             CloudPlaylistCache.putFileMetadata(
-                                "pan123", file.fileId,
+                                "pan123",
+                                file.fileId,
                                 CloudPlaylistCache.FileMetadata(
                                     fileName = file.fileName,
                                     etag = file.etag,
@@ -394,7 +390,8 @@ class Pan123BrowserViewModel @Inject constructor(
                     updateUiState {
                         it.copy(
                             items = resources,
-                            isLoading = false, hasMore = hasMore,
+                            isLoading = false,
+                            hasMore = hasMore,
                             currentPage = 1,
                         )
                     }
@@ -436,8 +433,6 @@ class Pan123BrowserViewModel @Inject constructor(
             }
             syncStackTop { it.copy(items = cached, isLoading = false, error = null) }
             if (pagination == null) {
-                // 进程重建后没有页码/游标状态，先用缓存顶着，再回源同步一次，
-                // 否则「加载更多」会退化成重拉首页并把结果全部滤掉。
                 loadDirectory(fileId)
             }
         } else {
@@ -446,10 +441,6 @@ class Pan123BrowserViewModel @Inject constructor(
             loadDirectory(fileId)
         }
     }
-
-    // endregion
-
-    // region ==================== 加载更多 ====================
 
     fun loadMore() {
         val state = _uiState.value
@@ -480,7 +471,8 @@ class Pan123BrowserViewModel @Inject constructor(
                         listResult.items.forEach { file ->
                             if (file.isVideo) {
                                 CloudPlaylistCache.putFileMetadata(
-                                    "pan123", file.fileId,
+                                    "pan123",
+                                    file.fileId,
                                     CloudPlaylistCache.FileMetadata(
                                         fileName = file.fileName,
                                         etag = file.etag,
@@ -506,14 +498,16 @@ class Pan123BrowserViewModel @Inject constructor(
                         directoryPaginationCache[paginationKey] = listResult.nextCursor to hasMore
                         updateUiState {
                             it.copy(
-                                items = allItems, isLoadingMore = false,
-                                hasMore = hasMore, currentPage = nextPage,
+                                items = allItems,
+                                isLoadingMore = false,
+                                hasMore = hasMore,
+                                currentPage = nextPage,
                             )
                         }
                         syncStackTop { it.copy(items = allItems, isLoading = false, error = null) }
                     },
                     onFailure = { e ->
-                        if (e !is kotlinx.coroutines.CancellationException) {
+                        if (e !is CancellationException) {
                             val message = "加载更多失败: ${e.message}"
                             updateUiState { it.copy(isLoadingMore = false, error = message) }
                             syncStackTop { it.copy(error = message) }
@@ -531,7 +525,7 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // endregion
 
-    // region ==================== 导航 ====================
+    // region ==================== 导航与保险箱 ====================
 
     fun navigateToDir(index: Int) {
         val state = _uiState.value
@@ -584,15 +578,35 @@ class Pan123BrowserViewModel @Inject constructor(
         loadDirectoryCached(fileId)
     }
 
+    fun enterSafeBox(safeBoxFileId: Long) {
+        val id = safeBoxFileId.toString()
+        val crumbs = listOf(Pan123Breadcrumb("保险箱", id))
+        updateUiState {
+            it.copy(
+                inSafeBox = true,
+                activeToolDialog = null,
+                breadcrumbs = crumbs,
+            )
+        }
+        _navigationStack.value = listOf(DirectoryStackEntry(fileId = id, label = "保险箱"))
+        loadDirectory(id)
+    }
+
+    fun lockAndExitSafeBox() {
+        viewModelScope.launch {
+            apiClient.lockSafeBox()
+            val crumbs = listOf(Pan123Breadcrumb("根目录", "0"))
+            updateUiState { it.copy(inSafeBox = false, breadcrumbs = crumbs) }
+            _navigationStack.value = listOf(DirectoryStackEntry(fileId = "0", label = "根目录"))
+            notifier.info("保险箱已锁定")
+            loadDirectory("0")
+        }
+    }
+
     // endregion
 
-    // region ==================== 排序 ====================
+    // region ==================== 排序、刷新、CRUD 与扩展工具 ====================
 
-    /**
-     * 排序交给服务端：`orderBy` / `orderDirection` 随列表请求下发，
-     * 切排序就重新拉第 1 页（与夸克一致）。增量分页下只有服务端排序能保证
-     * 跨页顺序正确，本地重排只会把已加载的几页各自排序后拼接。
-     */
     fun setSort(orderBy: String, orderDirection: String = "asc") {
         val state = _uiState.value
         if (state.orderBy == orderBy && state.orderDirection == orderDirection) return
@@ -600,17 +614,22 @@ class Pan123BrowserViewModel @Inject constructor(
         loadDirectory(state.currentFileId)
     }
 
-    // endregion
-
-    // region ==================== 刷新 ====================
-
     fun refresh() {
         loadDirectory(_uiState.value.currentFileId)
     }
 
-    // endregion
+    fun openToolDialog(dialog: Pan123ToolDialog, file: Pan123FileItem? = null) {
+        updateUiState { it.copy(activeToolDialog = dialog, selectedToolFile = file) }
+    }
 
-    // region ==================== CRUD ====================
+    fun dismissToolDialog() {
+        updateUiState { it.copy(activeToolDialog = null, selectedToolFile = null) }
+    }
+
+    fun findCachedFile(fileId: String): Pan123FileItem? =
+        cachedFileItems.firstOrNull { it.fileId == fileId }
+
+    fun currentDirectoryFiles(): List<Pan123FileItem> = cachedFileItems
 
     fun createDirectory(name: String) {
         viewModelScope.launch {
@@ -638,7 +657,7 @@ class Pan123BrowserViewModel @Inject constructor(
             val result = apiClient.trashFile(listOf(fileItem))
             result.fold(
                 onSuccess = {
-                    notifier.success("删除成功")
+                    notifier.success("已移入回收站")
                     refresh()
                 },
                 onFailure = { e ->
@@ -666,10 +685,6 @@ class Pan123BrowserViewModel @Inject constructor(
             )
         }
     }
-
-    // endregion
-
-    // region ==================== 移动 ====================
 
     fun startMove(index: Int) {
         dismissPicker()
@@ -759,14 +774,14 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // endregion
 
-    // region ==================== 视频播放 ====================
+    // region ==================== 视频播放与下载 ====================
 
-    suspend fun resolveVideoUri(item: WebDavResource): android.net.Uri? {
+    suspend fun resolveVideoUri(item: WebDavResource): Uri? {
         return try {
             cloudUriResolver.resolve(CloudUriScheme.buildCloudUri("pan123", item.path)).also {
                 if (it == null) notifier.error("未获取到 123 云盘播放地址，请刷新目录后重试")
             }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
             notifier.error("123 云盘播放失败：${error.message ?: "请稍后重试"}")
@@ -776,20 +791,16 @@ class Pan123BrowserViewModel @Inject constructor(
 
     suspend fun resolveImageUrl(item: WebDavResource): Pair<String, Map<String, String>>? {
         val fileItem = cachedFileItems.find { it.fileId == item.path }
-        val url = fileItem?.downloadUrl?.ifBlank { null }
-            ?: fileItem?.let { apiClient.getFileDownloadInfo(it).getOrNull()?.url }
+            ?: apiClient.getFileInfo(item.path).getOrNull()
             ?: return null
-        return url to Pan123AuthProvider.getPlayHeaders()
+        val info = apiClient.getResolvedDownloadInfo(fileItem).getOrNull() ?: return null
+        return info.url to info.headers
     }
-
-    // endregion
-
-    // region ==================== 下载 ====================
 
     fun downloadCloudFiles(features: CloudProviderFeatures, files: List<CloudRemoteFile>) {
         val downloadClient = apiClient
         downloadJob?.cancel()
-        downloadJob = viewModelScope.launch(CloudAccountIdentity.bindings.asContextElement(mapOf(features.provider to features.accountId))) {
+        downloadJob = viewModelScope.launch {
             cloudDownloadRepository.downloadCloudSelection(
                 appContext = getApplication(),
                 features = features,
@@ -806,90 +817,59 @@ class Pan123BrowserViewModel @Inject constructor(
 
     fun downloadFile(index: Int) {
         val res = _uiState.value.items.getOrNull(index) ?: return
-
         val fileItem = cachedFileItems.find { it.fileId == res.path } ?: return
         val appContext = getApplication<Application>()
-        val downloadOwner = com.fluxplayer.app.core.common.CloudAccountIdentity.active("pan123")
         val downloadClient = apiClient
         downloadJob?.cancel()
         val notificationId = DownloadNotificationHelper.nextNotificationId()
         notifier.info(DownloadNotificationHelper.buildStartMessage(res.name))
-        downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("pan123" to downloadOwner))) {
+        downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {
-                // 链式取下载链接：getFileDownloadInfo（完整请求体）→ 列表自带 downloadUrl
-                val downloadUrl: String
-                val infoResult = downloadClient.getFileDownloadInfo(fileItem)
-                downloadUrl = when {
-                    infoResult.isSuccess && infoResult.getOrNull()!!.url.isNotBlank() ->
-                        infoResult.getOrNull()!!.url
-                    fileItem.downloadUrl.isNotBlank() ->
-                        fileItem.downloadUrl
-                    else -> {
-                        DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, "下载地址为空")
-                        downloadContext.ensureActive()
-                        notifier.error("获取下载链接失败: 下载地址为空")
-                        return@launch
-                    }
-                }
-
+                val resolved = downloadClient.getResolvedDownloadInfo(fileItem).getOrThrow()
                 downloadContext.ensureActive()
                 _downloadProgress.value = DownloadProgressData(fileName = res.name, progress = 0f)
-                DownloadNotificationHelper.showProgress(
-                    context = appContext,
-                    notificationId = notificationId,
-                    fileName = res.name,
-                    downloadedBytes = 0L,
-                    totalBytes = 0L,
-                )
-
-                // 解析最终CDN下载地址并构建正确的下载Headers
-                // JS流程: HEAD跟随重定向 → 提取ref参数 → AES解密 → 得到Referer
-                val finalUrl = downloadClient.resolveFinalDownloadUrl(downloadUrl)
-                val downloadHeaders = downloadClient.buildDownloadHeaders(finalUrl)
-
+                DownloadNotificationHelper.showProgress(appContext, notificationId, res.name, 0L, 0L)
                 val completed = cloudDownloadRepository.download(
-                    url = finalUrl,
+                    url = resolved.url,
                     fileName = res.name,
-                    headers = downloadHeaders,
+                    headers = resolved.headers,
                     provider = "pan123",
                     onProgress = { event ->
                         downloadContext.ensureActive()
                         _downloadProgress.value = DownloadProgressData(
-                            fileName = event.fileName, progress = event.progress,
-                            downloadedBytes = event.downloadedBytes, totalBytes = event.totalBytes,
-                        )
-                        DownloadNotificationHelper.showProgress(
-                            context = appContext,
-                            notificationId = notificationId,
                             fileName = event.fileName,
+                            progress = event.progress,
                             downloadedBytes = event.downloadedBytes,
                             totalBytes = event.totalBytes,
+                        )
+                        DownloadNotificationHelper.showProgress(
+                            appContext,
+                            notificationId,
+                            event.fileName,
+                            event.downloadedBytes,
+                            event.totalBytes,
                         )
                     },
                 )
                 downloadContext.ensureActive()
                 _downloadProgress.value = DownloadProgressData(
-                    fileName = completed.fileName, progress = 1f,
-                    downloadedBytes = completed.size, totalBytes = completed.size,
+                    fileName = completed.fileName,
+                    progress = 1f,
+                    downloadedBytes = completed.size,
+                    totalBytes = completed.size,
                     completedFilePath = completed.filePath,
                 )
-                DownloadNotificationHelper.showCompleted(
-                    context = appContext,
-                    notificationId = notificationId,
-                    filePath = completed.filePath,
-                    fileName = completed.fileName,
-                )
+                DownloadNotificationHelper.showCompleted(appContext, notificationId, completed.filePath, completed.fileName)
                 downloadContext.ensureActive()
                 notifier.success("下载完成: ${completed.fileName}")
-            } catch (e: kotlinx.coroutines.CancellationException) {
+            } catch (e: CancellationException) {
                 DownloadNotificationHelper.cancel(appContext, notificationId)
                 throw e
             } catch (e: Exception) {
                 DownloadNotificationHelper.showFailed(appContext, notificationId, res.name, e.message)
                 downloadContext.ensureActive()
                 notifier.error("下载失败: ${e.message}")
-                downloadContext.ensureActive()
                 _downloadProgress.value = null
             }
         }
@@ -910,7 +890,7 @@ class Pan123BrowserViewModel @Inject constructor(
         try {
             val uri = try {
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-            } catch (e: IllegalArgumentException) {
+            } catch (_: IllegalArgumentException) {
                 Uri.fromFile(file)
             }
             val intent = Intent(Intent.ACTION_SEND).apply {
@@ -921,44 +901,33 @@ class Pan123BrowserViewModel @Inject constructor(
             }
             context.startActivity(Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (e: Exception) {
-            Log.e("Pan123VM", "打开文件失败", e)
+            Log.e(TAG, "打开文件失败", e)
             notifier.info("无法打开文件: ${e.message}")
         }
     }
 
     // endregion
 
-    // region ==================== 账号信息 ====================
+    // region ==================== 账号信息 & 剪贴板分享 ====================
 
     fun loadUserInfo() {
-        updateUiState { it.copy(showAccountDialog = true) }
+        updateUiState { it.copy(activeToolDialog = Pan123ToolDialog.ACCOUNT_SECURITY) }
         viewModelScope.launch {
-            val result = apiClient.getUserInfo()
-            result.fold(
-                onSuccess = { info ->
-                    updateUiState { it.copy(userInfo = info) }
-                },
-                onFailure = { e ->
-                    notifier.error("获取账号信息失败: ${e.message}")
-                },
+            apiClient.getUserInfo().fold(
+                onSuccess = { info -> updateUiState { it.copy(userInfo = info) } },
+                onFailure = { e -> notifier.error("获取账号信息失败: ${e.message}") },
             )
         }
     }
 
-    fun dismissAccountDialog() {
-        updateUiState { it.copy(showAccountDialog = false) }
+    fun refreshUserInfo() {
+        viewModelScope.launch {
+            apiClient.getUserInfo().onSuccess { info ->
+                updateUiState { it.copy(userInfo = info) }
+            }
+        }
     }
 
-    // endregion
-
-    // region ==================== 分享链接 ====================
-
-    /**
-     * 剪贴板里的 123 分享链接，交给通用「打开分享链接」弹窗处理。
-     *
-     * 与 wenxi 一致，浏览、转存、转存后播放/下载共用同一套分享会话，
-     * 这里只负责把链接捡出来；同一个链接只提示一次。
-     */
     fun clipboardShareLink(): Pair<String, String?>? {
         return try {
             val context = getApplication<Application>()
@@ -968,10 +937,10 @@ class Pan123BrowserViewModel @Inject constructor(
             val text = clip.getItemAt(0).text?.toString()?.trim().orEmpty()
             if (!apiClient.isShareUrl(text)) return null
             val parsed = apiClient.parseShareUrl(text) ?: return null
-            val prefs = context.cloudPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            val p = prefs()
             val currentHash = text.hashCode().toString()
-            if (prefs.getString("lastClipboardShareHash", "") == currentHash) return null
-            prefs.edit().putString("lastClipboardShareHash", currentHash).apply()
+            if (p.getString("lastClipboardShareHash", "") == currentHash) return null
+            p.edit().putString("lastClipboardShareHash", currentHash).apply()
             text to parsed.second
         } catch (_: Exception) {
             null
@@ -982,7 +951,6 @@ class Pan123BrowserViewModel @Inject constructor(
 
     // region ==================== 工具方法 ====================
 
-    /** 选目录用：读完整个目录，避免单页 100 条被截断。游标模式与页码模式都支持。 */
     private suspend fun listAllFolders(parentFileId: String): List<Pan123FileItem> {
         val all = mutableListOf<Pan123FileItem>()
         val seen = mutableSetOf<String>()
@@ -1016,9 +984,9 @@ class Pan123BrowserViewModel @Inject constructor(
             name = file.fileName,
             isDirectory = file.type == 1,
             size = file.size,
-            lastModified = file.createAt,
+            lastModified = file.updateAt.ifBlank { file.createAt },
             thumbnailUrl = file.thumbnailUrl,
-            folderSize = if (file.isDirectory) file.size else 0,
+            folderSize = if (file.isDirectory) file.size else 0L,
             category = pan123CategoryToLabel(file.category),
             createdAt = file.createAt,
         )
@@ -1031,17 +999,4 @@ class Pan123BrowserViewModel @Inject constructor(
     }
 
     // endregion
-    // 账号在设置恢复或隐藏标签页期间变化时，也要刷新存活的浏览器实例。
-    private fun observeAccountChanges() {
-        viewModelScope.launch {
-            com.fluxplayer.app.core.data.cloud.CloudAccountStore.revisions.collect { latest ->
-                val provider = "pan123"
-                if ((latest[provider] ?: 0L) != (accountRevisions[provider] ?: 0L)) reloadAccount()
-            }
-        }
-    }
-
-    init {
-        observeAccountChanges()
-    }
 }

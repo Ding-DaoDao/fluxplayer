@@ -77,6 +77,7 @@ internal class CloudProviderUpload(private val features: CloudProviderFeatures, 
             jsonObject(
                 "driveId" to 0,
                 "duplicate" to 1,
+                "NotReuse" to true,
                 "etag" to source.hash("MD5"),
                 "fileName" to source.name,
                 "parentFileId" to parent.toLong(),
@@ -84,28 +85,98 @@ internal class CloudProviderUpload(private val features: CloudProviderFeatures, 
                 "type" to 0,
             ),
         )
-        val id = pre.optString("FileId").takeIf { it.isNotBlank() && it != "null" }
-            ?: pre.optJSONObject("Info")?.optString("FileId").orEmpty()
-        check(id.isNotBlank() && id != "null") { "123 未返回上传文件标识" }
-        if (pre.optBoolean("Reuse")) return id
+        val infoObj = pre.optJSONObject("Info")
+        val id = infoObj?.optString("FileId").takeIf { !it.isNullOrBlank() && it != "null" }
+            ?: pre.optString("FileId").takeIf { it.isNotBlank() && it != "null" }
+            ?: pre.optString("fileId").takeIf { it.isNotBlank() && it != "null" }
+            ?: ""
+        if (pre.optBoolean("Reuse") || pre.optBoolean("reuse")) {
+            check(id.isNotBlank()) { "123 秒传未返回文件标识" }
+            return id
+        }
         if (pre.uploadString("AccessKeyId").isNotEmpty() && pre.uploadString("SecretAccessKey").isNotEmpty()) {
             s3(pre, source)
             post("file/upload_complete", jsonObject("fileId" to id))
             return id
         }
-        val chunk = 16L * 1024 * 1024
-        val count = maxOf(1, ((source.size + chunk - 1) / chunk).toInt())
-        // 单段预签名上传可以没有 UploadId，由签发接口判断；不能误判成缺少密钥。
-        val body = jsonObject("StorageNode" to pre.opt("StorageNode"), "bucket" to pre.requiredString("Bucket"), "key" to pre.requiredString("Key"), "uploadId" to (pre.opt("UploadId") ?: JSONObject.NULL))
+        val sliceSize = pre.optLong("SliceSize", pre.optLong("sliceSize", 0L))
+            .takeIf { it > 0L } ?: (16L * 1024 * 1024)
+        val count = maxOf(1, ((source.size + sliceSize - 1) / sliceSize).toInt())
+        val bucket = pre.optString("Bucket").ifBlank { pre.requiredString("bucket") }
+        val key = pre.optString("Key").ifBlank { pre.requiredString("key") }
+        val uploadId = pre.optString("UploadId").ifBlank { pre.optString("uploadId") }
+        val storageNode = pre.optString("StorageNode").ifBlank { pre.optString("storageNode") }
         repeat(count) { index ->
-            val request = JSONObject(body.toString()).put("partNumberStart", index + 1).put("partNumberEnd", index + 2)
+            val request = if (count == 1) {
+                jsonObject("storage_node" to storageNode, "bucket" to bucket, "key" to key)
+            } else {
+                jsonObject(
+                    "StorageNode" to storageNode,
+                    "bucket" to bucket,
+                    "key" to key,
+                    "uploadId" to uploadId,
+                    "partNumberStart" to (index + 1),
+                    "partNumberEnd" to (index + 2),
+                )
+            }
             val urls = post(if (count == 1) "file/s3_upload_object/auth" else "file/s3_repare_upload_parts_batch", request)
+            val presigned = urls.optJSONObject("presignedUrls") ?: urls.getJSONObject("presigned_urls")
+            val partUrl = presigned.optString((index + 1).toString()).ifBlank { presigned.optString("1") }
+            val extraHeaders = buildMap {
+                val h = urls.optJSONObject("headers")
+                if (h != null) {
+                    val keys = h.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        val v = h.optString(k)
+                        if (v.isNotBlank()) put(k, v)
+                    }
+                }
+            }
             uploadStage(features.provider, "上传第 ${index + 1} 段") {
-                source.send(storageClient, urls.getJSONObject("presignedUrls").requiredString((index + 1).toString()), index * chunk, minOf(source.size, (index + 1) * chunk))
+                source.send(storageClient, partUrl, index * sliceSize, minOf(source.size, (index + 1) * sliceSize), extraHeaders)
             }
         }
-        post("file/upload_complete/v2", body.put("fileId", id).put("fileSize", source.size).put("isMultipart", count > 1))
-        return id
+        val complete = post(
+            "file/upload_complete/v2",
+            jsonObject(
+                "upload_id" to uploadId,
+                "file_id" to (id.toLongOrNull() ?: 0L),
+                "is_multipart" to (count > 1),
+                "isReuse" to false,
+                "file_source_page" to 0,
+            ),
+        )
+        var finalId = complete.optJSONObject("file_info")?.optLong("FileId", 0L)?.takeIf { it > 0L }?.toString()
+            ?: id.takeIf { it.isNotBlank() && it != "0" }
+            ?: ""
+        if (finalId.isBlank()) {
+            var waitSeconds = complete.optLong("duration", 1L).coerceIn(1L, 10L)
+            for (round in 0 until 60) {
+                if (round > 0) kotlinx.coroutines.delay(waitSeconds * 1000L)
+                val poll = features.data(
+                    features.get(
+                        "file/upload_complete/result",
+                        mapOf(
+                            "file_id" to id.ifBlank { "0" },
+                            "storage_node" to storageNode,
+                            "bucket" to bucket,
+                            "key" to key,
+                            "upload_id" to uploadId,
+                            "file_size" to source.size.toString(),
+                        ),
+                    ),
+                )
+                val pollId = poll.optJSONObject("file_info")?.optLong("FileId", 0L) ?: 0L
+                if (pollId > 0L) {
+                    finalId = pollId.toString()
+                    break
+                }
+                waitSeconds = poll.optLong("duration", waitSeconds).coerceIn(1L, 10L)
+            }
+        }
+        check(finalId.isNotBlank()) { "123 合并完成但未返回文件 ID，请稍后刷新查看" }
+        return finalId
     }
 
     private suspend fun mobile(parent: String, source: CloudUploadSource): String {

@@ -281,13 +281,12 @@ class CloudUriResolver @Inject constructor(
     private suspend fun resolvePan123(fileId: String): String? {
         Log.d(TAG, "========== resolvePan123 START: fileId=$fileId ==========")
 
-        val prefs = context.cloudPreferences("pan123", Context.MODE_PRIVATE)
+        val prefs = context.applicationContext.getSharedPreferences("pan123", Context.MODE_PRIVATE)
         val token = prefs.getSecret("pan123", "token").orEmpty()
         if (token.isBlank()) {
             Log.e(TAG, "resolvePan123: token is BLANK! Cannot proceed.")
             return null
         }
-        Log.d(TAG, "resolvePan123: token exists=${token.isNotBlank()}")
 
         val client = Pan123ApiClient().apply { configureSession(context) }
         client.setToken("Bearer ${token.removePrefix("Bearer ")}")
@@ -297,38 +296,66 @@ class CloudUriResolver @Inject constructor(
         Pan123AuthProvider.authorization = "Bearer ${token.removePrefix("Bearer ")}"
         Pan123AuthProvider.isActive = true
 
-        // 注册所有 123 云盘 CDN 域名后缀（关键修复！）
-        // 123云盘的CDN域名是 *.123295.com，不是 *.123pan.cn
         CloudPlayHeaders.registerSuffix(".123295.com") { Pan123AuthProvider.getPlayHeaders() }
         CloudPlayHeaders.registerSuffix(".123pan.cn") { Pan123AuthProvider.getPlayHeaders() }
-        Log.d(TAG, "resolvePan123: Pan123AuthProvider activated, registered CDN domains")
+        CloudPlayHeaders.registerSuffix(".123pan.com") { Pan123AuthProvider.getPlayHeaders() }
 
-        // Try cached metadata first
-        val fileMetadata = CloudPlaylistCache.getFileMetadata("pan123", fileId)
-        if (fileMetadata != null) {
-            Log.d(TAG, "resolvePan123: fileMetadata found - fileName=${fileMetadata.fileName}, etag=${fileMetadata.etag}, size=${fileMetadata.size}")
-            val etag = fileMetadata.etag ?: run {
-                Log.e(TAG, "resolvePan123: etag is NULL!")
-                return null
-            }
-            val size = fileMetadata.size ?: run {
-                Log.e(TAG, "resolvePan123: size is NULL!")
-                return null
-            }
-            val item = com.fluxplayer.app.core.data.pan123.Pan123FileItem(
+        val cached = CloudPlaylistCache.getFileMetadata("pan123", fileId)
+        val cachedDirectUrl = cached?.downloadUrl.orEmpty()
+        val item = if (cached != null && (com.fluxplayer.app.core.data.pan123.isPan123DirectMediaUrl(cachedDirectUrl) || (!cached.etag.isNullOrBlank() && cached.size != null && !cached.s3keyFlag.isNullOrBlank()))) {
+            com.fluxplayer.app.core.data.pan123.Pan123FileItem(
                 fileId = fileId,
-                fileName = fileMetadata.fileName,
+                fileName = cached.fileName,
                 type = 0,
-                size = size,
-                etag = etag,
-                s3keyFlag = fileMetadata.s3keyFlag ?: "",
-                downloadUrl = fileMetadata.downloadUrl ?: "",
+                size = cached.size ?: 0L,
+                etag = cached.etag ?: "",
+                s3keyFlag = cached.s3keyFlag ?: "",
+                downloadUrl = cachedDirectUrl,
                 createAt = "",
                 trashedAt = "",
                 starredStatus = 0,
             )
+        } else {
+            // 缓存缺失或字段不全时，走 /file/info 按 fileId 回源补查并与已有缓存合并
+            val fetched = client.getFileInfo(fileId).getOrNull()
+            when {
+                fetched != null -> {
+                    val merged = fetched.copy(
+                        etag = fetched.etag.ifBlank { cached?.etag.orEmpty() },
+                        s3keyFlag = fetched.s3keyFlag.ifBlank { cached?.s3keyFlag.orEmpty() },
+                        downloadUrl = fetched.downloadUrl.ifBlank { cachedDirectUrl },
+                    )
+                    CloudPlaylistCache.putFileMetadata(
+                        "pan123",
+                        fileId,
+                        CloudPlaylistCache.FileMetadata(
+                            fileName = merged.fileName,
+                            etag = merged.etag,
+                            size = merged.size,
+                            s3keyFlag = merged.s3keyFlag,
+                            downloadUrl = merged.downloadUrl,
+                            parentPath = cached?.parentPath,
+                        ),
+                    )
+                    merged
+                }
+                cached != null -> com.fluxplayer.app.core.data.pan123.Pan123FileItem(
+                    fileId = fileId,
+                    fileName = cached.fileName,
+                    type = 0,
+                    size = cached.size ?: 0L,
+                    etag = cached.etag ?: "",
+                    s3keyFlag = cached.s3keyFlag ?: "",
+                    downloadUrl = cachedDirectUrl,
+                    createAt = "",
+                    trashedAt = "",
+                    starredStatus = 0,
+                )
+                else -> null
+            }
+        }
 
-            // wenxi 直接播放下载地址；原画播放不依赖已失效的旧转码配置服务。
+        if (item != null) {
             val downloadInfo = client.getResolvedDownloadInfo(item).getOrThrow()
             Pan123AuthProvider.referer = downloadInfo.headers["Referer"] ?: PAN123_REFERER
             Pan123AuthProvider.userAgent = checkNotNull(downloadInfo.headers["User-Agent"])
@@ -339,11 +366,9 @@ class CloudUriResolver @Inject constructor(
             videoQualityCache.cacheQualityOptions("pan123", fileId, fileId, options)
             Pan123FallbackCache.remove(fileId)
             return downloadInfo.url + "#pan123Play=true#"
-        } else {
-            Log.e(TAG, "resolvePan123: fileMetadata is NULL for fileId=$fileId")
         }
 
-        Log.e(TAG, "========== resolvePan123 FAILED: returning null ==========")
+        Log.e(TAG, "========== resolvePan123 FAILED: fileMetadata not found for fileId=$fileId ==========")
         return null
     }
 

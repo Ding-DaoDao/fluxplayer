@@ -39,6 +39,7 @@ internal class Pan123ShareGateway(private val client: Pan123ApiClient) : CloudSh
             check(fresh.isNotEmpty()) { "123 分享分页重复，请刷新重试" }
             // 服务端可能把 limit 截断到更小的页长，因此优先用总数判断；
             // total 缺失时才退回「本页是否满 100」。
+            if (listing.hasMore == false) return result
             if (listing.total > 0) {
                 if (result.size >= listing.total) return result
             } else if (batch.size < 100) {

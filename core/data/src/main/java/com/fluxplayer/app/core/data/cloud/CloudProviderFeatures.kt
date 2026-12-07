@@ -37,10 +37,11 @@ private fun pan123Item(file: CloudRemoteFile): com.fluxplayer.app.core.data.pan1
         etag = metadata.optString("etag"),
         raw = metadata.optJSONObject("raw"),
         s3keyFlag = metadata.optString("s3"),
-        downloadUrl = "",
+        downloadUrl = metadata.optString("downloadUrl"),
         createAt = "",
         trashedAt = "",
         starredStatus = 0,
+        parentFileId = file.parentId,
     )
 }
 
@@ -163,8 +164,8 @@ class CloudProviderFeatures private constructor(
             )
         })
 
-        fun from(client: Pan123ApiClient) = CloudProviderFeatures("pan123", { path, body, _, _ ->
-            client.featureRequest(path, body ?: JSONObject())
+        fun from(client: Pan123ApiClient) = CloudProviderFeatures("pan123", { path, body, query, _ ->
+            client.featureRequest(path, body, query)
         }, folderLoader = { parent, startPage ->
             // 游标模式与页码模式都支持：有服务端游标就用游标，否则按页码递增
             val result = mutableListOf<CloudRemoteFile>()
@@ -179,7 +180,7 @@ class CloudProviderFeatures private constructor(
                 val listing = client.listFiles(parentFileId = parent, page = page, next = cursor).getOrThrow()
                 val unique = listing.items.filter { seen.add(it.fileId) }
                 check(unique.isNotEmpty() || !listing.hasMore) { "目录分页重复，请刷新" }
-                result.addAll(unique.map { CloudRemoteFile(it.fileId, it.fileName, it.isDirectory, it.size, jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "raw" to it.raw).toString(), parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.createAt) })
+                result.addAll(unique.map { CloudRemoteFile(it.fileId, it.fileName, it.isDirectory, it.size, jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "downloadUrl" to it.downloadUrl, "raw" to it.raw).toString(), parent, thumbnailUrl = it.thumbnailUrl, lastModified = it.createAt) })
                 if (!listing.hasMore) {
                     finished = true
                 } else {
@@ -196,13 +197,23 @@ class CloudProviderFeatures private constructor(
             client.resolveDownloadUrlViaHead(pan123Item(file)).getOrThrow()
         }, httpClient = client.featureHttpClient, searchAccount = { searchTokenAccount(client.getToken().orEmpty()) }, manageFiles = { files, target ->
             check((if (target == null) client.trashFile(files.map(::pan123Item)) else client.moveFiles(files.map { it.id }, target)).getOrThrow()) { "123 未确认文件操作" }
-        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "123 云盘未确认重命名" } }, remoteSearcher = { keyword, _, _, cursor ->
-            val serverNext = cursor?.takeIf { it.startsWith("n:") }?.removePrefix("n:")
+        }, renameFile = { file, name -> check(client.renameFile(file.id, name).getOrThrow()) { "123 云盘未确认重命名" } }, copyFiles = { files, target ->
+            check(client.copyFiles(files.map(::pan123Item), target).getOrThrow()) { "123 云盘未确认复制" }
+        }, remoteSearcher = { keyword, _, category, cursor ->
             val page = cursor?.takeIf { it.startsWith("p:") }?.removePrefix("p:")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
-            val listing = client.listFiles(parentFileId = "0", page = page, searchData = keyword, next = serverNext).getOrThrow()
+            val typeFilter = when (category) {
+                CloudSearchCategory.Image -> 1
+                CloudSearchCategory.Video -> 2
+                CloudSearchCategory.Audio -> 3
+                CloudSearchCategory.Document -> 4
+                CloudSearchCategory.Folder -> 5
+                CloudSearchCategory.Archive -> 6
+                CloudSearchCategory.Other -> 7
+                CloudSearchCategory.All -> null
+            }
+            val listing = client.listFiles(parentFileId = "0", page = page, searchData = keyword, fileTypeFilter = typeFilter).getOrThrow()
             val nextCursor = when {
                 listing.items.isEmpty() || !listing.hasMore -> null
-                listing.nextCursor != null -> "n:${listing.nextCursor}"
                 else -> "p:${page + 1}"
             }
             CloudRemoteSearchPage(
@@ -212,7 +223,7 @@ class CloudProviderFeatures private constructor(
                         it.fileName,
                         it.isDirectory,
                         it.size,
-                        jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "raw" to it.raw).toString(),
+                        jsonObject("etag" to it.etag, "s3" to it.s3keyFlag, "downloadUrl" to it.downloadUrl, "raw" to it.raw).toString(),
                         it.parentFileId.ifBlank { "0" },
                         thumbnailUrl = it.thumbnailUrl,
                         lastModified = it.createAt,
@@ -503,16 +514,26 @@ class CloudProviderFeatures private constructor(
             }
             "pan123" -> {
                 val body = jsonObject(
-                    "driveId" to 0, "fileIdList" to ids.map { it.toLong() }, "expiration" to pan123Expiration(options.expiryDays),
-                    "shareName" to options.title, "event" to "shareCreate", "fileNum" to files.size,
-                    "shareModality" to 4, "trafficLimitSwitch" to 1, "trafficLimit" to 0, "trafficSwitch" to 1, "fillPwdSwitch" to 0,
+                    "driveId" to 0,
+                    "fileIdList" to ids.joinToString(","),
+                    "expiration" to pan123Expiration(options.expiryDays),
+                    "shareName" to options.title,
+                    "sharePwd" to password,
+                    "event" to "shareCreate",
+                    "fileNum" to files.size,
+                    "isPayShare" to false,
+                    "renameVisible" to false,
+                    "shareModality" to 4,
+                    "trafficLimitSwitch" to 1,
+                    "trafficSwitch" to 1,
+                    "fillPwdSwitch" to 0,
                 )
-                if (ids.size == 1) body.put("fileIdList", ids.single().toLong())
-                if (password.isNotBlank()) body.put("sharePwd", password)
                 val share = data(post("share/create", body))
                 val links = share.optJSONObject("shareLinkList")
-                val url = links?.optJSONArray("list")?.optString(0).orEmpty().ifBlank { links?.optString("standBy").orEmpty() }
-                    .ifBlank { "https://www.123pan.com/s/${share.requiredString("ShareKey")}" }
+                val key = share.optString("ShareKey").ifBlank { share.optString("shareKey") }
+                val url = links?.optJSONArray("list")?.optString(0).orEmpty()
+                    .ifBlank { links?.optString("standBy").orEmpty() }
+                    .ifBlank { "https://www.123865.com/s/$key" }
                 CloudCreatedShare(url, password)
             }
             "cloud189" -> {

@@ -9,17 +9,24 @@ import okhttp3.Request
 import okio.ByteString.Companion.decodeBase64
 import org.json.JSONObject
 
-internal const val PAN123_REFERER = "https://yun.123pan.cn/"
-internal const val PAN123_WEB_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.0.0 Safari/537.36"
-internal const val PAN123_PROBE_USER_AGENT = "Dart/3.12 (dart:io)"
+internal const val PAN123_REFERER = Pan123Config.MEDIA_REFERER
 
-/** 与 wenxi 的下载描述一致，实际播放使用浏览器标识和固定来源。 */
 internal fun pan123PlaybackHeaders(): Map<String, String> = mapOf(
-    "Referer" to PAN123_REFERER,
-    "User-Agent" to PAN123_WEB_USER_AGENT,
+    "Referer" to Pan123Config.MEDIA_REFERER,
+    "User-Agent" to Pan123DeviceIdentity.userAgent,
 )
 
-/** 对齐 wenxi 的解包和辅助探测：探测失败不能直接否决播放器的真实读取。 */
+/** 直链地址判定（与 123Pan-Android 一致）：缩略图地址（_24_24 / trade_key）不能当媒体源。 */
+fun isPan123DirectMediaUrl(url: String): Boolean {
+    if (url.isBlank()) return false
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+    val noHash = url.substringBefore('#')
+    if (Regex("(^\\?|&)trade_key=").containsMatchIn(noHash)) return false
+    val path = url.split(Regex("[?#]")).firstOrNull().orEmpty()
+    return !Regex("_\\d+_\\d+$").containsMatchIn(path)
+}
+
+/** 兼容兜底解包器：若上游返回 download-v2 包装地址或 302 中转时解包到真实 CDN 直链。 */
 internal class Pan123DownloadResolver(client: OkHttpClient) {
     private val http = client.newBuilder().followRedirects(false).followSslRedirects(false).build()
 
@@ -30,8 +37,8 @@ internal class Pan123DownloadResolver(client: OkHttpClient) {
             check(visited.add(url.toString())) { "123 下载地址循环跳转，请重新获取播放地址" }
             val request = Request.Builder().url(url).get()
                 .header("Range", "bytes=0-8191")
-                .header("Referer", PAN123_REFERER)
-                .header("User-Agent", PAN123_PROBE_USER_AGENT)
+                .header("Referer", Pan123Config.MEDIA_REFERER)
+                .header("User-Agent", Pan123DeviceIdentity.userAgent)
                 .build()
             val next = try {
                 http.newCall(request).readCancellable { response ->
@@ -41,7 +48,6 @@ internal class Pan123DownloadResolver(client: OkHttpClient) {
                         return@readCancellable response.request.url.resolve(location)
                             ?: error("123 下载跳转地址无效")
                     }
-                    // 210、403 等探测响应不等于实际播放失败；wenxi 同样保留当前地址。
                     val prefix = response.peekBody(8192).string().trimStart()
                     if (!prefix.startsWith("{")) return@readCancellable null
                     val json = runCatching { JSONObject(prefix) }.getOrNull() ?: return@readCancellable null
@@ -50,7 +56,6 @@ internal class Pan123DownloadResolver(client: OkHttpClient) {
                     response.request.url.resolve(target) ?: error("123 下载跳转地址无效")
                 }
             } catch (_: IOException) {
-                // 网络探测只是辅助步骤，最终是否可读由播放器判断；协程取消仍向外传播。
                 return url.toString()
             }
             if (next == null) return url.toString()

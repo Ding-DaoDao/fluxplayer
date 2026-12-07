@@ -1,71 +1,25 @@
 package com.fluxplayer.app.core.data.pan123
 
+/**
+ * 123 云盘单账号播放鉴权状态（与 123Pan-Android 对齐）。
+ */
 object Pan123AuthProvider {
-    private class State {
-        @Volatile var authorization: String = ""
+    @Volatile var authorization: String = ""
 
-        @Volatile var referer: String = "https://yun.123pan.cn/"
+    @Volatile var referer: String = Pan123Config.MEDIA_REFERER
 
-        @Volatile var isActive: Boolean = false
+    @Volatile var isActive: Boolean = false
 
-        @Volatile var userAgent: String = PAN123_WEB_USER_AGENT
-
-        @Volatile var osVersion: String = android.os.Build.VERSION.RELEASE ?: "10"
-
-        @Volatile var loginUuid: String = java.util.UUID.randomUUID().toString()
-
-        @Volatile var deviceType: String = "phone"
-
-        @Volatile var deviceName: String = "Xiaomi"
-    }
-    private val accounts = com.fluxplayer.app.core.data.cloud.CloudAccountState("pan123") { State() }
-    fun clearAll() = accounts.clearAll()
-
-    var authorization: String
-        get() = accounts.current.authorization
-        set(value) {
-            accounts.current.authorization = value
-        }
-    var referer: String
-        get() = accounts.current.referer
-        set(value) {
-            accounts.current.referer = value
-        }
-    var isActive: Boolean
-        get() = accounts.current.isActive
-        set(value) {
-            accounts.current.isActive = value
-        }
-    var userAgent: String
-        get() = accounts.current.userAgent
-        set(value) {
-            accounts.current.userAgent = value
-        }
-    var osVersion: String
-        get() = accounts.current.osVersion
-        set(value) {
-            accounts.current.osVersion = value
-        }
-    var loginUuid: String
-        get() = accounts.current.loginUuid
-        set(value) {
-            accounts.current.loginUuid = value
-        }
-    var deviceType: String
-        get() = accounts.current.deviceType
-        set(value) {
-            accounts.current.deviceType = value
-        }
-    var deviceName: String
-        get() = accounts.current.deviceName
-        set(value) {
-            accounts.current.deviceName = value
-        }
+    @Volatile var userAgent: String = Pan123DeviceIdentity.userAgent
 
     fun clear() {
         authorization = ""
+        referer = Pan123Config.MEDIA_REFERER
+        userAgent = Pan123DeviceIdentity.userAgent
         isActive = false
     }
+
+    fun clearAll() = clear()
 
     fun getPlayHeaders(): Map<String, String> {
         return if (isActive) {

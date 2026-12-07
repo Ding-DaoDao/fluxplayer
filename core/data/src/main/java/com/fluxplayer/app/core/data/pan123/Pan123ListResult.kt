@@ -15,9 +15,10 @@ data class Pan123ListResult(
     val items: List<Pan123FileItem>,
     /** 下一页游标（响应的 `Next`）；`null` 表示没有可用游标。 */
     val nextCursor: String? = null,
+    val explicitHasMore: Boolean? = null,
 ) {
     val hasMore: Boolean
-        get() = nextCursor != null || items.size >= PAGE_SIZE
+        get() = explicitHasMore ?: (nextCursor != null || items.size >= PAGE_SIZE)
 
     companion object {
         /** 与 listFiles 请求中的 limit 保持一致。 */
