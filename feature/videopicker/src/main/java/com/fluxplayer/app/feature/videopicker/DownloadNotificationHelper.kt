@@ -34,8 +34,8 @@ object DownloadNotificationHelper {
     private const val CHANNEL_ID = "flux_downloads"
     private const val CHANNEL_NAME = "文件下载"
     private const val APK_MIME_TYPE = "application/vnd.android.package-archive"
-    private const val PROGRESS_THROTTLE_MS = 300L
-    private const val PROGRESS_MIN_INTERVAL_MS = 150L
+    private const val PROGRESS_THROTTLE_MS = 500L
+    private const val PROGRESS_MIN_INTERVAL_MS = 200L
     private const val PROGRESS_MIN_PERCENT_DELTA = 2
 
     private val idGenerator = AtomicInteger(20_001)
@@ -45,10 +45,21 @@ object DownloadNotificationHelper {
         val lastNotifyMs: Long,
         val lastPercent: Int,
         val lastIndex: Int,
+        val lastBytes: Long,
+        val smoothedBytesPerSec: Double,
     )
 
     /** 分配唯一的下载通知 ID。 */
     fun nextNotificationId(): Int = idGenerator.getAndIncrement()
+
+    /** 生成应用内「开始下载」提示文案。 */
+    fun buildStartMessage(fileName: String, totalCount: Int = 1): String {
+        return if (totalCount > 1) {
+            "开始下载 $totalCount 个文件，可在通知栏查看进度"
+        } else {
+            "开始下载: $fileName，可在通知栏查看进度"
+        }
+    }
 
     /** 确保下载通知渠道已创建（Android 8.0+）。 */
     fun ensureChannel(context: Context) {
@@ -88,29 +99,59 @@ object DownloadNotificationHelper {
 
         val now = SystemClock.elapsedRealtime()
         val prev = progressThrottleMap[notificationId]
-        if (prev != null && prev.lastIndex == currentIndex) {
+        val sameFile = prev != null && prev.lastIndex == currentIndex && downloadedBytes >= prev.lastBytes
+        if (sameFile) {
             val elapsed = now - prev.lastNotifyMs
             if (elapsed < PROGRESS_MIN_INTERVAL_MS) return
             val percentChanged = !indeterminate && abs(percent - prev.lastPercent) >= PROGRESS_MIN_PERCENT_DELTA
             if (elapsed < PROGRESS_THROTTLE_MS && !percentChanged) return
         }
+
+        val smoothedSpeed = if (sameFile) {
+            val elapsedMs = (now - prev.lastNotifyMs).coerceAtLeast(1L)
+            val deltaBytes = (downloadedBytes - prev.lastBytes).coerceAtLeast(0L)
+            val instantBytesPerSec = deltaBytes * 1000.0 / elapsedMs.toDouble()
+            if (prev.smoothedBytesPerSec > 0.0) {
+                prev.smoothedBytesPerSec * 0.6 + instantBytesPerSec * 0.4
+            } else {
+                instantBytesPerSec
+            }
+        } else {
+            0.0
+        }
+
         progressThrottleMap[notificationId] = ThrottleState(
             lastNotifyMs = now,
             lastPercent = percent,
             lastIndex = currentIndex,
+            lastBytes = downloadedBytes,
+            smoothedBytesPerSec = smoothedSpeed,
         )
 
         ensureChannel(context)
 
         val title = if (totalCount > 1) {
-            "正在下载 ($currentIndex/$totalCount)"
+            "正在下载 ($currentIndex/$totalCount) · $fileName"
         } else {
-            "正在下载"
+            fileName
         }
-        val contentText = when {
-            !indeterminate -> "$fileName · $percent%"
-            downloadedBytes > 0L -> "$fileName · ${formatBytes(downloadedBytes)}"
-            else -> fileName
+        val speedText = if (smoothedSpeed >= 1.0) formatSpeed(smoothedSpeed) else null
+        val contentText = buildString {
+            when {
+                !indeterminate -> {
+                    append("$percent% · ${formatBytes(downloadedBytes)} / ${formatBytes(totalBytes)}")
+                }
+                downloadedBytes > 0L -> {
+                    append(formatBytes(downloadedBytes))
+                }
+                else -> {
+                    append("正在连接...")
+                }
+            }
+            if (speedText != null) {
+                append(" · ")
+                append(speedText)
+            }
         }
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
@@ -278,6 +319,21 @@ object DownloadNotificationHelper {
             NotificationManagerCompat.from(context).notify(notificationId, notification)
         } catch (e: SecurityException) {
             Log.w(TAG, "notify blocked by permission: ${e.message}")
+        }
+    }
+
+    private fun formatSpeed(bytesPerSec: Double): String {
+        val units = arrayOf("B/s", "KB/s", "MB/s", "GB/s")
+        var value = bytesPerSec.coerceAtLeast(0.0)
+        var unitIndex = 0
+        while (value >= 1024.0 && unitIndex < units.lastIndex) {
+            value /= 1024.0
+            unitIndex++
+        }
+        return if (unitIndex == 0) {
+            "${value.toLong()} B/s"
+        } else {
+            String.format(Locale.US, "%.1f %s", value, units[unitIndex])
         }
     }
 

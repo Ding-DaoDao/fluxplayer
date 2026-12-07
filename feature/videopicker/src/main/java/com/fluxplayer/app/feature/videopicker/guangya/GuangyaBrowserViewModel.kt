@@ -306,6 +306,7 @@ class GuangyaBrowserViewModel @Inject constructor(
                     _downloadProgress.value = BaseCloudBrowserViewModel.DownloadProgressData(name, fraction, downloaded, total, path)
                 },
                 onFailure = { notifier.error(it) },
+                onStart = { notifier.info(it) },
             )
         }
     }

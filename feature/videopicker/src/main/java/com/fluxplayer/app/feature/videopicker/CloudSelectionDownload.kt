@@ -16,6 +16,7 @@ internal suspend fun CloudDownloadRepository.downloadCloudSelection(
     headers: (String) -> Map<String, String>,
     onProgress: (String, Float, Long, Long, String?) -> Unit,
     onFailure: (String) -> Unit,
+    onStart: (String) -> Unit = {},
 ) {
     val downloadableFiles = files.distinctBy { it.id }.filterNot { it.directory }
     if (downloadableFiles.isEmpty()) return
@@ -24,6 +25,7 @@ internal suspend fun CloudDownloadRepository.downloadCloudSelection(
     val progressNotificationId = DownloadNotificationHelper.nextNotificationId()
     val isBatch = downloadableFiles.size > 1
     var replacedProgressNotification = false
+    onStart(DownloadNotificationHelper.buildStartMessage(downloadableFiles.first().name, downloadableFiles.size))
 
     try {
         for ((idx, file) in downloadableFiles.withIndex()) {

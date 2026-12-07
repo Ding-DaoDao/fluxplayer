@@ -700,6 +700,7 @@ class Yun139BrowserViewModel @Inject constructor(
                     _downloadProgress.value = DownloadProgressData(name, fraction, downloaded, total, path)
                 },
                 onFailure = { notifier.error(it) },
+                onStart = { notifier.info(it) },
             )
         }
     }
@@ -712,6 +713,7 @@ class Yun139BrowserViewModel @Inject constructor(
         val downloadClient = apiClient
         downloadJob?.cancel()
         val notificationId = DownloadNotificationHelper.nextNotificationId()
+        notifier.info(DownloadNotificationHelper.buildStartMessage(res.name))
         downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("yun139" to downloadOwner))) {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {

@@ -813,6 +813,7 @@ class WebDavBrowserViewModel @Inject constructor(
         val progressNotificationId = DownloadNotificationHelper.nextNotificationId()
         activeDownloadNotificationId = progressNotificationId
         val isBatch = files.size > 1
+        notifier.info(DownloadNotificationHelper.buildStartMessage(files.first().name, files.size))
 
         downloadJob = viewModelScope.launch {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()

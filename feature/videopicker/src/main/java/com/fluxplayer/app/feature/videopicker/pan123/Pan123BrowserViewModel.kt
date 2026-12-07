@@ -799,6 +799,7 @@ class Pan123BrowserViewModel @Inject constructor(
                     _downloadProgress.value = DownloadProgressData(name, fraction, downloaded, total, path)
                 },
                 onFailure = { notifier.error(it) },
+                onStart = { notifier.info(it) },
             )
         }
     }
@@ -812,6 +813,7 @@ class Pan123BrowserViewModel @Inject constructor(
         val downloadClient = apiClient
         downloadJob?.cancel()
         val notificationId = DownloadNotificationHelper.nextNotificationId()
+        notifier.info(DownloadNotificationHelper.buildStartMessage(res.name))
         downloadJob = viewModelScope.launch(com.fluxplayer.app.core.common.CloudAccountIdentity.bindings.asContextElement(mapOf("pan123" to downloadOwner))) {
             val downloadContext = kotlinx.coroutines.currentCoroutineContext()
             try {
