@@ -11,28 +11,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,9 +51,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,7 +60,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -79,15 +69,11 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
-import coil3.compose.AsyncImage
-import com.fluxplayer.app.core.ui.cache.rememberBookCoverImageLoader
-import com.fluxplayer.app.core.ui.components.ChapterDragScrollbar
 import com.fluxplayer.app.core.ui.components.FluxNotificationBanner
 import com.fluxplayer.app.core.ui.components.FluxNotificationState
 import com.fluxplayer.app.core.ui.components.MediaBottomSheet
@@ -322,7 +308,7 @@ fun AudioPlaybackScreen(
         onDispose { player.removeListener(listener) }
     }
 
-    // ── 播放列表弹窗 ──
+    // 播放列表弹窗显示状态。
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var reverseChapterOrder by remember(bookPath) { mutableStateOf(false) }
 
@@ -607,234 +593,27 @@ fun AudioPlaybackScreen(
 
     // ── 播放列表弹窗 ──
     if (showPlaylistSheet && chapterNames.isNotEmpty()) {
-        var query by remember(bookPath) { mutableStateOf("") }
-        var chapterNumber by remember(bookPath) { mutableStateOf("") }
-        var locatedIndex by remember(bookPath) { mutableStateOf<Int?>(null) }
-        val matching = remember(chapterNames, query, reverseChapterOrder) {
-            val base = matchingListeningChapters(chapterNames, query)
-            if (reverseChapterOrder) base.asReversed() else base
-        }
-        // 播放列表滚动状态 + 已播章节（进度打点）
-        val playlistListState = rememberLazyListState()
-        val playedChapterIndexes = remember(localProgress) {
-            localProgress.filterValues { (pos, dur) -> dur > 0 && pos > 0 }.keys
-        }
-        val displayedPlayedChapters = remember(playedChapterIndexes, reverseChapterOrder, chapterNames.size) {
-            if (reverseChapterOrder) playedChapterIndexes.map { chapterNames.lastIndex - it }.toSet() else playedChapterIndexes
-        }
-        val playlistScope = rememberCoroutineScope()
-        val playlistCurrentIndex = selectedIndex
-
-        // 打开弹窗自动滚动定位到当前播放集（等全屏展开动画进入尾声再滚，避免动画+跳转叠加掉帧）
-        LaunchedEffect(showPlaylistSheet) {
-            if (showPlaylistSheet) {
-                delay(300)
-                val targetPosition = matching.indexOf(playlistCurrentIndex).takeIf { it >= 0 } ?: 0
-                playlistListState.scrollToItem(targetPosition)
-            }
-        }
-
-        MediaBottomSheet(
-            onDismissRequest = { showPlaylistSheet = false },
-            // 直接全屏展开，跳过半屏停靠
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                // 统一标题栏（含总集数）
-                SheetHeader(
-                    title = stringResource(R.string.audio_playlist),
-                    subtitle = stringResource(R.string.audio_playlist_count, chapterNames.size),
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_player_list_btn),
-                            contentDescription = null,
-                            tint = playerPrimary(),
-                            modifier = Modifier.size(18.dp),
-                        )
-                    },
-                    onDismiss = { showPlaylistSheet = false },
-                    trailingAction = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { reverseChapterOrder = !reverseChapterOrder }) {
-                                Text(if (reverseChapterOrder) "倒序" else "正序")
-                            }
-                            onRefreshDirectory?.let { refresh ->
-                                TextButton(onClick = refresh, enabled = directoryRefreshEnabled && !directoryRefreshing) {
-                                    Text(if (directoryRefreshing) "更新中…" else "更新目录")
-                                }
-                            }
-                        }
-                    },
-                    modifier = Modifier.padding(horizontal = 24.dp),
-                )
-                directoryMessage?.let { Text(it, color = playerOnSurfaceVariant(), modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp)) }
-                Spacer(modifier = Modifier.height(16.dp))
-                androidx.compose.material3.OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    label = { Text("搜索章节标题") },
-                    singleLine = true,
-                    trailingIcon = if (query.isNotEmpty()) {
-                        { TextButton(onClick = { query = "" }) { Text("清空") } }
-                    } else {
-                        null
-                    },
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp),
-                )
-                Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), verticalAlignment = Alignment.CenterVertically) {
-                    androidx.compose.material3.OutlinedTextField(
-                        value = chapterNumber,
-                        onValueChange = { chapterNumber = it.filter(Char::isDigit).take(8) },
-                        label = { Text("输入章数（1–${chapterNames.size}）") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    androidx.compose.material3.TextButton(
-                        enabled = listeningChapterNumber(chapterNumber, chapterNames.size) != null,
-                        onClick = {
-                            val index = listeningChapterNumber(chapterNumber, chapterNames.size) ?: return@TextButton
-                            query = ""
-                            val targetPosition = if (reverseChapterOrder) chapterNames.lastIndex - index else index
-                            playlistScope.launch {
-                                while (playlistListState.layoutInfo.totalItemsCount != chapterNames.size) withFrameNanos { }
-                                playlistListState.scrollToItem(targetPosition)
-                                locatedIndex = index
-                                delay(1800)
-                                if (locatedIndex == index) locatedIndex = null
-                            }
-                        },
-                    ) { Text("定位章节") }
-                }
-                if (query.isNotBlank()) Text("找到 ${matching.size} 章", color = playerOnSurfaceVariant(), modifier = Modifier.padding(horizontal = 24.dp))
-                if (matching.isEmpty()) Text("没有匹配的章节", modifier = Modifier.padding(24.dp))
-                Box(modifier = Modifier.weight(1f)) {
-                    LazyColumn(
-                        state = playlistListState,
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(start = 24.dp, end = 70.dp, top = 8.dp, bottom = 8.dp),
-                    ) {
-                        itemsIndexed(matching, key = { _, index -> index }) { _, index ->
-                            val name = chapterNames[index]
-                            val isActive = index == selectedIndex
-                            val progress = localProgress[index]
-                            val progressText = if (progress != null && progress.second > 0) {
-                                val pct = (progress.first * 100 / progress.second).coerceIn(0, 100)
-                                if (pct >= 95) "已听完" else if (pct > 0) "听了 $pct%" else "未听"
-                            } else {
-                                "未听"
-                            }
-
-                            Surface(
-                                onClick = {
-                                    selectChapter(index)
-                                    showPlaylistSheet = false
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 2.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                color = if (isActive) playerPrimary().copy(alpha = 0.3f) else if (locatedIndex == index) playerPrimary().copy(alpha = 0.12f) else Color.Transparent,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 16.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    // 当前集：主色播放小圆标
-                                    if (isActive) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(16.dp)
-                                                .clip(CircleShape)
-                                                .background(playerPrimary()),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Icon(
-                                                painter = painterResource(if (mediaState.isPlaying) coreUiR.drawable.ic_play else coreUiR.drawable.ic_pause),
-                                                contentDescription = null,
-                                                tint = playerOnPrimary(),
-                                                modifier = Modifier.size(9.dp),
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    Text(
-                                        text = "${index + 1}",
-                                        color = if (isActive) playerPrimary() else playerOnSurfaceVariant(),
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(end = 10.dp),
-                                    )
-                                    Text(
-                                        text = name,
-                                        color = if (isActive) playerOnSurface() else playerOnSurfaceVariant(),
-                                        fontSize = 15.sp,
-                                        fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false),
-                                    )
-                                    if (progressText != null) {
-                                        Text(
-                                            text = progressText,
-                                            color = if (isActive) playerPrimary() else playerOnSurfaceVariant(),
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.padding(start = 8.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // 右侧可拖拽滚动条（共享组件：胶囊 + 已播打点）
-                    if (query.isBlank()) {
-                        ChapterDragScrollbar(
-                            listState = playlistListState,
-                            totalCount = chapterNames.size,
-                            playedChapters = displayedPlayedChapters,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(end = 2.dp),
-                        )
-                    }
-                    // 圆形导航按钮组：顶部 / 当前 / 底部（右下角，避开滚动条）
-                    if (query.isBlank()) {
-                        Column(
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .padding(end = 36.dp, bottom = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            CircleNavButton(
-                                text = stringResource(R.string.audio_nav_top),
-                                onClick = { playlistScope.launch { playlistListState.scrollToItem(0) } },
-                            )
-                            CircleNavButton(
-                                text = stringResource(R.string.audio_nav_current),
-                                selected = true,
-                                onClick = {
-                                    if (chapterNames.isEmpty()) return@CircleNavButton
-                                    val targetPosition = if (reverseChapterOrder) chapterNames.lastIndex - playlistCurrentIndex else playlistCurrentIndex
-                                    playlistScope.launch {
-                                        playlistListState.scrollToItem(targetPosition.coerceIn(chapterNames.indices))
-                                    }
-                                },
-                            )
-                            CircleNavButton(
-                                text = stringResource(R.string.audio_nav_bottom),
-                                onClick = {
-                                    playlistScope.launch {
-                                        playlistListState.scrollToItem(chapterNames.lastIndex)
-                                    }
-                                },
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
-        }
+        ListeningPlaylistSheet(
+            bookIdentity = bookPath,
+            bookTitle = bookName?.takeIf { it.isNotBlank() } ?: title,
+            coverModel = coverModel,
+            fallbackArtwork = artworkUri,
+            chapterNames = chapterNames,
+            currentChapterIndex = selectedIndex,
+            reverseChapterOrder = reverseChapterOrder,
+            onReverseChapterOrderChange = { reverseChapterOrder = it },
+            isPlaying = mediaState.isPlaying,
+            chapterProgress = localProgress,
+            directoryMessage = directoryMessage,
+            directoryRefreshing = directoryRefreshing,
+            directoryRefreshEnabled = directoryRefreshEnabled,
+            onRefreshDirectory = onRefreshDirectory,
+            onDismiss = { showPlaylistSheet = false },
+            onSelectChapter = { index ->
+                selectChapter(index)
+                showPlaylistSheet = false
+            },
+        )
     }
 
     val notificationState = remember { FluxNotificationState() }
