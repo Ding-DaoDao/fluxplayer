@@ -54,9 +54,10 @@
 ### 📱 界面预览
 
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="220" alt="网盘浏览"/>
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="220" alt="听书"/>
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="220" alt="视频列表"/>
+  <img src="docs/screenshots/videos.jpg" width="24%" alt="本地视频"/>
+  <img src="docs/screenshots/browse.jpg" width="24%" alt="网盘浏览"/>
+  <img src="docs/screenshots/history.jpg" width="24%" alt="播放历史"/>
+  <img src="docs/screenshots/audiobooks.jpg" width="24%" alt="听书"/>
 </p>
 
 ### 🏗 项目结构
@@ -183,9 +184,10 @@ Flux Player 的播放器基础来自 **[Next Player](https://github.com/anilbees
 ### 📱 Screenshots
 
 <p align="center">
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="220" alt="Cloud drive browser"/>
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="220" alt="Audiobooks"/>
-  <img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="220" alt="Video library"/>
+  <img src="docs/screenshots/videos.jpg" width="24%" alt="Local videos"/>
+  <img src="docs/screenshots/browse.jpg" width="24%" alt="Cloud drive browser"/>
+  <img src="docs/screenshots/history.jpg" width="24%" alt="Playback history"/>
+  <img src="docs/screenshots/audiobooks.jpg" width="24%" alt="Audiobooks"/>
 </p>
 
 ### 🏗 Project structure
