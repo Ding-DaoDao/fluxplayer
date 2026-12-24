@@ -45,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,11 +55,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import com.fluxplayer.app.core.data.cloud.CloudShareLink
 import com.fluxplayer.app.core.model.ApplicationPreferences
 import com.fluxplayer.app.core.model.WebDavServer
 import com.fluxplayer.app.core.ui.R as UiR
 import com.fluxplayer.app.core.ui.components.FluxIcon
 import com.fluxplayer.app.core.ui.theme.LocalMediaScrollBottomPadding
+import com.fluxplayer.app.feature.videopicker.composables.CloudShareClipboard
+import com.fluxplayer.app.feature.videopicker.composables.LocalCloudShareLink
 import com.fluxplayer.app.feature.videopicker.composables.LocalCloudNavigateBack
 import com.fluxplayer.app.feature.videopicker.composables.LocalCloudSelectionChanged
 import com.fluxplayer.app.feature.videopicker.persondrive.PersonalDriveBrowserTabContent
@@ -151,6 +155,10 @@ fun BrowseTabs(
         onProviderSelected(null)
     }
 
+    val context = LocalContext.current
+    val clipboard = remember { CloudShareClipboard() }
+    var entryShare by remember { mutableStateOf<CloudShareLink?>(null) }
+
     val duration = if (preferences.navAnimationsEnabled) 280 else 0
     val animTween = tween<IntOffset>(duration, easing = EaseOutCubic)
     val alphaTween = tween<Float>(duration, easing = EaseOutCubic)
@@ -201,7 +209,10 @@ fun BrowseTabs(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable { onProviderSelected(item.id) }
+                                    .clickable {
+                                        entryShare = clipboard.read(context, item.id)
+                                        onProviderSelected(item.id)
+                                    }
                                     .padding(horizontal = 20.dp, vertical = 20.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -243,12 +254,15 @@ fun BrowseTabs(
         } else {
             // 已选中平台的内容页
             LaunchedEffect(provider) {
+                // 首次组合时网盘面板已接收分享，切换账号时不应再次打开。
+                if (entryShare?.provider == provider) entryShare = null
                 if (provider == "webdav" || provider.startsWith("webdav:") || provider == "openlist") {
                     onProviderLogoutChanged(null)
                 }
             }
 
             CompositionLocalProvider(
+                LocalCloudShareLink provides entryShare?.takeIf { it.provider == provider },
                 LocalCloudSelectionChanged provides { active -> onCloudSelectionModeChanged(provider, active) },
                 LocalCloudNavigateBack provides { onProviderSelected(null) },
             ) {

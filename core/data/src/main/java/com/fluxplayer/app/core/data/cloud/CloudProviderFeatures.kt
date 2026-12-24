@@ -581,17 +581,9 @@ class CloudProviderFeatures private constructor(
     suspend fun openShare(text: String, password: String): CloudShareSession {
         checkAccount()
         legacyShare?.let { return it.open(text, password) }
-        if (provider == "yun139") return mobileOpenShare(text, password)
-        val domains = when (provider) {
-            "alipan" -> "(?:www\\.)?(?:alipan\\.com|aliyundrive\\.com)"
-            "quark" -> "pan\\.quark\\.cn"
-            "uc" -> "drive\\.uc\\.cn"
-            "yun139" -> "(?:yun\\.139\\.com|caiyun\\.139\\.com)"
-            else -> error("请使用当前网盘已有的分享转存入口")
-        }
-        val id = Regex("https?://$domains/(?:s|t)/([A-Za-z0-9_-]+)", RegexOption.IGNORE_CASE).find(text)?.groupValues?.get(1)
-            ?: error("请输入当前网盘的有效分享链接")
-        val pwd = password.ifBlank { Regex("(?:提取码|访问码|密码|pwd=|password=|passcode=)[:：\\s]*([A-Za-z0-9]+)").find(text)?.groupValues?.get(1).orEmpty() }
+        val link = CloudShareLink.find(provider, text) ?: error("请输入当前网盘的有效分享链接")
+        val id = link.id
+        val pwd = password.ifBlank { link.password }
         return when (provider) {
             "alipan" -> {
                 val json = post("/v2/share_link/get_share_token", jsonObject("share_id" to id, "share_pwd" to pwd))
@@ -603,7 +595,8 @@ class CloudProviderFeatures private constructor(
                 val json = data(post("share/sharepage/token", body))
                 CloudShareSession(id, pwd, json.requiredString("stoken"), json.optString("first_fid").ifBlank { if (provider == "quark") "" else "0" })
             }
-            else -> CloudShareSession(id, pwd, rootId = "root")
+            "yun139" -> mobileOpenShare(id, pwd)
+            else -> error("当前网盘不支持分享浏览")
         }
     }
 
@@ -677,9 +670,9 @@ class CloudProviderFeatures private constructor(
             }
             val batch = array.map { file ->
                 if (provider == "alipan") {
-                    CloudRemoteFile(file.requiredString("file_id"), file.requiredString("name"), file.optString("type") == "folder", file.optLong("size"), parentId = parentId)
+                    CloudRemoteFile(file.requiredString("file_id"), file.requiredString("name"), file.optString("type") == "folder", file.optLong("size"), parentId = parentId, thumbnailUrl = file.optString("thumbnail").ifBlank { null }, lastModified = file.optString("updated_at"))
                 } else {
-                    CloudRemoteFile(file.requiredString("fid"), file.optString("file_name", file.optString("fname")), file.optBoolean("dir") || file.optInt("dir") == 1 || file.optInt("isdir") == 1, file.optLong("size", file.optLong("fsize")), file.optString("share_fid_token"), parentId)
+                    CloudRemoteFile(file.requiredString("fid"), file.optString("file_name", file.optString("fname")), file.optBoolean("dir") || file.optInt("dir") == 1 || file.optInt("isdir") == 1, file.optLong("size", file.optLong("fsize")), file.optString("share_fid_token"), parentId, thumbnailUrl = file.optString("thumbnail").ifBlank { null }, lastModified = file.optString("updated_at"))
                 }
             }
             val fresh = batch.filter { seen.add(it.id) }

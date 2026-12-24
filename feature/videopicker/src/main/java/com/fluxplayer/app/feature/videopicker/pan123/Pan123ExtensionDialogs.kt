@@ -68,6 +68,9 @@ import com.fluxplayer.app.core.data.pan123.Pan123UserInfo
 import com.fluxplayer.app.core.data.pan123.Pan123WebdavList
 import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
+import com.fluxplayer.app.core.model.WebDavResource
+import com.fluxplayer.app.feature.videopicker.composables.CloudDirectoryDialog
+import com.fluxplayer.app.feature.videopicker.composables.CloudFeatureForm
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 import kotlinx.coroutines.launch
 
@@ -579,84 +582,56 @@ fun Pan123TrashDialog(
 
     LaunchedEffect(Unit) { reload() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("回收站") },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (loading) {
-                    Box(Modifier.fillMaxWidth().height(80.dp), contentAlignment = Alignment.Center) {
-                        MediaLoadingIndicator(Modifier.size(28.dp), strokeWidth = 2.dp)
+    CloudDirectoryDialog(
+        title = "回收站",
+        resources = remember(items) { items.map(::pan123BrowserResource) },
+        path = listOf("" to "已删除的文件"),
+        busy = loading,
+        message = if (items.isEmpty()) "" else error.orEmpty(),
+        error = error,
+        onRefresh = { scope.launch { reload() } },
+        onClose = onDismiss,
+        trailingAction = { file ->
+            TextButton(
+                enabled = !loading,
+                onClick = {
+                    scope.launch {
+                        apiClient.restoreTrash(listOf(file.path)).fold(
+                            onSuccess = {
+                                onMessage("已还原：${file.name}")
+                                onMutated()
+                                reload()
+                            },
+                            onFailure = { error = it.message },
+                        )
                     }
-                } else if (items.isEmpty()) {
-                    Text(error ?: "回收站为空", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(items, key = { it.fileId }) { file ->
-                            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(file.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                        Text(
-                                            if (file.isDirectory) "文件夹" else formatFileSize(file.size),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                apiClient.restoreTrash(listOf(file.fileId)).fold(
-                                                    onSuccess = {
-                                                        onMessage("已还原：${file.fileName}")
-                                                        onMutated()
-                                                        reload()
-                                                    },
-                                                    onFailure = { error = it.message },
-                                                )
-                                            }
-                                        },
-                                    ) { Text("还原") }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                apiClient.deleteForever(listOf(file.fileId)).fold(
-                                                    onSuccess = {
-                                                        onMessage("已彻底删除")
-                                                        reload()
-                                                    },
-                                                    onFailure = { err ->
-                                                        if (err is Pan123ApiException && err.needsVerify) {
-                                                            pendingVerifyAction = "delete" to listOf(file.fileId)
-                                                        } else {
-                                                            error = err.message
-                                                        }
-                                                    },
-                                                )
-                                            }
-                                        },
-                                    ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
+                },
+            ) { Text("还原") }
+            TextButton(
+                enabled = !loading,
+                onClick = {
+                    scope.launch {
+                        apiClient.deleteForever(listOf(file.path)).fold(
+                            onSuccess = {
+                                onMessage("已彻底删除")
+                                reload()
+                            },
+                            onFailure = { err ->
+                                if (err is Pan123ApiException && err.needsVerify) {
+                                    pendingVerifyAction = "delete" to listOf(file.path)
+                                } else {
+                                    error = err.message
                                 }
-                            }
-                        }
-                        if (hasMore) {
-                            item {
-                                TextButton(
-                                    onClick = { scope.launch { loadMore() } },
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) { Text("加载更多") }
-                            }
-                        }
+                            },
+                        )
                     }
-                }
-                if (error != null && items.isNotEmpty()) {
-                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
-            }
+                },
+            ) { Text("彻底删除", color = MaterialTheme.colorScheme.error) }
         },
-        dismissButton = {
-            if (items.isNotEmpty()) {
+        bottomBar = if (items.isEmpty()) null else ({
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(
+                    enabled = !loading,
                     onClick = {
                         scope.launch {
                             apiClient.clearTrash().fold(
@@ -675,9 +650,11 @@ fun Pan123TrashDialog(
                         }
                     },
                 ) { Text("清空回收站", color = MaterialTheme.colorScheme.error) }
+                if (hasMore) {
+                    TextButton(enabled = !loading, onClick = { scope.launch { loadMore() } }) { Text("加载更多") }
+                }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        }),
     )
 
     pendingVerifyAction?.let { (action, ids) ->
@@ -888,37 +865,31 @@ fun Pan123SharesDialog(
                             MediaLoadingIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
                         }
                     } else if (linkResults.isEmpty()) {
-                        Text(error ?: "输入分享链接和关键词开始搜索", style = MaterialTheme.typography.bodySmall)
+                        if (error == null) Text("输入分享链接和关键词开始搜索", style = MaterialTheme.typography.bodySmall)
                     } else {
-                        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(linkResults, key = { it.fileId }) { file ->
-                                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(file.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                            Text(
-                                                if (file.isDirectory) "文件夹" else formatFileSize(file.size),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            )
-                                        }
-                                        TextButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    apiClient.copySaveFiles(parsedKey, parsedPwd, listOf(file), currentFolderId).fold(
-                                                        onSuccess = {
-                                                            onMessage("已转存到当前目录：${file.fileName}")
-                                                            onSavedToFolder()
-                                                        },
-                                                        onFailure = { error = it.message },
-                                                    )
-                                                }
+                        val byId = remember(linkResults) { linkResults.associateBy { it.fileId } }
+                        CloudDirectoryDialog(
+                            title = "分享搜索结果",
+                            resources = remember(linkResults) { linkResults.map { WebDavResource(it.fileName, it.fileId, it.isDirectory, it.size) } },
+                            path = listOf(parsedKey to linkKeyword),
+                            busy = false,
+                            message = error.orEmpty(),
+                            onClose = { linkResults = emptyList() },
+                            trailingAction = { item ->
+                                TextButton(onClick = {
+                                    val file = byId[item.path] ?: return@TextButton
+                                    scope.launch {
+                                        apiClient.copySaveFiles(parsedKey, parsedPwd, listOf(file), currentFolderId).fold(
+                                            onSuccess = {
+                                                onMessage("已转存到当前目录：${file.fileName}")
+                                                onSavedToFolder()
                                             },
-                                        ) { Text("转存") }
+                                            onFailure = { error = it.message },
+                                        )
                                     }
-                                }
-                            }
-                        }
+                                }) { Text("转存") }
+                            },
+                        )
                     }
                 }
 
@@ -1354,126 +1325,119 @@ fun Pan123ArchiveDialog(
     onDismiss: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var selected by remember { mutableStateOf(archives.firstOrNull()) }
+    var selected by remember { mutableStateOf<Pan123FileItem?>(null) }
     var password by remember { mutableStateOf("") }
     var needPwd by remember { mutableStateOf(false) }
     var listResult by remember { mutableStateOf<Pan123ArchiveListResult?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    val root = listOf(targetFolderId to "当前目录")
+    var path by remember { mutableStateOf(root) }
 
-    suspend fun loadArchive(file: Pan123FileItem, pwd: String) {
+    fun loadArchive(file: Pan123FileItem, pwd: String) {
+        if (busy) return
         busy = true
         error = null
-        apiClient.listArchive(file.fileId, pwd).fold(
-            onSuccess = {
-                listResult = it
-                needPwd = false
-            },
-            onFailure = { err ->
-                if (err is Pan123ArchivePasswordRequired) {
-                    needPwd = true
-                    error = err.message
-                } else {
-                    error = err.message
-                }
-            },
-        )
-        busy = false
+        selected = file
+        password = pwd
+        scope.launch {
+            apiClient.listArchive(file.fileId, pwd).fold(
+                onSuccess = {
+                    listResult = it
+                    needPwd = false
+                    path = root + (file.fileId to file.fileName)
+                },
+                onFailure = {
+                    needPwd = it is Pan123ArchivePasswordRequired
+                    error = it.message
+                },
+            )
+            busy = false
+        }
     }
 
-    LaunchedEffect(selected?.fileId) {
-        selected?.let { loadArchive(it, "") }
+    val result = listResult
+    val resources = remember(archives, result, path) {
+        if (result == null) {
+            archives.map(::pan123BrowserResource)
+        } else {
+            val nodes = path.drop(2).fold(result.nodes) { nodes, entry -> nodes.first { it.key == entry.first }.children }
+            nodes.distinctBy { it.key }.map { WebDavResource(it.name, it.key, it.isFolder, it.size) }
+        }
     }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("云端解压") },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (archives.isEmpty()) {
-                    Text("当前目录没有压缩包文件（zip/rar/7z/tar/gz）", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    if (archives.size > 1) {
-                        Text("选择压缩包：", style = MaterialTheme.typography.labelMedium)
-                        archives.take(5).forEach { file ->
-                            TextButton(onClick = { selected = file }) {
-                                Text(
-                                    (if (selected?.fileId == file.fileId) "✓ " else "") + file.fileName,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    } else {
-                        Text("文件：${selected?.fileName.orEmpty()}", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    if (needPwd) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = { password = it },
-                                label = { Text("解压密码") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(onClick = { selected?.let { f -> scope.launch { loadArchive(f, password) } } }) { Text("打开") }
-                        }
-                    }
-                    if (busy) {
-                        Box(Modifier.fillMaxWidth().height(60.dp), contentAlignment = Alignment.Center) {
-                            MediaLoadingIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
-                        }
-                    } else {
-                        val nodes = listResult?.nodes.orEmpty()
-                        if (nodes.isNotEmpty()) {
-                            Text("共 ${nodes.size} 项顶层内容：", style = MaterialTheme.typography.labelMedium)
-                            LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                items(nodes, key = { it.key }) { node ->
-                                    Text(
-                                        "${if (node.isFolder) "[目录] " else ""}${node.name} (${formatFileSize(node.size)})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            }
-                            Button(
-                                onClick = {
-                                    val file = selected ?: return@Button
-                                    val res = listResult ?: return@Button
-                                    scope.launch {
-                                        busy = true
-                                        error = null
-                                        apiClient.uncompressArchive(
-                                            fileId = file.fileId,
-                                            password = password,
-                                            targetFileId = targetFolderId,
-                                            payloads = res.nodes.map { it.payload },
-                                            taskId = res.taskId,
-                                        ).fold(
-                                            onSuccess = {
-                                                onMessage("解压完成")
-                                                onUncompressed()
-                                                onDismiss()
-                                            },
-                                            onFailure = { error = it.message },
-                                        )
-                                        busy = false
-                                    }
-                                },
-                                enabled = !busy,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("全部解压到当前目录") }
-                        }
-                    }
-                }
-                if (error != null) {
-                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
+    CloudDirectoryDialog(
+        title = "云端解压",
+        resources = resources,
+        path = path,
+        busy = busy,
+        message = error ?: if (archives.isEmpty()) "当前目录没有压缩包文件" else "",
+        onNavigate = { next ->
+            if (next.size == 1) {
+                listResult = null
+                selected = null
+                password = ""
+                error = null
             }
+            path = next
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        onItemClick = if (result != null) null else ({ item ->
+            archives.firstOrNull { it.fileId == item.path }?.let { loadArchive(it, "") }
+        }),
+        onClose = onDismiss,
+        bottomBar = if (result == null || result.nodes.isEmpty()) null else ({
+            Button(
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    val file = selected ?: return@Button
+                    busy = true
+                    error = null
+                    scope.launch {
+                        apiClient.uncompressArchive(
+                            fileId = file.fileId,
+                            password = password,
+                            targetFileId = targetFolderId,
+                            payloads = result.nodes.map { it.payload },
+                            taskId = result.taskId,
+                        ).fold(
+                            onSuccess = {
+                                onMessage("解压完成")
+                                onUncompressed()
+                                onDismiss()
+                            },
+                            onFailure = { error = it.message },
+                        )
+                        busy = false
+                    }
+                },
+            ) { Text("全部解压到当前目录") }
+        }),
     )
+    if (needPwd) {
+        CloudFeatureForm(
+            title = "打开压缩包",
+            onDismiss = {
+                if (!busy) {
+                    needPwd = false
+                    error = null
+                    password = ""
+                }
+            },
+            confirmLabel = "打开",
+            confirmEnabled = !busy && password.isNotEmpty(),
+            onConfirm = { selected?.let { loadArchive(it, password) } },
+        ) {
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                label = { Text("解压密码") },
+                visualTransformation = PasswordVisualTransformation(),
+                enabled = !busy,
+                singleLine = true,
+            )
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+    }
 }
 
 @Composable
@@ -1487,54 +1451,40 @@ fun Pan123FolderStatsDialog(
     var loadingId by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("文件夹大小统计") },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (folders.isEmpty()) {
-                    Text("当前目录没有子文件夹", style = MaterialTheme.typography.bodyMedium)
-                } else {
-                    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(folders, key = { it.fileId }) { folder ->
-                            val stat = results[folder.fileId]
-                            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(folder.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                        if (stat != null) {
-                                            Text(
-                                                "${formatFileSize(stat.size)} · ${stat.files} 个文件 · ${stat.dirs} 个文件夹",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.primary,
-                                            )
-                                        }
-                                    }
-                                    TextButton(
-                                        onClick = {
-                                            scope.launch {
-                                                loadingId = folder.fileId
-                                                error = null
-                                                apiClient.folderStats(folder.fileId).fold(
-                                                    onSuccess = { results = results + (folder.fileId to it) },
-                                                    onFailure = { error = it.message },
-                                                )
-                                                loadingId = null
-                                            }
-                                        },
-                                        enabled = loadingId == null,
-                                    ) { Text(if (loadingId == folder.fileId) "统计中..." else "统计") }
-                                }
-                            }
-                        }
-                    }
-                }
-                if (error != null) {
-                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                }
+    fun calculate(id: String) {
+        if (loadingId != null) return
+        loadingId = id
+        error = null
+        scope.launch {
+            apiClient.folderStats(id).fold(
+                onSuccess = { results = results + (id to it) },
+                onFailure = { error = it.message },
+            )
+            loadingId = null
+        }
+    }
+    CloudDirectoryDialog(
+        title = "文件夹大小统计",
+        resources = remember(folders) { folders.map(::pan123BrowserResource) },
+        path = listOf("" to "当前目录"),
+        busy = false,
+        message = error.orEmpty(),
+        onClose = onDismiss,
+        onItemClick = { calculate(it.path) },
+        subtitleFooter = { item ->
+            results[item.path]?.let { stat ->
+                Text(
+                    "${formatFileSize(stat.size)} · ${stat.files} 个文件 · ${stat.dirs} 个文件夹",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
+        trailingAction = { item ->
+            TextButton(enabled = loadingId == null, onClick = { calculate(item.path) }) {
+                Text(if (loadingId == item.path) "统计中…" else "统计")
+            }
+        },
     )
 }
 
@@ -1550,75 +1500,56 @@ fun Pan123DirectLinkDialog(
     val scope = rememberCoroutineScope()
     var error by remember { mutableStateOf<String?>(null) }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("直链空间与短链") },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 420.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (files.isEmpty()) {
-                    Text("当前目录为空", style = MaterialTheme.typography.bodyMedium)
+    val byId = remember(files) { files.associateBy { it.fileId } }
+    var busy by remember { mutableStateOf(false) }
+    fun runAction(file: Pan123FileItem) {
+        if (busy) return
+        busy = true
+        error = null
+        scope.launch {
+            try {
+                if (file.isDirectory) {
+                    val result = if (file.directLink == 1) apiClient.disableDirectLink(file.fileId) else apiClient.enableDirectLink(file.fileId)
+                    result.fold(
+                        onSuccess = {
+                            onMessage(if (file.directLink == 1) "已关闭直链空间" else "已启用直链空间")
+                            onMutated()
+                        },
+                        onFailure = { error = it.message },
+                    )
                 } else {
-                    LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(files, key = { it.fileId }) { file ->
-                            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text(file.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                        Text(
-                                            if (file.isDirectory) {
-                                                if (file.directLink == 1) "直链空间：已启用" else "直链空间：未启用"
-                                            } else {
-                                                formatFileSize(file.size)
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                    if (file.isDirectory) {
-                                        TextButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    val res = if (file.directLink == 1) {
-                                                        apiClient.disableDirectLink(file.fileId)
-                                                    } else {
-                                                        apiClient.enableDirectLink(file.fileId)
-                                                    }
-                                                    res.fold(
-                                                        onSuccess = {
-                                                            onMessage(if (file.directLink == 1) "已关闭直链空间" else "已启用直链空间")
-                                                            onMutated()
-                                                        },
-                                                        onFailure = { error = it.message },
-                                                    )
-                                                }
-                                            },
-                                        ) { Text(if (file.directLink == 1) "关闭" else "启用") }
-                                    } else {
-                                        TextButton(
-                                            onClick = {
-                                                scope.launch {
-                                                    apiClient.shortDirectLink(file.fileId).fold(
-                                                        onSuccess = { url ->
-                                                            copyToClipboard(context, "123短链", url)
-                                                            onMessage("已复制短链")
-                                                        },
-                                                        onFailure = { error = it.message },
-                                                    )
-                                                }
-                                            },
-                                        ) { Text("复制短链") }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    apiClient.shortDirectLink(file.fileId).fold(
+                        onSuccess = { url ->
+                            copyToClipboard(context, "123短链", url)
+                            onMessage("已复制短链")
+                        },
+                        onFailure = { error = it.message },
+                    )
                 }
-                if (error != null) {
-                    Text(error!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            } finally {
+                busy = false
+            }
+        }
+    }
+    CloudDirectoryDialog(
+        title = "直链空间与短链",
+        resources = remember(files) { files.map(::pan123BrowserResource) },
+        path = listOf("" to "当前目录"),
+        busy = busy,
+        message = error.orEmpty(),
+        onClose = onDismiss,
+        subtitleFooter = { item ->
+            if (item.isDirectory) {
+                Text(if (byId[item.path]?.directLink == 1) "直链空间已启用" else "直链空间未启用", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        trailingAction = { item ->
+            byId[item.path]?.let { file ->
+                TextButton(enabled = !busy, onClick = { runAction(file) }) {
+                    Text(if (!file.isDirectory) "复制短链" else if (file.directLink == 1) "关闭" else "启用")
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } },
     )
 }
 
@@ -1644,6 +1575,56 @@ fun Pan123FastlinkDialog(
     var exportResults by remember { mutableStateOf<List<Pan123FastlinkResult>>(emptyList()) }
     var error by remember { mutableStateOf<String?>(null) }
 
+    if (mode == "export") {
+        val byId = remember(files) { files.associateBy { it.fileId } }
+        val generatedByName = remember(exportResults) { exportResults.associateBy { it.name } }
+        CloudDirectoryDialog(
+            title = "生成秒传码",
+            resources = remember(files) { files.map(::pan123BrowserResource) },
+            path = listOf(currentFolderId to "当前目录"),
+            busy = busy,
+            message = progressText ?: error.orEmpty(),
+            onClose = { if (!busy) mode = "import" },
+            subtitleFooter = { item ->
+                generatedByName[item.name]?.let { result ->
+                    Text(
+                        result.error.ifBlank { result.link },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (result.error.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    )
+                }
+            },
+            trailingAction = { item ->
+                val generated = generatedByName[item.name]
+                if (generated != null && generated.link.isNotBlank()) {
+                    TextButton(onClick = {
+                        copyToClipboard(context, "123秒传码", generated.copyText)
+                        onMessage("已复制秒传码")
+                    }) { Text("复制") }
+                } else {
+                    TextButton(enabled = !busy, onClick = {
+                        val file = byId[item.path] ?: return@TextButton
+                        busy = true
+                        progressText = "正在生成：${file.fileName}"
+                        scope.launch {
+                            val res = Pan123FastlinkHelper.generate(apiClient, listOf(file))
+                            exportResults = exportResults.filterNot { it.name == file.fileName } + res
+                            val first = res.firstOrNull()
+                            if (first != null && first.link.isNotBlank()) {
+                                copyToClipboard(context, "123秒传码", first.copyText)
+                                onMessage("已生成并复制秒传码")
+                            }
+                            progressText = null
+                            busy = false
+                        }
+                    }) { Text("生成") }
+                }
+            },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         title = { Text("123 秒传码") },
@@ -1656,107 +1637,52 @@ fun Pan123FastlinkDialog(
                         label = { Text("导入秒传") },
                     )
                     FilterChip(
-                        selected = mode == "export",
+                        selected = false,
+                        enabled = !busy,
                         onClick = { mode = "export"; error = null },
                         label = { Text("生成秒传") },
                     )
                 }
 
-                if (mode == "import") {
-                    OutlinedTextField(
-                        value = inputText,
-                        onValueChange = { inputText = it },
-                        label = { Text("粘贴 123FLCPV2$ 或 etag#size#文件名") },
-                        minLines = 3,
-                        maxLines = 6,
-                        enabled = !busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    Button(
-                        onClick = {
-                            scope.launch {
-                                busy = true
-                                error = null
-                                progressText = "正在解析并导入..."
-                                val summary = Pan123FastlinkHelper.importFastlink(
-                                    client = apiClient,
-                                    rawText = inputText,
-                                    targetParentId = currentFolderId,
-                                ) { done, total, name ->
-                                    progressText = "导入中 $done/$total：$name"
-                                }
-                                progressText = null
-                                busy = false
-                                if (summary.succeeded > 0) {
-                                    onMessage("成功导入 ${summary.succeeded} 个文件${if (summary.failed > 0) "，失败 ${summary.failed} 个" else ""}")
-                                    onImported()
-                                    if (summary.failed == 0) {
-                                        inputText = ""
-                                    }
-                                }
-                                if (summary.errors.isNotEmpty()) {
-                                    error = summary.errors.take(3).joinToString("\n")
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    label = { Text("粘贴 123FLCPV2$ 或 etag#size#文件名") },
+                    minLines = 3,
+                    maxLines = 6,
+                    enabled = !busy,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Button(
+                    onClick = {
+                        scope.launch {
+                            busy = true
+                            error = null
+                            progressText = "正在解析并导入..."
+                            val summary = Pan123FastlinkHelper.importFastlink(
+                                client = apiClient,
+                                rawText = inputText,
+                                targetParentId = currentFolderId,
+                            ) { done, total, name ->
+                                progressText = "导入中 $done/$total：$name"
+                            }
+                            progressText = null
+                            busy = false
+                            if (summary.succeeded > 0) {
+                                onMessage("成功导入 ${summary.succeeded} 个文件${if (summary.failed > 0) "，失败 ${summary.failed} 个" else ""}")
+                                onImported()
+                                if (summary.failed == 0) {
+                                    inputText = ""
                                 }
                             }
-                        },
-                        enabled = !busy && inputText.isNotBlank(),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) { Text(if (busy) "导入中..." else "导入到当前目录") }
-                } else {
-                    if (files.isEmpty()) {
-                        Text("当前目录为空", style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        LazyColumn(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            items(files, key = { it.fileId }) { file ->
-                                val generated = exportResults.firstOrNull { it.name == file.fileName }
-                                Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-                                    Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Column(Modifier.weight(1f)) {
-                                            Text(file.fileName, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
-                                            if (generated != null) {
-                                                Text(
-                                                    if (generated.error.isNotBlank()) generated.error else generated.link,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = if (generated.error.isNotBlank()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                                )
-                                            }
-                                        }
-                                        if (generated != null && generated.link.isNotBlank()) {
-                                            TextButton(
-                                                onClick = {
-                                                    copyToClipboard(context, "123秒传码", generated.copyText)
-                                                    onMessage("已复制秒传码")
-                                                },
-                                            ) { Text("复制") }
-                                        } else {
-                                            TextButton(
-                                                enabled = !busy,
-                                                onClick = {
-                                                    scope.launch {
-                                                        busy = true
-                                                        error = null
-                                                        progressText = "正在生成：${file.fileName}"
-                                                        val res = Pan123FastlinkHelper.generate(apiClient, listOf(file))
-                                                        exportResults = exportResults.filterNot { it.name == file.fileName } + res
-                                                        val first = res.firstOrNull()
-                                                        if (first != null && first.link.isNotBlank()) {
-                                                            copyToClipboard(context, "123秒传码", first.copyText)
-                                                            onMessage("已生成并复制秒传码")
-                                                        }
-                                                        progressText = null
-                                                        busy = false
-                                                    }
-                                                },
-                                            ) { Text("生成") }
-                                        }
-                                    }
-                                }
+                            if (summary.errors.isNotEmpty()) {
+                                error = summary.errors.take(3).joinToString("\n")
                             }
                         }
-                    }
-                }
+                    },
+                    enabled = !busy && inputText.isNotBlank(),
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text(if (busy) "导入中..." else "导入到当前目录") }
 
                 if (progressText != null) {
                     Text(progressText!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)

@@ -150,10 +150,6 @@ fun <T> CloudBrowserPanel(
     onPlayExtraFile: (android.net.Uri, String?) -> Unit = { _, _ -> },
     isCurrentDirectoryComplete: Boolean = false,
     onAccountChanged: (() -> Unit)? = null,
-    /** 外部捡到的分享链接（如剪贴板）：直接打开通用「打开分享链接」弹窗。 */
-    importRequest: String? = null,
-    importRequestPassword: String? = null,
-    onImportRequestHandled: () -> Unit = {},
     onBatchDownload: ((com.fluxplayer.app.core.data.cloud.CloudProviderFeatures, List<CloudRemoteFile>) -> Unit)? = null,
     onSelectionDownload: ((Int) -> Unit)? = null,
     onSelectionCopy: ((Int) -> Unit)? = null,
@@ -183,15 +179,9 @@ fun <T> CloudBrowserPanel(
     if (showAccounts) CloudAccountsDialog(cloudProviderKey) { showAccounts = false }
     var showExitConfirm by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
-    var featureAction by remember(revision) { mutableStateOf<CloudFeatureAction?>(null) }
-    var importSeed by remember { mutableStateOf<Pair<String, String?>?>(null) }
-    LaunchedEffect(importRequest, isConfigured) {
-        val text = importRequest ?: return@LaunchedEffect
-        if (!isConfigured) return@LaunchedEffect
-        importSeed = text to importRequestPassword
-        featureAction = CloudFeatureAction.Import
-        onImportRequestHandled()
-    }
+    val entryShare = LocalCloudShareLink.current
+    var importSeed by remember(cloudProviderKey, revision) { mutableStateOf(entryShare?.takeIf { it.provider == providerFeatures?.provider }) }
+    var featureAction by remember(cloudProviderKey, revision) { mutableStateOf<CloudFeatureAction?>(null) }
 
     val searchSession = providerFeatures?.searchSessionKey().orEmpty()
     var searchVisible by remember(searchSession, currentFolderId, isConfigured) { mutableStateOf(false) }
@@ -799,8 +789,28 @@ fun <T> CloudBrowserPanel(
         }
     }
 
+    val pendingShare = importSeed
+    if (pendingShare != null && featureAction == null) {
+        CloudFeatureForm(
+            title = "打开分享链接？",
+            confirmLabel = "打开分享",
+            onConfirm = { featureAction = CloudFeatureAction.Import },
+            onDismiss = { importSeed = null },
+        ) {
+            Text("在剪贴板中发现${providerName}分享链接。")
+            Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+                Column(Modifier.fillMaxWidth().padding(14.dp)) {
+                    val host = android.net.Uri.parse(pendingShare.url).host.orEmpty()
+                    Text("$host · ${pendingShare.id}", maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleSmall)
+                    if (pendingShare.password.isNotEmpty()) {
+                        Text("已识别提取码", Modifier.padding(top = 4.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
     if (featureAction != null && providerFeatures != null) {
-        key(isConfigured, providerFeatures, featureAction) {
+        key(providerFeatures, featureAction) {
             CloudFeaturesDialog(
                 features = providerFeatures,
                 parentId = currentFolderId,
@@ -813,8 +823,12 @@ fun <T> CloudBrowserPanel(
                 },
                 isLoggedIn = isConfigured,
                 action = checkNotNull(featureAction),
-                initialShareLink = importSeed?.first,
-                initialSharePassword = importSeed?.second,
+                initialShareLink = importSeed?.url,
+                initialSharePassword = importSeed?.password,
+                providerName = providerName,
+                initialSortKey = sortKey,
+                currentLabel = breadcrumbs.lastOrNull()?.let(breadcrumbLabel) ?: "当前目录",
+                currentItemsComplete = isCurrentDirectoryComplete && !curLoading && curError == null,
             )
         }
     }

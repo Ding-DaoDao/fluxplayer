@@ -14,8 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.Button
@@ -76,9 +74,13 @@ fun CloudFeaturesDialog(
     onDismiss: () -> Unit,
     isLoggedIn: Boolean = true,
     action: CloudFeatureAction = if (isLoggedIn) CloudFeatureAction.Create else CloudFeatureAction.Import,
-    /** 外部（如剪贴板）给出的分享链接，打开即预填。 */
+    /** 已确认的分享直接打开，失败时保留链接和提取码供修改。 */
     initialShareLink: String? = null,
     initialSharePassword: String? = null,
+    providerName: String = "",
+    initialSortKey: String = "name:asc",
+    currentLabel: String = "当前目录",
+    currentItemsComplete: Boolean = true,
 ) {
     if (action == CloudFeatureAction.Search) {
         CloudSearchDialog(features, onPlay, onDismiss)
@@ -99,7 +101,7 @@ fun CloudFeaturesDialog(
         scoped
     }
     var preferOriginal by remember { mutableStateOf(playbackPreferences.getBoolean("prefer_original_playback", false)) }
-    var mode by remember { mutableStateOf(if (action == CloudFeatureAction.Create) "create" else if (action == CloudFeatureAction.Spaces) "spaces" else "import") }
+    val importing = action == CloudFeatureAction.Import
     var showSearch by remember { mutableStateOf(false) }
     var configuringShare by remember { mutableStateOf(false) }
     var usage by remember { mutableStateOf<com.fluxplayer.app.core.data.cloud.CloudAccountUsage?>(null) }
@@ -107,13 +109,15 @@ fun CloudFeaturesDialog(
     var busy by remember { mutableStateOf(false) }
     var job by remember { mutableStateOf<Job?>(null) }
     var progress by remember { mutableFloatStateOf(-1f) }
-    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var personalItems by remember { mutableStateOf(if (currentItemsComplete) currentItems else emptyList()) }
+    var selected by remember { mutableStateOf(emptyList<CloudRemoteFile>()) }
     var title by remember { mutableStateOf("分享文件") }
     var password by remember { mutableStateOf("") }
     var sharePassword by remember { mutableStateOf(initialSharePassword.orEmpty()) }
     var expiry by remember { mutableStateOf<Int?>(null) }
     var createdShare by remember { mutableStateOf<CloudCreatedShare?>(null) }
     var shareLink by remember { mutableStateOf(initialShareLink.orEmpty()) }
+    var autoOpening by remember { mutableStateOf(!initialShareLink.isNullOrBlank()) }
     var session by remember { mutableStateOf<CloudShareSession?>(null) }
     var remoteFiles by remember { mutableStateOf(emptyList<CloudRemoteFile>()) }
     var path by remember { mutableStateOf(emptyList<Pair<String, String>>()) }
@@ -175,17 +179,51 @@ fun CloudFeaturesDialog(
         }
     }
 
-    fun browse(folder: Pair<String, String>) {
+    fun openShare() {
         runOperation {
-            val files = if (mode == "import") features.listShare(checkNotNull(session), folder.first) else features.listSpace(checkNotNull(space), folder.first)
-            remoteFiles = files
-            selected = emptySet()
-            path = path + folder
+            try {
+                val opened = features.openShare(shareLink, sharePassword)
+                val files = features.listShare(opened, opened.rootId)
+                session = opened
+                path = listOf(opened.rootId to "分享根目录")
+                remoteFiles = files
+            } finally {
+                autoOpening = false
+            }
         }
     }
 
-    val personalFiles = remember(currentItems) { currentItems.map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size) } }
-    val shownFiles = if (mode == "create") personalFiles else remoteFiles
+    fun browsePersonal(next: List<Pair<String, String>>) {
+        runOperation {
+            personalItems = features.listPersonalFiles(next.last().first).map { it.toBrowserResource() }
+            path = next
+        }
+    }
+
+    val personalRoot = listOf(parentId to currentLabel)
+    val spaceTitle = if (features.provider == "alipan") "相册" else "家庭空间"
+    val spaceRoot = listOf("spaces" to "全部空间")
+    fun browseSpace(next: List<Pair<String, String>>) {
+        if (next.size == 1 && space != null) {
+            space = null
+            path = emptyList()
+            remoteFiles = emptyList()
+            message = ""
+            return
+        }
+        runOperation {
+            if (next.size == 1) {
+                spaces = features.listSpaces()
+            } else {
+                val candidate = space ?: spaces.first { it.id == next[1].first }
+                val folder = if (next.size > 2) next.last().first else if (features.provider == "alipan") "root" else ""
+                remoteFiles = features.listSpace(candidate, folder)
+                space = candidate
+                path = next
+            }
+        }
+    }
+
     // 夸克/UC 登录态可直连分享文件，其它情况仍走「转存后播放/下载」
     val directShareEnabled = features.provider in setOf("quark", "uc") && isLoggedIn
     val sharePlayFragment = if (features.provider == "uc") "#ucPlay=true#" else "#quarkPlay=true#"
@@ -209,8 +247,10 @@ fun CloudFeaturesDialog(
 
     LaunchedEffect(action) {
         when (action) {
+            CloudFeatureAction.Import -> if (autoOpening) openShare()
             CloudFeatureAction.Upload -> uploadPicker.launch(arrayOf("*/*"))
-            CloudFeatureAction.Spaces -> runOperation { spaces = features.listSpaces() }
+            CloudFeatureAction.Create -> if (!currentItemsComplete) browsePersonal(personalRoot)
+            CloudFeatureAction.Spaces -> browseSpace(spaceRoot)
             CloudFeatureAction.Account -> runOperation { usage = features.accountUsage() }
             else -> Unit
         }
@@ -289,190 +329,165 @@ fun CloudFeaturesDialog(
                 }
             }
         }
-        mode == "import" && session == null -> CloudFeatureForm(
+        importing && session == null && !autoOpening -> CloudFeatureForm(
             title = "打开分享链接",
             onDismiss = ::stopOrClose,
             dismissLabel = if (busy) "停止" else "取消",
             confirmLabel = if (busy) "正在打开…" else "打开分享",
             confirmEnabled = !busy && shareLink.isNotBlank(),
-            onConfirm = {
-                runOperation {
-                    val opened = features.openShare(shareLink, sharePassword)
-                    val files = features.listShare(opened, opened.rootId)
-                    selected = emptySet()
-                    session = opened
-                    path = listOf(opened.rootId to "分享根目录")
-                    remoteFiles = files
-                }
-            },
+            onConfirm = ::openShare,
         ) {
             Text("粘贴分享链接，浏览其中的文件", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            OutlinedTextField(shareLink, { shareLink = it }, label = { Text("分享链接") }, modifier = Modifier.fillMaxWidth(), enabled = !busy, minLines = 2, maxLines = 4)
+            OutlinedTextField(
+                value = shareLink,
+                onValueChange = {
+                    if (shareLink == initialShareLink && sharePassword == initialSharePassword) sharePassword = ""
+                    shareLink = it
+                },
+                label = { Text("分享链接") },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy,
+                minLines = 2,
+                maxLines = 4,
+            )
             OutlinedTextField(sharePassword, { sharePassword = it }, label = { Text("提取码（选填）") }, modifier = Modifier.fillMaxWidth(), enabled = !busy, singleLine = true)
             status()
         }
-        else -> CloudFeatureBrowser(
-            title = if (mode == "create") "选择分享文件" else if (mode == "import") "分享文件" else if (features.provider == "alipan") "相册" else "家庭空间",
-            subtitle = if (mode == "create") "当前目录" else path.lastOrNull()?.second ?: "选择要浏览的空间",
-            onBack = {
-                if (path.size > 1) {
-                    val previous = path.dropLast(1)
+        importing -> {
+            val filesById = remember(remoteFiles) { remoteFiles.associateBy { it.id } }
+            CloudDirectoryDialog(
+                title = if (providerName.isBlank()) "分享文件" else "$providerName · 分享",
+                resources = remoteFiles.browserResources(),
+                path = path.ifEmpty { listOf("" to "分享根目录") },
+                busy = busy || autoOpening,
+                message = message,
+                initialSortKey = initialSortKey,
+                onNavigate = { next ->
                     runOperation {
-                        remoteFiles = if (mode == "import") features.listShare(checkNotNull(session), previous.last().first) else features.listSpace(checkNotNull(space), previous.last().first)
-                        path = previous
-                        selected = emptySet()
+                        remoteFiles = features.listShare(checkNotNull(session), next.last().first)
+                        path = next
                     }
-                } else if (mode == "spaces" && space != null) {
-                    space = null
-                    path = emptyList()
-                    remoteFiles = emptyList()
-                } else if (mode == "import") {
-                    session = null
-                    message = ""
-                } else {
-                    onDismiss()
-                }
-            },
-            // 忙碌时返回即停止，不再放独立的「停止」按钮
-            onStop = {
-                job?.cancel()
-                message = "已停止，请刷新网盘确认已完成的操作"
-            },
-            onClose = { onDismiss() },
-            toolbarActions = {
-                if (mode == "import" || mode == "spaces" && space != null) TextButton(enabled = !busy, onClick = { showSearch = true }) { Text("搜索") }
-            },
-            busy = busy,
-            bottomBar = {
-                if (mode == "create" || (mode == "import" && isLoggedIn)) {
-                    Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (mode == "import") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Column(Modifier.weight(1f)) {
-                                    Text("保存到", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Text(targetLabel, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                }
-                                TextButton(enabled = !busy, onClick = {
-                                    choosingTarget = true
-                                    runOperation {
-                                        folders = features.listFolders(features.rootId)
-                                        targetPath = listOf(features.rootId to "根目录")
-                                    }
-                                }) { Text("更改") }
-                            }
-                        }
-                        Button(
-                            modifier = Modifier.fillMaxWidth(),
-                            enabled = !busy && selected.isNotEmpty(),
-                            onClick = {
-                                if (mode == "create") {
-                                    configuringShare = true
-                                } else {
-                                    runOperation {
-                                        val confirmed = features.saveShareConfirmed(checkNotNull(session), remoteFiles.filter { it.id in selected }, target)
-                                        selected = emptySet()
-                                        onRefresh()
-                                        message = if (confirmed) "转存完成" else "已提交转存，目录索引稍后更新，请稍后刷新查看"
-                                    }
-                                }
-                            },
-                        ) { Text(if (mode == "create") "下一步（${selected.size}）" else "转存所选（${selected.size}）") }
-                    }
-                }
-            },
-        ) {
-            if (path.size > 1) Text(path.joinToString(" / ") { it.second }, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (mode != "spaces") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("已选择 ${selected.size} 项", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    TextButton(enabled = !busy && shownFiles.isNotEmpty(), onClick = { selected = if (selected.size == shownFiles.size) emptySet() else shownFiles.map { it.id }.toSet() }) { Text(if (selected.size == shownFiles.size && shownFiles.isNotEmpty()) "取消全选" else "全选") }
-                }
-            }
-            if (message.isNotBlank()) Text(message, Modifier.padding(horizontal = 20.dp, vertical = 8.dp), style = MaterialTheme.typography.bodyMedium)
-            val displayingSpaces = mode == "spaces" && space == null
-            if (!busy && (if (displayingSpaces) spaces.isEmpty() else shownFiles.isEmpty())) {
-                CloudFeatureEmptyState(if (displayingSpaces) "暂无可用空间" else "此目录暂无文件", Modifier.weight(1f))
-            } else {
-                LazyColumn(Modifier.weight(1f)) {
-                    if (displayingSpaces) {
-                        items(spaces, key = { it.id }) { candidate ->
-                            CloudFeatureFileRow(CloudRemoteFile(candidate.id, candidate.name, true), enabled = !busy, onOpen = {
-                                space = candidate
-                                browse((if (features.provider == "alipan") "root" else "") to candidate.name)
-                            })
-                        }
-                    } else {
-                        items(shownFiles, key = { it.id }) { file ->
-                            val media = WebDavResource(file.name, file.id, false).let { it.isVideo || it.isAudio }
-                            val actions = mutableListOf<Pair<String, () -> Unit>>()
-                            if (!file.directory && mode == "spaces") {
+                },
+                onClose = onDismiss,
+                onStop = { if (session == null) onDismiss() else stopOrClose() },
+                onSearch = { showSearch = true },
+                selectable = isLoggedIn,
+                fileActions = if (!isLoggedIn) null else ({ item ->
+                    val file = filesById.getValue(item.path)
+                    val media = item.isVideo || item.isAudio
+                    val actionLabel = if (media) "播放" else "下载"
+                    val label = if (directShareEnabled) actionLabel else "转存并$actionLabel"
+                    listOf(label to {
+                        runOperation {
+                            val opened = checkNotNull(session)
+                            val source = if (directShareEnabled) features.shareDirectSource(opened, file) else null
+                            if (source != null) {
+                                if (media) onPlay(Uri.parse(source.url + sharePlayFragment), file.name) else download(source.url, file)
+                            } else {
+                                val (id, url) = features.transferAndResolve(opened, file, target, forPlayback = media)
+                                onRefresh()
                                 if (media) {
-                                    actions += "播放" to {
-                                        runOperation {
-                                            onPlay(features.spaceFileUri(checkNotNull(space), file), file.name)
-                                        }
-                                    }
+                                    val uri = Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
+                                    onPlay(uri, file.name)
+                                } else {
+                                    download(url, file)
                                 }
-                                actions += "下载" to { runOperation { download(features.resolveSpaceFile(checkNotNull(space), file), file) } }
+                                if (directShareEnabled) message = "直链不可用，已转存后$actionLabel"
                             }
-                            if (!file.directory && mode == "import") {
-                                if (isLoggedIn) {
-                                    val label = if (media) {
-                                        if (directShareEnabled) "播放" else "转存并播放"
-                                    } else {
-                                        if (directShareEnabled) "下载" else "转存并下载"
-                                    }
-                                    actions += label to {
-                                        runOperation {
-                                            val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
-                                            if (source != null) {
-                                                if (media) {
-                                                    onPlay(Uri.parse(source.url + sharePlayFragment), file.name)
-                                                } else {
-                                                    download(source.url, file)
-                                                }
-                                            } else {
-                                                val (id, url) = features.transferAndResolve(checkNotNull(session), file, target, forPlayback = media)
-                                                onRefresh()
-                                                if (media) {
-                                                    val uri = Uri.Builder().scheme("cloud").authority(features.provider).appendQueryParameter("account", features.accountId).appendPath(id).appendQueryParameter("extra_parent", target).appendQueryParameter("file_name", file.name).build()
-                                                    onPlay(uri, file.name)
-                                                } else {
-                                                    download(url, file)
-                                                }
-                                                if (directShareEnabled) message = "直链不可用，已转存后${if (media) "播放" else "下载"}"
-                                            }
-                                        }
-                                    }
+                        }
+                    })
+                }),
+                bottomBar = if (!isLoggedIn || session == null) null else ({ selection ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("保存到", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(targetLabel, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                        }
+                        TextButton(enabled = !busy, onClick = {
+                            runOperation {
+                                folders = features.listFolders(features.rootId)
+                                targetPath = listOf(features.rootId to "根目录")
+                                choosingTarget = true
+                            }
+                        }) { Text("更改") }
+                        if (selection.active) {
+                            Button(enabled = !busy, onClick = {
+                                val chosen = remoteFiles.filter { selection.containsPath(it.id) }
+                                runOperation {
+                                    val confirmed = features.saveShareConfirmed(checkNotNull(session), chosen, target)
+                                    selection.clear()
+                                    onRefresh()
+                                    message = if (confirmed) "转存完成" else "已提交转存，目录索引稍后更新，请稍后刷新查看"
                                 }
-                            }
-                            CloudFeatureFileRow(
-                                file,
-                                enabled = !busy,
-                                selected = if (mode == "create" || (mode == "import" && isLoggedIn)) file.id in selected else null,
-                                onSelect = { selected = if (file.id in selected) selected - file.id else selected + file.id },
-                                onOpen = if (file.directory && mode != "create") ({ browse(file.id to file.name) }) else null,
-                                actions = actions,
-                            )
+                            }) { Text("转存 (${selection.count})") }
                         }
                     }
-                }
-            }
+                }),
+            )
+        }
+        action == CloudFeatureAction.Create -> CloudDirectoryDialog(
+            title = "选择分享文件",
+            resources = personalItems,
+            path = path.ifEmpty { personalRoot },
+            initialSortKey = initialSortKey,
+            busy = busy,
+            message = if (personalItems.isEmpty() || configuringShare) "" else message,
+            error = message.takeIf { personalItems.isEmpty() && it.isNotBlank() },
+            onNavigate = ::browsePersonal,
+            onClose = onDismiss,
+            onStop = ::stopOrClose,
+            selectable = true,
+            bottomBar = { selection ->
+                Button(
+                    modifier = Modifier.fillMaxWidth(),
+                    enabled = !busy && selection.active,
+                    onClick = {
+                        selected = personalItems.filter(selection::contains).map { CloudRemoteFile(it.path, it.name, it.isDirectory, it.size) }
+                        configuringShare = true
+                    },
+                ) { Text("下一步（${selection.count}）") }
+            },
+        )
+        action == CloudFeatureAction.Spaces -> {
+            val filesById = remember(remoteFiles) { remoteFiles.associateBy { it.id } }
+            val spaceItems = remember(spaces) { spaces.map { WebDavResource(it.name, it.id, true) } }
+            CloudDirectoryDialog(
+                title = spaceTitle,
+                resources = if (space == null) spaceItems else remoteFiles.browserResources(),
+                path = path.ifEmpty { spaceRoot },
+                initialSortKey = initialSortKey,
+                busy = busy,
+                message = message,
+                onNavigate = ::browseSpace,
+                onClose = onDismiss,
+                onStop = ::stopOrClose,
+                onSearch = if (space == null) null else ({ showSearch = true }),
+                fileActions = { item ->
+                    val file = filesById.getValue(item.path)
+                    val activeSpace = checkNotNull(space)
+                    buildList {
+                        if (item.isVideo || item.isAudio) {
+                            add("播放" to { runOperation { onPlay(features.spaceFileUri(activeSpace, file), file.name) } })
+                        }
+                        add("下载" to { runOperation { download(features.resolveSpaceFile(activeSpace, file), file) } })
+                    }
+                },
+            )
         }
     }
 
     if (showSearch) {
         CloudSearchDialog(
             features, onPlay, onDismiss = { showSearch = false },
-            rootId = if (mode == "import") checkNotNull(session).rootId else if (features.provider == "alipan") "root" else "",
-            rootLabel = if (mode == "import") "分享" else checkNotNull(space).name,
-            historyScope = if (mode == "import") "share:${checkNotNull(session).id}" else "space:${checkNotNull(space).id}",
-            readDirectory = { directory -> if (mode == "import") features.listShare(checkNotNull(session), directory) else features.listSpace(checkNotNull(space), directory) },
-            canAccessFiles = mode != "import" || isLoggedIn,
-            playLabel = if (mode == "import" && !directShareEnabled) "转存并播放" else "播放",
-            downloadLabel = if (mode == "import" && !directShareEnabled) "转存并下载" else "下载",
+            rootId = if (importing) checkNotNull(session).rootId else if (features.provider == "alipan") "root" else "",
+            rootLabel = if (importing) "分享" else checkNotNull(space).name,
+            historyScope = if (importing) "share:${checkNotNull(session).id}" else "space:${checkNotNull(space).id}",
+            readDirectory = { directory -> if (importing) features.listShare(checkNotNull(session), directory) else features.listSpace(checkNotNull(space), directory) },
+            canAccessFiles = !importing || isLoggedIn,
+            playLabel = if (importing && !directShareEnabled) "转存并播放" else "播放",
+            downloadLabel = if (importing && !directShareEnabled) "转存并下载" else "下载",
             resolvePlay = { file ->
-                if (mode == "import") {
+                if (importing) {
                     val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
                     if (source != null) {
                         Uri.parse(source.url + sharePlayFragment)
@@ -486,7 +501,7 @@ fun CloudFeaturesDialog(
                 }
             },
             resolveDownload = { file ->
-                if (mode == "import") {
+                if (importing) {
                     val source = if (directShareEnabled) features.shareDirectSource(checkNotNull(session), file) else null
                     source?.url ?: features.transferAndResolve(checkNotNull(session), file, target, forPlayback = false).second.also { onRefresh() }
                 } else {
@@ -513,7 +528,7 @@ fun CloudFeaturesDialog(
             confirmEnabled = !busy && (share != null || title.isNotBlank()),
             onConfirm = {
                 if (share == null) {
-                    runOperation { createdShare = features.createShare(personalFiles.filter { it.id in selected }, CloudShareOptions(title, expiry, password)) }
+                    runOperation { createdShare = features.createShare(selected, CloudShareOptions(title, expiry, password)) }
                 } else {
                     val text = share.url + if (share.password.isNotBlank()) " 提取码：${share.password}" else ""
                     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("网盘分享", text))
@@ -544,51 +559,29 @@ fun CloudFeaturesDialog(
         }
     }
     if (choosingTarget) {
-        CloudFeatureBrowser(
+        CloudDirectoryDialog(
             title = "选择转存目录",
-            subtitle = targetPath.last().second,
+            resources = folders.browserResources(),
+            initialSortKey = initialSortKey,
+            path = targetPath,
             busy = busy,
-            onBack = {
-                if (targetPath.size > 1) {
-                    val previous = targetPath.dropLast(1)
-                    runOperation {
-                        folders = features.listFolders(previous.last().first)
-                        targetPath = previous
-                    }
-                } else {
-                    choosingTarget = false
+            message = message,
+            onNavigate = { next ->
+                runOperation {
+                    folders = features.listFolders(next.last().first)
+                    targetPath = next
                 }
             },
-            onStop = {
-                job?.cancel()
-                message = "已停止，请刷新网盘确认已完成的操作"
-            },
+            onStop = ::stopOrClose,
             onClose = { choosingTarget = false },
             bottomBar = {
-                Button(enabled = !busy, modifier = Modifier.fillMaxWidth().padding(20.dp), onClick = {
+                Button(enabled = !busy, modifier = Modifier.fillMaxWidth(), onClick = {
                     target = targetPath.last().first
                     targetLabel = targetPath.joinToString(" / ") { it.second }
                     choosingTarget = false
                 }) { Text("保存到此目录") }
             },
-        ) {
-            Text(targetPath.joinToString(" / ") { it.second }, Modifier.padding(20.dp), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (message.isNotBlank()) Text(message, Modifier.padding(horizontal = 20.dp), color = MaterialTheme.colorScheme.error)
-            if (folders.isEmpty() && !busy) {
-                CloudFeatureEmptyState("此目录没有子文件夹", Modifier.weight(1f))
-            } else {
-                LazyColumn(Modifier.weight(1f)) {
-                    items(folders, key = { it.id }) { folder ->
-                        CloudFeatureFileRow(folder, enabled = !busy, onOpen = {
-                            runOperation {
-                                folders = features.listFolders(folder.id)
-                                targetPath = targetPath + (folder.id to folder.name)
-                            }
-                        })
-                    }
-                }
-            }
-        }
+        )
     }
     if (showTvAuthorization) {
         UcTvAuthorizationDialog(tvService) {

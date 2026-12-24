@@ -12,7 +12,9 @@ internal class CloudBrowserSelection(private val batch: CloudBatchSelection?) {
     val count: Int get() = batch?.selected?.size ?: localSelected.size
     val active: Boolean get() = busy || count > 0
 
-    fun contains(item: WebDavResource): Boolean = batch?.selected?.containsKey(item.path) ?: (item.path in localSelected)
+    fun contains(item: WebDavResource): Boolean = containsPath(item.path)
+
+    fun containsPath(path: String): Boolean = batch?.selected?.containsKey(path) ?: (path in localSelected)
 
     fun toggle(item: WebDavResource) {
         if (busy) return

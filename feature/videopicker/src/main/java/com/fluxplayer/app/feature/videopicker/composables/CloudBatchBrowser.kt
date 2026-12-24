@@ -1,6 +1,5 @@
 package com.fluxplayer.app.feature.videopicker.composables
 
-import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.EaseOutCubic
@@ -9,25 +8,20 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -45,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fluxplayer.app.core.data.cloud.CloudProviderFeatures
 import com.fluxplayer.app.core.data.cloud.CloudRemoteFile
@@ -53,7 +46,6 @@ import com.fluxplayer.app.core.data.cloud.manageBatch
 import com.fluxplayer.app.core.model.WebDavResource
 import com.fluxplayer.app.core.ui.components.MediaAlertDialog as AlertDialog
 import com.fluxplayer.app.core.ui.components.MediaBottomSheet
-import com.fluxplayer.app.core.ui.components.MediaLoadingRow
 import com.fluxplayer.app.core.ui.theme.ContinuousCard
 import com.fluxplayer.app.core.ui.theme.FluxTheme
 import com.fluxplayer.app.core.ui.theme.LocalMediaPreferences
@@ -530,11 +522,6 @@ private fun CloudBatchDestinationDialog(
     var error by remember { mutableStateOf<String?>(null) }
     var revision by remember { mutableIntStateOf(0) }
     val current = path.last()
-    fun navigate(next: List<Pair<String, String>>) {
-        loading = true
-        error = null
-        path = next
-    }
     LaunchedEffect(current.first, revision) {
         loading = true
         error = null
@@ -549,38 +536,29 @@ private fun CloudBatchDestinationDialog(
             loading = false
         }
     }
-    BackHandler { if (path.size > 1) navigate(path.dropLast(1)) else onDismiss() }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("${if (copyMode) "复制到" else "移动到"}：${current.second}") },
-        text = {
-            Column(Modifier.fillMaxWidth().height(360.dp)) {
-                if (path.size > 1) TextButton(onClick = { navigate(path.dropLast(1)) }) { Text("返回上一级") }
-                Text("所选文件夹及其子目录不可作为目标", style = MaterialTheme.typography.bodySmall)
-                if (loading) MediaLoadingRow(Modifier.fillMaxWidth().padding(top = 8.dp))
-                error?.let {
-                    Text(it)
-                    TextButton(onClick = { revision++ }) { Text("重试") }
-                }
-                LazyColumn(Modifier.weight(1f)) {
-                    items(folders, key = { it.id }) { folder ->
-                        ListItem(
-                            headlineContent = { Text(folder.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                            leadingContent = { FileTypeIcon(WebDavResource(folder.name, folder.id, true), Modifier.size(32.dp)) },
-                            modifier = Modifier.clickable { navigate(path + (folder.id to folder.name)) },
-                        )
-                    }
-                }
-                if (!loading && error == null && folders.isEmpty()) Text("此目录没有可选的子文件夹")
-            }
+    val sameDirectory = current.first == source ||
+        (features.provider == "xunlei" && current.first in setOf("", "root") && source in setOf("", "root"))
+    CloudDirectoryDialog(
+        title = if (copyMode) "复制到" else "移动到",
+        resources = folders.browserResources(),
+        path = path,
+        busy = loading,
+        message = if (excludedFolders.isEmpty()) "" else "所选文件夹及其子目录不可作为目标",
+        error = error,
+        onNavigate = { next ->
+            loading = true
+            error = null
+            folders = emptyList()
+            if (next == path) revision++ else path = next
         },
-        confirmButton = {
-            val sameDirectory = current.first == source ||
-                (features.provider == "xunlei" && current.first in setOf("", "root") && source in setOf("", "root"))
-            Button(enabled = !loading && error == null && !sameDirectory, onClick = { onConfirm(current.first) }) {
-                Text(if (copyMode) "复制到此处" else "移动到此处")
-            }
+        onStop = onDismiss,
+        onClose = onDismiss,
+        bottomBar = {
+            Button(
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !loading && error == null && !sameDirectory,
+                onClick = { onConfirm(current.first) },
+            ) { Text(if (copyMode) "复制到此处" else "移动到此处") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
     )
 }

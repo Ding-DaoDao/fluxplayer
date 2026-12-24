@@ -7,6 +7,7 @@ import com.fluxplayer.app.core.data.BaseCloudApiClient
 import com.fluxplayer.app.core.data.CloudHttpClient
 import com.fluxplayer.app.core.data.cloud.CloudListGate
 import com.fluxplayer.app.core.data.cloud.CloudRateLimitException
+import com.fluxplayer.app.core.data.cloud.CloudShareLink
 import com.fluxplayer.app.core.data.security.CloudTokenExpiry
 import com.fluxplayer.app.core.data.security.getSecret
 import com.fluxplayer.app.core.data.security.putSecret
@@ -47,10 +48,6 @@ class Pan123ApiClient(
         private val RATE_LIMIT_CODES = setOf(429, 100011)
         private val TRASH_SUCCESS_CODES = setOf(0, 1, 200)
         private val CLEAR_TRASH_SUCCESS_CODES = setOf(0, 200, 7301)
-        private val SHARE_HOST_REGEX = Regex(
-            "https?://(?:[A-Za-z0-9-]+\\.)*(?:123pan\\.(?:com|cn)|123\\d+\\.(?:com|cn))/(?:s|ps|123pan)/([0-9a-zA-Z_-]+)(?:\\.html)?([^\\s]*)",
-            RegexOption.IGNORE_CASE,
-        )
         private val sessionRefreshLock = Mutex()
         private val secureRandom = SecureRandom()
 
@@ -1196,35 +1193,7 @@ class Pan123ApiClient(
 
     // region ==================== 分享与转存 ====================
 
-    fun parseShareUrl(url: String): Pair<String, String?>? {
-        try {
-            val match = SHARE_HOST_REGEX.find(url)
-            if (match != null) {
-                val key = match.groupValues[1]
-                val tail = match.groupValues[2]
-                val pwdPatterns = listOf(
-                    Regex("[?&](?:pwd|p|password)=([0-9a-zA-Z]{1,16})", RegexOption.IGNORE_CASE),
-                    Regex("(?:提取码|访问码)\\s*[:：=]?\\s*([0-9a-zA-Z]{1,16})"),
-                )
-                val pwd = pwdPatterns.firstNotNullOfOrNull { pattern ->
-                    pattern.find(tail)?.groupValues?.get(1) ?: pattern.find(url)?.groupValues?.get(1)
-                }
-                return key to pwd
-            }
-            val normalized = Regex("https?://[^\\s<>]+", RegexOption.IGNORE_CASE).find(url)?.value ?: url.trim()
-            val uri = java.net.URI(normalized)
-            val host = uri.host?.removePrefix("www.")?.lowercase() ?: return null
-            val isPanHost = Regex("^(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\\.)*(?:123pan\\.(?:com|cn)|123\\d+\\.(?:com|cn))$").matches(host)
-            if (!isPanHost) return null
-            val key = uri.rawQuery?.let { query -> Regex("(?:^|&)sk=([A-Za-z0-9_-]+)").find(query)?.groupValues?.get(1) }
-                ?: return null
-            val pwd = Regex("(?:[?&](?:pwd|p|password)=|(?:提取码|访问码)[:：\\s=]*)([A-Za-z0-9]+)").find(url)?.groupValues?.get(1)
-            return key to pwd
-        } catch (e: Exception) {
-            Log.e(TAG, "parseShareUrl error: ${e.message}")
-            return null
-        }
-    }
+    fun parseShareUrl(url: String): Pair<String, String?>? = CloudShareLink.find("pan123", url)?.let { it.id to it.password.ifBlank { null } }
 
     fun isShareUrl(text: String): Boolean = parseShareUrl(text) != null
 

@@ -216,17 +216,7 @@ internal suspend fun CloudProviderFeatures.mobileSaveShare(session: CloudShareSe
     error("移动转存任务超时，请刷新目标目录确认")
 }
 
-internal suspend fun CloudProviderFeatures.mobileOpenShare(text: String, password: String): CloudShareSession {
-    val link = Regex("https?://(?:yun|caiyun)\\.139\\.com/[^\\s]+", RegexOption.IGNORE_CASE).find(text)?.value
-        ?: error("请输入有效的移动云盘分享链接")
-    val patterns = listOf("/w/i/([A-Za-z0-9_-]+)", "/m/i\\?([A-Za-z0-9]+)(?:&|$)", "[?&]linkID=([A-Za-z0-9_-]+)", "/(?:s|t|w)/([A-Za-z0-9_-]+)")
-    val id = patterns.firstNotNullOfOrNull { Regex(it, RegexOption.IGNORE_CASE).find(link)?.groupValues?.get(1) }
-        ?: Regex("/([A-Za-z0-9]{8,})(?:[?#]|$)").find(link)?.groupValues?.get(1)
-        ?: error("移动分享链接缺少链接 ID")
-    val urlPassword = Regex("[?&](?:pass|pwd|password|passcode)=([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(link)?.groupValues?.get(1).orEmpty()
-    val explicit = password.ifBlank { urlPassword }.ifBlank {
-        Regex("(?:提取码|访问码|密码)[:：\\s]*([A-Za-z0-9]+)").find(text)?.groupValues?.get(1).orEmpty()
-    }
+internal suspend fun CloudProviderFeatures.mobileOpenShare(id: String, explicit: String): CloudShareSession {
     val general = MobileCloudProtocol.data(MobileCloudProtocol.request(
         "share/IOutLink/getOutLinkGeneral",
         jsonObject("getOutLinkGeneralReq" to jsonObject("linkID" to id, "isPasswd" to 1, "account" to "")),

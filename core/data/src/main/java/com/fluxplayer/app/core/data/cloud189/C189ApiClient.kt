@@ -3,6 +3,7 @@ package com.fluxplayer.app.core.data.cloud189
 import android.util.Log
 import com.fluxplayer.app.core.data.BaseCloudApiClient
 import com.fluxplayer.app.core.data.CloudHttpClient
+import com.fluxplayer.app.core.data.cloud.CloudShareLink
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.security.MessageDigest
@@ -1215,18 +1216,9 @@ class C189ApiClient(
     }
 
     /** 纯客户端解析分享链接，支持 /t/ 和 ?code= 两种格式 */
-    fun parseShareUrl(rawUrl: String): ShareInfo? {
-        val link = Regex("https?://cloud\\.189\\.cn/[^\\s]+", RegexOption.IGNORE_CASE).find(rawUrl.trim())?.value ?: return null
-        val uri = try { java.net.URI(link) } catch (_: Exception) { return null }
-        val shareKey = Regex("/t/([A-Za-z0-9]+)").find(uri.path.orEmpty())?.groupValues?.get(1)
-            ?: Regex("(?:^|&)code=([A-Za-z0-9]+)").find(uri.rawQuery.orEmpty())?.groupValues?.get(1) ?: return null
-        val pwd = Regex("[?&](?:accessCode|pwd|password|passcode)=([A-Za-z0-9]+)", RegexOption.IGNORE_CASE).find(link)?.groupValues?.get(1)
-            ?: Regex("(?:访问码|提取码|密码)[:：\\s-]*([A-Za-z0-9]{1,12})").find(rawUrl)?.groupValues?.get(1).orEmpty()
-        return ShareInfo(shareKey, pwd)
-    }
+    fun parseShareUrl(rawUrl: String): ShareInfo? = CloudShareLink.find("cloud189", rawUrl)?.let { ShareInfo(it.id, it.password) }
 
-    fun isShareUrl(url: String): Boolean =
-        Regex("""cloud\.189\.cn/(?:t/|.*\?code=)[a-zA-Z0-9]+""", RegexOption.IGNORE_CASE).containsMatchIn(url)
+    fun isShareUrl(url: String): Boolean = parseShareUrl(url) != null
 
     /** 通过分享码获取分享基本信息（无需登录，accessCode 在 listShareDir 时使用） */
     suspend fun getShareInfoByCode(shareKey: String, sharePwd: String = ""): JSONObject {

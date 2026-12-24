@@ -87,15 +87,7 @@ private data class CloudSearchRowItem(
 )
 
 private fun CloudRemoteFile.toRowItem(folderPath: String): CloudSearchRowItem {
-    val resource = WebDavResource(
-        name = name,
-        path = id,
-        isDirectory = directory,
-        size = size,
-        lastModified = lastModified,
-        createdAt = lastModified,
-        thumbnailUrl = thumbnailUrl,
-    )
+    val resource = toBrowserResource()
     return CloudSearchRowItem(
         file = this,
         resource = resource,
@@ -359,17 +351,7 @@ internal fun CloudSearchDialog(
         progress.hits.map { it.file.toRowItem(it.folderPath) }
     }
 
-    CloudSearchSurface(
-        embedded = embedded,
-        title = "搜索网盘",
-        subtitle = folders.lastOrNull()?.second ?: "搜索${rootLabel}中的文件和文件夹",
-        busy = folders.isEmpty() && busy && searching,
-        onBack = handleDeviceBack,
-        onStop = stopSearch,
-        onClose = onDismiss,
-        showBusyIndicator = false,
-        bottomBar = {},
-    ) {
+    CloudSearchSurface(embedded, handleDeviceBack) {
         if (!embedded && folders.isEmpty()) {
             CloudSearchInputBar(
                 query = query,
@@ -383,7 +365,7 @@ internal fun CloudSearchDialog(
                     search()
                 },
                 canSubmit = query.isNotBlank() || category != CloudSearchCategory.All,
-                placeholder = "文件名关键词",
+                onBack = handleDeviceBack,
                 autoFocus = true,
             )
             CloudSearchFilterBar(
@@ -451,7 +433,7 @@ internal fun CloudSearchDialog(
                                 )
                             }
                         }
-                        if (embedded && busy && searching) {
+                        if (busy && searching) {
                             TextButton(
                                 onClick = stopSearch,
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
@@ -521,7 +503,7 @@ internal fun CloudSearchDialog(
                 val activeDepth = folders.size.coerceAtLeast(1)
                 Surface(modifier = Modifier.fillMaxSize(), color = colors.background) {
                     Column(Modifier.fillMaxSize()) {
-                        if (embedded && activeEntry != null) {
+                        if (activeEntry != null) {
                             Surface(color = colors.surfaceContainerLow) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
@@ -733,24 +715,17 @@ private fun CloudSearchProviderItem(
     )
 }
 
-/** 根目录内直接显示搜索结果，分享和空间仍复用独立浏览页。 */
+/** 个人盘直接嵌入搜索，分享和空间沿用相同的搜索栏和文件列表。 */
 @Composable
 private fun CloudSearchSurface(
     embedded: Boolean,
-    title: String,
-    subtitle: String,
-    busy: Boolean,
     onBack: () -> Unit,
-    onStop: () -> Unit,
-    onClose: () -> Unit,
-    showBusyIndicator: Boolean,
-    bottomBar: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     if (embedded) {
-        BackHandler { if (busy) onStop() else onBack() }
-        Column(Modifier.fillMaxSize()) { content() }
+        BackHandler(onBack = onBack)
+        Column(Modifier.fillMaxSize(), content = content)
     } else {
-        CloudFeatureBrowser(title, subtitle, busy, onBack, onClose, onStop, showBusyIndicator, bottomBar = bottomBar, content = content)
+        CloudBrowserWindow(onBack, content)
     }
 }

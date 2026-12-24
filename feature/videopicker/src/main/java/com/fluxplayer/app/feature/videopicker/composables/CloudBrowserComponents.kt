@@ -131,6 +131,7 @@ internal fun <T> BreadcrumbBar(
     breadcrumbs: List<T>,
     breadcrumbLabel: (T) -> String,
     onNavigateToBreadcrumb: (Int) -> Unit,
+    showTimeSort: Boolean = true,
     onSortClick: (() -> Unit)? = null,
     actions: @Composable (RowScope.() -> Unit)? = null,
     showMenu: Boolean = false,
@@ -308,6 +309,7 @@ internal fun <T> BreadcrumbBar(
                         }
                         DropdownMenu(expanded = fieldMenuExpanded, onDismissRequest = { fieldMenuExpanded = false }) {
                             CloudListSort.fields.forEach { (field, label) ->
+                                if (!showTimeSort && field == "time") return@forEach
                                 DropdownMenuItem(
                                     text = { Text(label) },
                                     trailingIcon = { if (sorting.field == field) Icon(NextIcons.Check, null) },
@@ -354,6 +356,9 @@ internal fun DirectoryStackContent(
     videoProgress: Map<String, CloudVideoProgress> = emptyMap(),
     selection: CloudBrowserSelection? = null,
     listBottomPadding: Dp = 80.dp,
+    enabled: Boolean = true,
+    subtitleFooter: (@Composable (WebDavResource) -> Unit)? = null,
+    trailingContent: (@Composable RowScope.(WebDavResource) -> Unit)? = null,
 ) {
     // 派生为布尔值，仅在翻转时触发，避免滚动每帧回调
     val currentOnLoadMore by rememberUpdatedState(onLoadMore)
@@ -403,6 +408,9 @@ internal fun DirectoryStackContent(
                                 playbackLabel = if (item.isVideo) videoProgress[item.path]?.label else null,
                                 onClick = { onItemClick(item) },
                                 selection = selection,
+                                enabled = enabled,
+                                subtitleFooter = if (subtitleFooter == null) null else ({ subtitleFooter(item) }),
+                                trailingContent = if (trailingContent == null) null else ({ trailingContent(item) }),
                                 modifier = Modifier.animateItem(
                                     fadeInSpec = tween(200, easing = EaseOutCubic),
                                     fadeOutSpec = tween(160, easing = EaseOutCubic),
@@ -531,7 +539,7 @@ internal fun ItemCard(
             if (selection != null) {
                 IconToggleButton(
                     checked = selected,
-                    enabled = !selection.busy,
+                    enabled = enabled && !selection.busy,
                     onCheckedChange = { selection.toggle(item) },
                     modifier = Modifier.semantics { contentDescription = "选择：${item.name}" },
                 ) {

@@ -27,7 +27,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -37,25 +36,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.fluxplayer.app.core.common.CloudUriScheme
 import com.fluxplayer.app.core.common.onCloudMediaClick
 import com.fluxplayer.app.core.common.onCloudVideoClick
 import com.fluxplayer.app.core.ui.components.CancelButton
-import com.fluxplayer.app.core.ui.components.DoneButton
 import com.fluxplayer.app.core.ui.components.MediaLoadingIndicator
 import com.fluxplayer.app.core.ui.components.NextDialog
 import com.fluxplayer.app.feature.videopicker.composables.CreateFolderDialog
 import com.fluxplayer.app.feature.videopicker.composables.FolderPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.ImageViewerScreen
-import com.fluxplayer.app.feature.videopicker.composables.SharedShareBrowseDialog
-import com.fluxplayer.app.feature.videopicker.composables.SharedShareTargetPickerDialog
 import com.fluxplayer.app.feature.videopicker.composables.formatFileSize
 import com.fluxplayer.app.feature.videopicker.composables.CloudBrowserPanel as SharedCloudBrowserPanel
 
@@ -87,18 +80,6 @@ fun C189BrowserTabContent(
             viewModel.jumpToFolder(fileId, label)
             onNavigateToDirConsumed()
         }
-    }
-
-    // 从后台恢复或切Tab回来时，自动检测剪切板中的分享链接
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.detectClipboardShareUrl()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     BackHandler(enabled = state.breadcrumbs.size > 1 && state.isLoggedIn) {
@@ -248,34 +229,6 @@ fun C189BrowserTabContent(
             )
         }
 
-        // === 分享链接输入弹窗 ===
-        if (state.showShareInputDialog) {
-            NextDialog(
-                onDismissRequest = { viewModel.dismissShareInput() },
-                title = { Text("打开天翼云盘分享链接") },
-                content = {
-                    OutlinedTextField(
-                        value = state.shareInputText,
-                        onValueChange = { viewModel.updateShareInputText(it) },
-                        label = { Text("分享链接") },
-                        placeholder = { Text("https://cloud.189.cn/t/...") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                },
-                confirmButton = {
-                    DoneButton(
-                        onClick = {
-                            viewModel.openShareUrl(state.shareInputText)
-                        },
-                    )
-                },
-                dismissButton = {
-                    CancelButton(onClick = { viewModel.dismissShareInput() })
-                },
-            )
-        }
-
         // === 用户信息弹窗 ===
         if (state.showUserInfoDialog) {
             NextDialog(
@@ -311,44 +264,6 @@ fun C189BrowserTabContent(
                 dismissButton = {
                     CancelButton(onClick = { viewModel.dismissUserInfo() })
                 },
-            )
-        }
-
-        // === 分享浏览弹窗 ===
-        if (state.showShareBrowse) {
-            SharedShareBrowseDialog(
-                title = "分享: ${state.shareName}",
-                sourceDirectoryKey = "${state.shareBrowseShareId}:${state.shareCurrentFileId}",
-                items = state.shareItems,
-                targetBreadcrumbs = state.shareSaveTargetBreadcrumbs,
-                breadcrumbLabel = { it.label },
-                isLoading = state.shareIsLoading,
-                hasMore = state.shareHasMore,
-                canNavigateUp = state.shareBreadcrumbs.size > 1,
-                onItemClick = { item ->
-                    if (item.isDirectory) viewModel.navigateShareFolder(item)
-                },
-                onSaveSelected = { indices -> viewModel.shareSaveFiles(indices) },
-                onBack = { viewModel.exitShareBrowse() },
-                onNavigateUp = { viewModel.navigateShareUp() },
-                onChangeTarget = { viewModel.showShareTargetFolderPicker() },
-                onDismiss = { viewModel.exitShareBrowse() },
-                onTargetBreadcrumbClick = { viewModel.shareTargetBreadcrumbClick(it) },
-            )
-        }
-
-        // === 分享转存目标文件夹选择器 ===
-        if (state.showShareTargetPicker) {
-            SharedShareTargetPickerDialog(
-                folders = state.shareTargetPickerFolders,
-                isLoading = state.shareTargetPickerIsLoading,
-                path = state.shareTargetPickerPath,
-                breadcrumbLabel = { it.label },
-                onDismiss = { viewModel.dismissShareTargetPicker() },
-                onConfirmCurrent = { viewModel.selectShareTargetCurrentFolder() },
-                onNavigateToFolder = { id, label -> viewModel.navigateShareTargetFolder(id, label) },
-                onNavigateUp = { viewModel.navigateShareTargetUp() },
-                onNavigateToIndex = { viewModel.navigateShareTargetToIndex(it) },
             )
         }
     }

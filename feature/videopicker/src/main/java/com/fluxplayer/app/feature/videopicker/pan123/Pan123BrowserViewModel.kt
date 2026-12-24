@@ -1,7 +1,6 @@
 package com.fluxplayer.app.feature.videopicker.pan123
 
 import android.app.Application
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -382,7 +381,7 @@ class Pan123BrowserViewModel @Inject constructor(
                             )
                         }
                     }
-                    val resources = listResult.items.map { fileToResource(it) }
+                    val resources = listResult.items.map { pan123BrowserResource(it) }
                     directoryCache[parentFileId] = resources
                     CloudDirectoryCache.put(getApplication(), "pan123", parentFileId, resources)
                     val hasMore = listResult.hasMore
@@ -484,7 +483,7 @@ class Pan123BrowserViewModel @Inject constructor(
                                 )
                             }
                         }
-                        val newItems = listResult.items.map { fileToResource(it) }
+                        val newItems = listResult.items.map { pan123BrowserResource(it) }
                         val existingPaths = _uiState.value.items.map { it.path }.toSet()
                         val filtered = newItems.filter { it.path !in existingPaths }
                         if (filtered.isEmpty()) {
@@ -718,7 +717,7 @@ class Pan123BrowserViewModel @Inject constructor(
                 onSuccess = { items ->
                     val folders = items
                         .filter { it.type == 1 && it.fileId != state.moveFileId }
-                        .map { fileToResource(it) }
+                        .map { pan123BrowserResource(it) }
                     updateUiState { it.copy(pickerFolders = folders, pickerIsLoading = false) }
                 },
                 onFailure = { e ->
@@ -928,25 +927,6 @@ class Pan123BrowserViewModel @Inject constructor(
         }
     }
 
-    fun clipboardShareLink(): Pair<String, String?>? {
-        return try {
-            val context = getApplication<Application>()
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return null
-            val clip = clipboard.primaryClip ?: return null
-            if (clip.itemCount == 0) return null
-            val text = clip.getItemAt(0).text?.toString()?.trim().orEmpty()
-            if (!apiClient.isShareUrl(text)) return null
-            val parsed = apiClient.parseShareUrl(text) ?: return null
-            val p = prefs()
-            val currentHash = text.hashCode().toString()
-            if (p.getString("lastClipboardShareHash", "") == currentHash) return null
-            p.edit().putString("lastClipboardShareHash", currentHash).apply()
-            text to parsed.second
-        } catch (_: Exception) {
-            null
-        }
-    }
-
     // endregion
 
     // region ==================== 工具方法 ====================
@@ -978,25 +958,25 @@ class Pan123BrowserViewModel @Inject constructor(
         }
     }
 
-    private fun fileToResource(file: Pan123FileItem): WebDavResource {
-        return WebDavResource(
-            path = file.fileId,
-            name = file.fileName,
-            isDirectory = file.type == 1,
-            size = file.size,
-            lastModified = file.updateAt.ifBlank { file.createAt },
-            thumbnailUrl = file.thumbnailUrl,
-            folderSize = if (file.isDirectory) file.size else 0L,
-            category = pan123CategoryToLabel(file.category),
-            createdAt = file.createAt,
-        )
-    }
-
-    private fun pan123CategoryToLabel(category: Int): String = when (category) {
-        4 -> "doc"
-        10 -> "archive"
-        else -> ""
-    }
-
     // endregion
+}
+
+internal fun pan123BrowserResource(file: Pan123FileItem): WebDavResource {
+    return WebDavResource(
+        path = file.fileId,
+        name = file.fileName,
+        isDirectory = file.type == 1,
+        size = file.size,
+        lastModified = file.updateAt.ifBlank { file.createAt },
+        thumbnailUrl = file.thumbnailUrl,
+        folderSize = if (file.isDirectory) file.size else 0L,
+        category = pan123CategoryToLabel(file.category),
+        createdAt = file.createAt,
+    )
+}
+
+private fun pan123CategoryToLabel(category: Int): String = when (category) {
+    4 -> "doc"
+    10 -> "archive"
+    else -> ""
 }

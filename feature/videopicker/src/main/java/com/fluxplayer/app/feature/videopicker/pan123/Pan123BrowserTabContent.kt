@@ -73,11 +73,6 @@ fun Pan123BrowserTabContent(
         }
     }
 
-    var pendingShare by remember { mutableStateOf<Pair<String, String?>?>(null) }
-    LaunchedEffect(state.isLoggedIn) {
-        if (state.isLoggedIn) viewModel.clipboardShareLink()?.let { pendingShare = it }
-    }
-
     BackHandler(enabled = state.breadcrumbs.size > 1 && state.isLoggedIn) {
         viewModel.navigateUp()
     }
@@ -180,9 +175,6 @@ fun Pan123BrowserTabContent(
             isCurrentDirectoryComplete = !state.hasMore,
             currentFolderId = state.currentFileId,
             onPlayExtraFile = onPlayVideo,
-            importRequest = pendingShare?.first,
-            importRequestPassword = pendingShare?.second,
-            onImportRequestHandled = { pendingShare = null },
             scrollToTopSignal = scrollToTopSignal,
             providerMenuItems = { onDismiss ->
                 CloudCompactMenuItem(
